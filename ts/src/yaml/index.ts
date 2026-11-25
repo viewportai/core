@@ -5,7 +5,9 @@
  * - Strict: duplicate keys, merge keys (`<<`), custom tags, complex keys, `.inf`/`.nan`, integers outside
  *   +/-(2^53 - 1) and multiple documents are errors with a line and column.
  * - Keys are always strings: the key's text (`1: a` gives `"1"`).
- * - Aliases expand (copies, not shared references), capped at 10,000 aliased nodes against expansion attacks.
+ * - Aliases expand (copies, not shared references), capped at 10,000 aliased nodes against expansion attacks. An
+ *   alias inside the node it names (`a: &a [*a]`) is an error, and so is nesting deeper than 256 levels.
+ * - `__proto__` is an ordinary key, never the object's prototype.
  * - `locate(path)` maps any path in the value back to a 1-based line and column (in code points) for issues.
  */
 
@@ -37,6 +39,9 @@ export interface LoadYamlOptions {
 /** Most aliased nodes one document may expand to. */
 export const MAX_ALIAS_NODES = 10_000;
 
+/** Deepest nesting of mappings and sequences a document may have. */
+export const MAX_DEPTH = 256;
+
 const TAG = "tag:yaml.org,2002:";
 const NULL = /^(?:~|null|Null|NULL|)$/;
 const BOOL = /^(?:true|True|TRUE|false|False|FALSE)$/;
@@ -55,17 +60,32 @@ class Fail extends Error {
 /** Parse one YAML document. Throws `SpecError` (`core.yaml_invalid`) with line and column. */
 export function loadYaml<T = unknown>(text: string, options: LoadYamlOptions = {}): YamlDocument<T> {
   const lines = new LineCounter();
-  const docs = parseAllDocuments(text, {
-    schema: "failsafe",
-    uniqueKeys: false,
-    merge: false,
-    // Leave !!set, !!omap and other known tags to core, which rejects them, instead of the library interpreting them.
-    resolveKnownTags: false,
-    version: "1.2",
-    strict: true,
-    lineCounter: lines,
-    prettyErrors: false,
-  });
+  const fail = (issue: Omit<SpecIssue, "file">): never => {
+    throw new SpecError([{ ...issue, ...(options.file !== undefined ? { file: options.file } : {}) }], {
+      code: "core.yaml_invalid",
+      ...(options.file !== undefined ? { subject: options.file } : {}),
+    });
+  };
+  const nestingLimit = { path: "", code: "nesting_limit", message: `nesting deeper than ${MAX_DEPTH} levels`, line: 1, column: 1 };
+  let parsed: ReturnType<typeof parseAllDocuments>;
+  try {
+    parsed = parseAllDocuments(text, {
+      schema: "failsafe",
+      uniqueKeys: false,
+      merge: false,
+      // Leave !!set, !!omap and other known tags to core, which rejects them, instead of the library interpreting them.
+      resolveKnownTags: false,
+      version: "1.2",
+      strict: true,
+      lineCounter: lines,
+      prettyErrors: false,
+    });
+  } catch (err) {
+    // The parser recurses per level; a pathologically deep document overflows the stack before core can count.
+    if (err instanceof RangeError) return fail(nestingLimit);
+    throw err;
+  }
+  const docs = parsed;
   const lineStarts = [0];
   for (let i = 0; i < text.length; i++) if (text[i] === "\n") lineStarts.push(i + 1);
   const pos = (offset: number): SourcePosition => {
@@ -79,16 +99,9 @@ export function loadYaml<T = unknown>(text: string, options: LoadYamlOptions = {
     const start = lineStarts[lo] as number;
     return { line: lo + 1, column: Array.from(text.slice(start, offset)).length + 1 };
   };
-  const fail = (issue: Omit<SpecIssue, "file">): never => {
-    throw new SpecError([{ ...issue, ...(options.file !== undefined ? { file: options.file } : {}) }], {
-      code: "core.yaml_invalid",
-      ...(options.file !== undefined ? { subject: options.file } : {}),
-    });
-  };
-
   const list = Array.isArray(docs) ? docs : [docs];
   if (list.length > 1) {
-    const second = list[1]?.range[0] ?? 0;
+    const second = list[1]?.range?.[0] ?? 0;
     fail({ path: "", code: "multiple_documents", message: "expected one YAML document", ...pos(second) });
   }
   const doc = list[0];
@@ -96,10 +109,12 @@ export function loadYaml<T = unknown>(text: string, options: LoadYamlOptions = {
 
   const locations = new Map<string, { key?: SourcePosition; value: SourcePosition }>();
   const anchors = new Map<string, Node>();
+  const expanding = new Set<string>();
   let aliased = 0;
 
-  const convert = (node: Node | null | undefined, path: PathSegment[], alias: SourcePosition | undefined): unknown => {
+  const convert = (node: Node | null | undefined, path: PathSegment[], alias: SourcePosition | undefined, depth: number): unknown => {
     const here = alias ?? (node?.range ? pos(node.range[0]) : { line: 1, column: 1 });
+    if ((isMap(node) || isSeq(node)) && depth >= MAX_DEPTH) throw new Fail({ ...nestingLimit, path: formatPath(path), ...here });
     const loc = locations.get(formatPath(path));
     locations.set(formatPath(path), loc?.key ? { key: loc.key, value: here } : { value: here });
     if (alias !== undefined && ++aliased > MAX_ALIAS_NODES)
@@ -113,9 +128,33 @@ export function loadYaml<T = unknown>(text: string, options: LoadYamlOptions = {
     if (isAlias(node)) {
       const target = anchors.get(node.source);
       if (!target) throw new Fail({ path: formatPath(path), code: "yaml_syntax", message: `unknown alias *${node.source}`, ...here });
-      return convert(target, path, here);
+      if (expanding.has(node.source))
+        throw new Fail({
+          path: formatPath(path),
+          code: "alias_recursive",
+          message: `alias *${node.source} refers to a node that contains it`,
+          ...here,
+        });
+      expanding.add(node.source);
+      try {
+        return convert(target, path, here, depth);
+      } finally {
+        expanding.delete(node.source);
+      }
     }
     if (node.anchor && alias === undefined) anchors.set(node.anchor, node);
+    if (node.anchor && alias === undefined && (isMap(node) || isSeq(node))) {
+      expanding.add(node.anchor);
+      try {
+        return collection(node, path, alias, depth, here);
+      } finally {
+        expanding.delete(node.anchor);
+      }
+    }
+    return collection(node, path, alias, depth, here);
+  };
+
+  const collection = (node: Node, path: PathSegment[], alias: SourcePosition | undefined, depth: number, here: SourcePosition): unknown => {
     const tag = node.tag;
     if (isMap(node)) {
       if (tag !== undefined && tag !== `${TAG}map`) throw unsupportedTag(tag, path, here);
@@ -128,7 +167,7 @@ export function loadYaml<T = unknown>(text: string, options: LoadYamlOptions = {
           throw new Fail({ path: formatPath(path), code: "complex_key", message: "keys must be scalars", ...kpos });
         const scalar = k as Scalar | null;
         const key = scalar === null ? "" : String(scalar.value);
-        if (scalar !== null && scalar.type === "PLAIN" && key === "<<" && scalar.tag === undefined)
+        if ((scalar !== null && scalar.type === "PLAIN" && key === "<<" && scalar.tag === undefined) || scalar?.tag === `${TAG}merge`)
           throw new Fail({
             path: formatPath([...path, key]),
             code: "merge_key",
@@ -147,13 +186,19 @@ export function loadYaml<T = unknown>(text: string, options: LoadYamlOptions = {
         const childPath = [...path, key];
         locations.set(formatPath(childPath), { key: kpos, value: kpos });
         if (scalar?.anchor && alias === undefined) anchors.set(scalar.anchor, scalar);
-        out[key] = convert(pair.value as Node | null, childPath, alias);
+        // defineProperty, not assignment: `__proto__` is data here, never the object's prototype.
+        Object.defineProperty(out, key, {
+          value: convert(pair.value as Node | null, childPath, alias, depth + 1),
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
       }
       return out;
     }
     if (isSeq(node)) {
       if (tag !== undefined && tag !== `${TAG}seq`) throw unsupportedTag(tag, path, here);
-      return node.items.map((item, i) => convert(item as Node | null, [...path, i], alias));
+      return node.items.map((item, i) => convert(item as Node | null, [...path, i], alias, depth + 1));
     }
     if (isScalar(node)) return scalarValue(node, path, here);
     throw new Fail({ path: formatPath(path), code: "yaml_syntax", message: "unsupported node", ...here });
@@ -161,7 +206,7 @@ export function loadYaml<T = unknown>(text: string, options: LoadYamlOptions = {
 
   let value: unknown;
   try {
-    value = doc?.contents ? convert(doc.contents as Node, [], undefined) : null;
+    value = doc?.contents ? convert(doc.contents as Node, [], undefined, 0) : null;
   } catch (err) {
     if (err instanceof Fail) fail(err.issue);
     throw err;
@@ -206,7 +251,11 @@ function scalarValue(node: Scalar, path: PathSegment[], at: SourcePosition): unk
     return undefined;
   };
   const float = (): number | undefined => {
-    if (FLOAT.test(text)) return number(Number(text));
+    if (FLOAT.test(text)) {
+      const n = Number(text);
+      if (!Number.isFinite(n)) throw notJson();
+      return number(n);
+    }
     if (SPECIAL.test(text)) throw notJson();
     return undefined;
   };

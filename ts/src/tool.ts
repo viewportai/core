@@ -9,6 +9,7 @@
 
 import { SpecError } from "./errors.js";
 import type { ToolCallEvent, ToolDescriptor } from "./generated/types.js";
+import { compileJsonSchema } from "./jsonschema.js";
 import { formatPath, type PathSegment } from "./path.js";
 import { _scope, type SinkLike } from "./sink.js";
 import { isoTimestamp, roundMs, systemClock } from "./time.js";
@@ -92,12 +93,33 @@ type InputOf<S> = S extends StandardJsonSchema<infer I, unknown> ? I : FromJsonS
 
 export interface DefineToolOptions<S, R> extends Omit<ToolDescriptor, "input_schema"> {
   /**
-   * JSON Schema for the arguments (its properties type `execute`), or a Standard Schema such as zod. A Standard
-   * Schema is converted with `~standard.jsonSchema.input({ target: "draft-2020-12" })` for the descriptor, and when
-   * it can validate, arguments are validated (and transformed) before `execute` runs.
+   * JSON Schema for the arguments (its properties type `execute`), or a Standard Schema such as zod. A JSON Schema
+   * is compiled with core's interpreter when the tool is defined (an invalid one throws `core.tool_schema_invalid`)
+   * and every call's arguments are validated against it, so the types `execute` sees are true at runtime. A
+   * Standard Schema is converted with `~standard.jsonSchema.input({ target: "draft-2020-12" })` for the
+   * descriptor, and when it can validate, arguments are validated (and transformed) before `execute` runs.
    */
   input_schema: S;
   execute: (args: ArgsOf<S>, context: ToolContext) => R | Promise<R>;
+}
+
+/** Validate arguments with core's JSON Schema interpreter: the same answers and messages as Python. */
+function jsonSchemaParser(name: string, schema: Record<string, unknown>): ParseArgs {
+  const compiled = compileJsonSchema(schema);
+  if (Array.isArray(compiled))
+    throw new SpecError(
+      compiled.map((p) => ({ path: p.path, code: "schema_invalid", message: p.message })),
+      { code: "core.tool_schema_invalid", subject: `${name} input_schema` },
+    );
+  return async (args) => {
+    const errors = compiled.validate(args);
+    if (errors.length > 0)
+      throw new SpecError(
+        errors.map((e) => ({ path: e.path, code: "tool_args_invalid", message: e.message })),
+        { code: "core.tool_args_invalid", subject: `${name} arguments` },
+      );
+    return args;
+  };
 }
 
 /** A Standard Schema issue path step as a core path segment: numbers stay indexes, everything else is a key. */
@@ -149,7 +171,10 @@ export function defineTool<const S extends JsonSchemaObject | StandardJsonSchema
         return r.value;
       };
     }
-  } else schema = { ...input_schema };
+  } else {
+    schema = { ...input_schema };
+    parseArgs = jsonSchemaParser(options.name, schema);
+  }
   // Arguments reach `execute` already validated: the recording layer runs `parseArgs` before any middleware.
   const raw: Tool = {
     ...descriptor,

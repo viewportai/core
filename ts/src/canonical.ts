@@ -12,11 +12,10 @@
  */
 
 import { ViewportError } from "./errors.js";
-import { formatNumber, isJsonObject, MAX_SAFE_INTEGER, quote, typeName } from "./json.js";
+import { formatNumber, hasLoneSurrogate, isJsonObject, MAX_SAFE_INTEGER, quote, typeName } from "./json.js";
 import { sha256Hex } from "./sha256.js";
 
 const CANONICAL_KEY = /^[a-z][a-z0-9_]*$/;
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 function invalid(code: string, path: string, message: string): ViewportError {
   return new ViewportError(code, `${path === "" ? "value" : path}: ${message}`, { details: { path } });
@@ -39,7 +38,7 @@ function canon(v: unknown, path: string): string {
     return formatNumber(v);
   }
   if (typeof v === "string") {
-    if (LONE_SURROGATE.test(v)) throw bad("string contains a lone surrogate");
+    if (hasLoneSurrogate(v)) throw bad("string contains a lone surrogate");
     return quote(v);
   }
   if (Array.isArray(v)) return `[${v.map((x, i) => canon(x, child(path, i))).join(",")}]`;
@@ -72,7 +71,7 @@ function jcsEncode(v: unknown, path: string): string {
     return formatNumber(v);
   }
   if (typeof v === "string") {
-    if (LONE_SURROGATE.test(v)) throw bad("string contains a lone surrogate");
+    if (hasLoneSurrogate(v)) throw bad("string contains a lone surrogate");
     return quote(v);
   }
   if (Array.isArray(v)) return `[${v.map((x, i) => jcsEncode(x, child(path, i))).join(",")}]`;
@@ -81,7 +80,7 @@ function jcsEncode(v: unknown, path: string): string {
     const keys = Object.keys(v)
       .filter((k) => v[k] !== undefined)
       .sort();
-    for (const k of keys) if (LONE_SURROGATE.test(k)) throw bad(`key ${quote(k)} contains a lone surrogate`);
+    for (const k of keys) if (hasLoneSurrogate(k)) throw bad(`key ${quote(k)} contains a lone surrogate`);
     return `{${keys.map((k) => `${quote(k)}:${jcsEncode(v[k], child(path, k))}`).join(",")}}`;
   }
   throw bad(`${typeName(v)} is not JSON`);

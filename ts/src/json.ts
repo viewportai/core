@@ -83,6 +83,11 @@ export const sortedKeys = (o: Record<string, unknown>): string[] => Object.keys(
 /** JSON string literal with minimal escaping (`JSON.stringify` rules, lone surrogates escaped). */
 export const quote = (s: string): string => JSON.stringify(s);
 
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+/** True when `s` has an unpaired UTF-16 surrogate, so it is not valid Unicode text (and not valid UTF-8). */
+export const hasLoneSurrogate = (s: string): boolean => LONE_SURROGATE.test(s);
+
 /** Length in Unicode code points. */
 export function codePointLength(s: string): number {
   let n = 0;

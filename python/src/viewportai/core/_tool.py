@@ -38,6 +38,7 @@ from pydantic.json_schema import GenerateJsonSchema, JsonSchemaMode, JsonSchemaV
 from ._errors import SpecError, SpecIssue
 from ._generated import ToolCallEvent, ToolDescriptor
 from ._json import to_json_value
+from ._jsonschema import compile_json_schema
 from ._sink import InScope, SinkLike, current_scope, deliver, deliver_final, resolve_sink
 from ._time import DEFAULT_IDS, SYSTEM_CLOCK, iso_timestamp, round_ms
 from ._trajectory import to_error_info
@@ -186,7 +187,8 @@ class Tool(Generic[R_co]):
             schema = _model_schema(input_schema, keep_title=True)
             parse: Callable[[object], object] | None = _model_parser(name, input_schema)
         elif isinstance(input_schema, Mapping):  # pyright: ignore[reportUnnecessaryIsInstance]  # untyped callers
-            schema, parse = dict(input_schema), None
+            schema = dict(input_schema)
+            parse = _json_schema_parser(name, schema)
         else:
             raise TypeError(
                 f"input_schema must be a JSON Schema mapping or a pydantic model class, got {input_schema!r}"
@@ -410,6 +412,30 @@ def _args_error(name: str, err: ValidationError) -> SpecError:
         for e in err.errors(include_url=False)
     ]
     return SpecError(issues, code="core.tool_args_invalid", subject=f"{name} arguments")
+
+
+def _json_schema_parser(name: str, schema: Mapping[str, Any]) -> Callable[[object], object]:
+    """Validate arguments with core's JSON Schema interpreter: the same answers and messages as TypeScript. The
+    schema is compiled now, so an invalid one fails when the tool is defined, not on its first call."""
+    compiled = compile_json_schema(schema)
+    if isinstance(compiled, list):
+        raise SpecError(
+            [SpecIssue(path=p.path, code="schema_invalid", message=p.message) for p in compiled],
+            code="core.tool_schema_invalid",
+            subject=f"{name} input_schema",
+        )
+
+    def parse(args: object) -> object:
+        errors = compiled.validate(args)
+        if errors:
+            raise SpecError(
+                [SpecIssue(path=e.path, code="tool_args_invalid", message=e.message) for e in errors],
+                code="core.tool_args_invalid",
+                subject=f"{name} arguments",
+            )
+        return args
+
+    return parse
 
 
 def _model_parser(name: str, model: type[BaseModel]) -> Callable[[object], object]:

@@ -1,0 +1,230 @@
+/** Regression tests for the adversarial reviews of core, the twin of python/tests/test_review_regressions.py. */
+
+import { describe, expect, it, vi } from "vitest";
+import { SpecError, ViewportError } from "../src/errors.js";
+import { compileMatcher, match } from "../src/matcher.js";
+import { trace } from "../src/recorder.js";
+import { withSink } from "../src/sink.js";
+import { defineTool, toolMiddleware, wrapTool } from "../src/tool.js";
+import { checkBudget, toolCalls } from "../src/trajectory.js";
+import { loadYaml } from "../src/yaml/index.js";
+
+const DENY_UNLESS_DRY_RUN = compileMatcher({ args: { dry_run: false } });
+
+const deleteAll = defineTool({
+  name: "delete_all",
+  description: "Delete everything unless dry_run.",
+  input_schema: { type: "object", properties: { dry_run: { type: "boolean" } }, required: ["dry_run"] },
+  execute: async ({ dry_run }) => (dry_run ? "dry run" : "DELETED EVERYTHING"),
+});
+
+const gate = toolMiddleware(async (call, next) => {
+  if (DENY_UNLESS_DRY_RUN.match({ args: call.args }).status !== "fail") throw new ViewportError("example.denied", "denied");
+  return next();
+});
+
+const specError = async (p: Promise<unknown>): Promise<SpecError> => {
+  const err = await p.then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+  expect(err).toBeInstanceOf(SpecError);
+  return err as SpecError;
+};
+
+describe("C1: argument validation happens before middlewares", () => {
+  it.each(["false", "no", "off", 0, "0", "f", "n", null])("a gate cannot be bypassed with dry_run=%j", async (value) => {
+    const effects: string[] = [];
+    const guarded = wrapTool(deleteAll, gate);
+    const err = await specError(guarded.execute({ dry_run: value } as never));
+    expect(err.code).toBe("core.tool_args_invalid");
+    expect(err.issues[0]).toMatchObject({ path: "dry_run", code: "tool_args_invalid" });
+    expect(effects).toEqual([]);
+  });
+
+  it("rejects invalid arguments with no sink in scope too, and records them when there is one", async () => {
+    await specError(deleteAll.execute({} as never));
+    const { trajectory } = await trace(async () => {
+      await deleteAll.execute({ dry_run: "yes" } as never).catch(() => {});
+    });
+    expect(toolCalls(trajectory)[0]).toMatchObject({ args: { dry_run: "yes" }, error: { type: "core.tool_args_invalid" } });
+  });
+
+  it("a gate sees exactly the args the tool gets, and the trajectory records them", async () => {
+    const seen: unknown[] = [];
+    const spy = toolMiddleware(async (call, next) => {
+      seen.push(call.args);
+      return next();
+    });
+    const guarded = wrapTool(deleteAll, spy, gate);
+    const { trajectory } = await trace(async () => {
+      await expect(guarded.execute({ dry_run: false })).rejects.toThrow(ViewportError);
+      expect(await guarded.execute({ dry_run: true })).toBe("dry run");
+    });
+    expect(seen).toEqual([{ dry_run: false }, { dry_run: true }]);
+    expect(toolCalls(trajectory).map((c) => c.args)).toEqual([{ dry_run: false }, { dry_run: true }]);
+  });
+
+  it("an input_schema core cannot run fails when the tool is defined, not on its first call", () => {
+    const define = () =>
+      defineTool({
+        name: "t",
+        input_schema: { type: "object", properties: { n: { type: "integer", maximun: 5 } } },
+        execute: async () => "ok",
+      });
+    expect(define).toThrow(SpecError);
+    try {
+      define();
+    } catch (e) {
+      expect((e as SpecError).code).toBe("core.tool_schema_invalid");
+      expect((e as SpecError).issues[0]).toMatchObject({ path: "properties.n.maximun", code: "schema_invalid" });
+    }
+  });
+});
+
+describe("H4: operator names written differently", () => {
+  it.each(["anyOf", "startsWith", "NOT", "Gt", "json-schema", "notContains"])("%s in a field pattern is a load error", (key) => {
+    let err: unknown;
+    try {
+      compileMatcher({ args: { [key]: [1] } });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(SpecError);
+    expect((err as SpecError).issues[0]?.code).toBe("suspicious_key");
+  });
+
+  it("fields still matches a field with that name", () => {
+    expect(match({ fields: { anyOf: 1 } }, { anyOf: 1 }).passed).toBe(true);
+  });
+});
+
+describe("H5: lone surrogates", () => {
+  it.each([{ regex: "@corp" }, { glob: "*" }, { contains: "x" }, { starts_with: "x" }, { icontains: "X" }, { ends_with: "x" }])(
+    "%j on a string with a lone surrogate is unknown",
+    (spec) => {
+      expect(match(spec, "x\ud800").status).toBe("unknown");
+    },
+  );
+
+  it("operands with lone surrogates are load errors", () => {
+    for (const spec of [
+      { regex: "\ud800" },
+      { regex: { pattern: "\udc00" } },
+      { glob: "\ud800*" },
+      { contains: "\ud800" },
+      { starts_with: "\ud800" },
+    ])
+      expect(() => compileMatcher(spec), JSON.stringify(spec)).toThrow(SpecError);
+  });
+
+  it("well-formed astral characters are fine", () => {
+    expect(match({ contains: "😀" }, "a😀b").status).toBe("pass");
+    expect(match({ regex: "😀" }, "a😀b").status).toBe("pass");
+  });
+});
+
+describe("H2/H3/M5: json_schema", () => {
+  it("typos, bad keyword values and bad refs are load errors", () => {
+    for (const schema of [{ maximun: 100 }, { maximum: "100" }, { $ref: "#/x", x: { $ref: "#/nope" } }])
+      expect(() => compileMatcher({ json_schema: schema }), JSON.stringify(schema)).toThrow(SpecError);
+  });
+
+  it("exponential schemas are rejected when cyclic and bounded otherwise", () => {
+    const cyclic = { $defs: { a: { allOf: [{ $ref: "#/$defs/a" }, { $ref: "#/$defs/a" }] } }, $ref: "#/$defs/a" };
+    expect(() => compileMatcher({ json_schema: cyclic })).toThrow(SpecError);
+    const branching = { $defs: { a: { items: { allOf: [{ $ref: "#/$defs/a" }, { $ref: "#/$defs/a" }] } } }, $ref: "#/$defs/a" };
+    let deep: unknown = 1;
+    for (let i = 0; i < 40; i++) deep = [deep];
+    const r = match({ json_schema: branching }, deep);
+    expect(r.status).toBe("unknown");
+    expect(r.message).toMatch(/^could not decide: schema evaluation exceeded/);
+  });
+
+  it("uniqueItems is linear, not quadratic", () => {
+    const items = Array.from({ length: 20_000 }, (_, i) => ({ i, tags: ["a", "b"] }));
+    const t0 = performance.now();
+    expect(match({ json_schema: { uniqueItems: true } }, items).passed).toBe(true);
+    expect(performance.now() - t0).toBeLessThan(2_000);
+  });
+});
+
+describe("M1: a failing sink never fails a completed side effect", () => {
+  it("reports the sink error and returns the result", async () => {
+    const effects: number[] = [];
+    const charge = defineTool({
+      name: "charge",
+      input_schema: { type: "object", properties: { amount: { type: "integer" } }, required: ["amount"] },
+      execute: async ({ amount }) => {
+        effects.push(amount);
+        return amount;
+      },
+    });
+    const report = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const flaky = (event: object) => {
+        if ("result" in event && event.result !== undefined) throw new Error("sink down");
+      };
+      expect(await withSink(flaky, () => charge.execute({ amount: 5 }))).toBe(5);
+      expect(effects).toEqual([5]);
+      expect(report).toHaveBeenCalled();
+    } finally {
+      report.mockRestore();
+    }
+  });
+});
+
+describe("M2: recording by tool identity", () => {
+  it("nested tools with the same name are both recorded", async () => {
+    const schema = { type: "object", properties: { q: { type: "string" } }, required: ["q"] } as const;
+    const inner = defineTool({ name: "search", input_schema: schema, execute: async ({ q }) => q });
+    const outer = defineTool({ name: "search", input_schema: schema, execute: async ({ q }) => inner.execute({ q: `${q}!` }) });
+    const { trajectory } = await trace(() => outer.execute({ q: "x" }));
+    expect(toolCalls(trajectory).map((c) => c.args)).toEqual([{ q: "x!" }, { q: "x" }]);
+  });
+
+  it("a middleware on a recorded tool is still recorded once", async () => {
+    const passthrough = toolMiddleware(async (_call, next) => next());
+    const layered = wrapTool(passthrough(deleteAll));
+    const { trajectory } = await trace(() => layered.execute({ dry_run: true }));
+    expect(toolCalls(trajectory)).toHaveLength(1);
+  });
+});
+
+describe("M4: YAML recursion, depth and representability", () => {
+  it.each([
+    ["a: &a [*a]\n", "alias_recursive"],
+    [`x: ${"[".repeat(300)}${"]".repeat(300)}\n`, "nesting_limit"],
+    ["a: 1e400\n", "not_json"],
+    ["!!merge <<: {a: 1}\n", "merge_key"],
+  ])("%j is %s", (text, code) => {
+    let err: unknown;
+    try {
+      loadYaml(text);
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(SpecError);
+    expect((err as SpecError).issues[0]?.code).toBe(code);
+  });
+
+  it("__proto__ is an ordinary key", () => {
+    const v = loadYaml("__proto__: {a: 1}\n").value as Record<string, unknown>;
+    expect(Object.getPrototypeOf(v)).toBe(Object.prototype);
+    expect(Object.hasOwn(v, "__proto__")).toBe(true);
+    expect(JSON.stringify(v)).toBe('{"__proto__":{"a":1}}');
+  });
+});
+
+describe("low: checkBudget rejects unknown keys", () => {
+  it("names the key and suggests the real one", () => {
+    let err: unknown;
+    try {
+      checkBudget({ token: 100 } as never, { tokens: 5 });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(SpecError);
+    expect((err as SpecError).issues.map((i) => [i.path, i.suggestion])).toEqual([["token", "tokens"]]);
+  });
+});

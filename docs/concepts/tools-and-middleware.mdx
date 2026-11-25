@@ -85,6 +85,10 @@ Notes:
   validates arguments with pydantic. `.execute(args, context)` is the form adapters use. A `Tool(...)` can also be
   built directly, with a JSON Schema or a pydantic model as `input_schema`.
 - In TypeScript, `input_schema` may be a JSON Schema written inline (arguments are typed from it) or a Standard
-  Schema such as zod, in which case arguments are validated before `execute` runs.
+  Schema such as zod (arguments are validated, and transformed, by it).
+- Arguments are always validated before any middleware runs, so a gate sees exactly what the tool gets. A JSON
+  Schema `input_schema` (either language) is checked by core's own interpreter, the one behind the `json_schema`
+  operator: it is compiled when the tool is defined, and a schema it cannot run (an unknown keyword, a bad `$ref`)
+  raises `core.tool_schema_invalid` right there instead of on the first call.
 - `compose(a, b)` applies `a` outermost: it sees the call first.
 - Invalid arguments raise `SpecError` with code `core.tool_args_invalid` and one issue per problem.

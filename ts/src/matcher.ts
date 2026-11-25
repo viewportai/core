@@ -18,6 +18,7 @@ import {
   deepEqual,
   formatNumber,
   formatValue,
+  hasLoneSurrogate,
   isInteger,
   isPlainObject,
   isUnsafeInteger,
@@ -121,6 +122,10 @@ const TYPES: ReadonlySet<string> = new Set(["string", "number", "integer", "bool
 /** Operator names before matcher/v1 was finalized. Used only for hints. */
 const OLD_NAMES: Readonly<Record<string, string>> = { type: "is", path: "jsonpath", length: "len", schema: "json_schema" };
 const TYPO_CANDIDATES = MATCHER_OPERATORS.filter((o) => o.length >= 5);
+/** Case, `_` and `-` folded away: `anyOf`, `ANY-OF` and `any_of` are one operator written differently. */
+const normalizeKey = (k: string) => k.toLowerCase().replace(/[_-]/g, "");
+const BY_NORMALIZED: ReadonlyMap<string, MatcherOperator> = new Map(MATCHER_OPERATORS.map((o) => [normalizeKey(o), o]));
+const WELL_FORMED = "expected a well-formed string";
 
 // ---------------------------------------------------------------- results and judges
 
@@ -298,6 +303,12 @@ class Compiler {
         suggestion: renamed,
       };
     }
+    const spelled = BY_NORMALIZED.get(normalizeKey(key));
+    if (spelled !== undefined)
+      return {
+        message: `looks like the operator "${spelled}" written differently; to match a field named "${key}", use { fields: { ${key}: ... } }`,
+        suggestion: spelled,
+      };
     for (const op of TYPO_CANDIDATES) {
       if (editDistance(key, op) === 1)
         return {
@@ -311,6 +322,7 @@ class Compiler {
   private op(name: MatcherOperator, v: unknown, segs: PathSegment[]): Op {
     const str = (): string => {
       if (typeof v !== "string") this.typeIssue(segs, "string", v);
+      else if (hasLoneSurrogate(v)) this.issue(segs, "type", WELL_FORMED);
       return typeof v === "string" ? v : "";
     };
     const num = (): number => {
@@ -359,6 +371,8 @@ class Compiler {
       case "lte":
         return { op: name, bound: num() };
       case "contains":
+        if (typeof v === "string" && hasLoneSurrogate(v)) this.issue(segs, "type", WELL_FORMED);
+        return { op: name, node: this.node(v, segs), raw: v };
       case "not_contains":
         return { op: name, node: this.node(v, segs), raw: v };
       case "icontains": {
@@ -371,8 +385,10 @@ class Compiler {
       case "regex": {
         let pattern = "";
         let flags = "";
+        let at = segs;
         if (typeof v === "string") pattern = v;
         else if (isPlainObject(v)) {
+          at = [...segs, "pattern"];
           for (const k of Object.keys(v))
             if (k !== "pattern" && k !== "flags")
               this.issue([...segs, k], "unknown_key", "unknown key", didYouMean(k, ["flags", "pattern"]));
@@ -382,6 +398,10 @@ class Compiler {
           if ("flags" in v && typeof v.flags !== "string") this.typeIssue([...segs, "flags"], "string", v.flags);
           else if (typeof v.flags === "string") flags = v.flags;
         } else this.typeIssue(segs, "string or object", v);
+        if (hasLoneSurrogate(pattern)) {
+          this.issue(at, "type", WELL_FORMED);
+          return { op: name, re: { pattern, flags, test: () => false } };
+        }
         const re = tryCompileRegex(pattern, flags);
         if (typeof re === "string") {
           this.issue(segs, "regex_invalid", re);
@@ -391,7 +411,7 @@ class Compiler {
       }
       case "glob": {
         const pattern = str();
-        const re = globToRegex(pattern);
+        const re = hasLoneSurrogate(pattern) ? { pattern, flags: "", test: () => false } : globToRegex(pattern);
         if (typeof re === "string") {
           this.issue(segs, "glob_invalid", re);
           return { op: name, pattern, re: { pattern, flags: "", test: () => false } };
@@ -657,6 +677,10 @@ function* evalOps(ops: Op[], v: Value, at: PathSegment[], out: Failures): Eval {
       }
       case "contains":
       case "not_contains": {
+        if (typeof v === "string" && hasLoneSurrogate(v)) {
+          bad(o.op, "unknown", `${WELL_FORMED}, got ${formatValue(v)}`);
+          break;
+        }
         let found: MatchStatus;
         if (typeof v === "string") found = typeof o.raw === "string" ? (v.includes(o.raw) ? "pass" : "fail") : "unknown";
         else if (Array.isArray(v)) {
@@ -681,6 +705,10 @@ function* evalOps(ops: Op[], v: Value, at: PathSegment[], out: Failures): Eval {
           bad(o.op, "unknown", `expected a string, got ${formatValue(v)}`);
           break;
         }
+        if (hasLoneSurrogate(v)) {
+          bad(o.op, "unknown", `${WELL_FORMED}, got ${formatValue(v)}`);
+          break;
+        }
         if (o.op === "icontains" && !foldCase(v).includes(o.folded))
           bad(o.op, "fail", `expected to contain ${formatValue(o.needle)} ignoring case, got ${formatValue(v)}`);
         if (o.op === "starts_with" && !v.startsWith(o.text))
@@ -698,7 +726,8 @@ function* evalOps(ops: Op[], v: Value, at: PathSegment[], out: Failures): Eval {
           break;
         }
         const errors = o.schema.validate(doc.value);
-        if (errors.length > 0) {
+        if (errors[0]?.keyword === "limit") bad(o.op, "unknown", `could not decide: ${errors[0].message}`);
+        else if (errors.length > 0) {
           const e = errors[0] as { path: string; message: string };
           const more = errors.length > 1 ? ` (and ${formatNumber(errors.length - 1)} more)` : "";
           bad(o.op, "fail", `does not match the schema: ${e.path === "" ? "" : `${e.path}: `}${e.message}${more}`);

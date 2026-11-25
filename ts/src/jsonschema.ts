@@ -7,18 +7,32 @@
  *   core's `deepEqual` (1 == 1.0, booleans are not numbers).
  * - `format` is an annotation only. Only local `$ref` (`#`, `#/json/pointer`) is resolved.
  * - Unsupported keywords are rejected when the schema is compiled: `unevaluatedProperties`, `unevaluatedItems`,
- *   `$dynamicRef`, `$dynamicAnchor`, `$recursiveRef`, `$recursiveAnchor`. Unknown keywords are ignored.
+ *   `$dynamicRef`, `$dynamicAnchor`, `$recursiveRef`, `$recursiveAnchor`. So are unknown keywords (annotations
+ *   and `x-` extensions are allowed), malformed keyword values and `$ref` cycles that never consume input.
+ * - Evaluation is bounded: past 100000 steps or 256 levels `validate` returns one `limit` error (undecidable).
  *
  * Keywords are evaluated in a fixed order and object members in code point order, so error lists are stable.
  */
 
-import { codePointLength, deepEqual, formatNumber, formatValue, isInteger, isPlainObject, jsonType, sortedKeys } from "./json.js";
+import {
+  codePointLength,
+  deepEqual,
+  formatNumber,
+  formatValue,
+  isInteger,
+  isPlainObject,
+  jsonType,
+  sortedKeys,
+  stableJson,
+} from "./json.js";
 import { formatPath, type PathSegment } from "./path.js";
 import { type CompiledRegex, tryCompileRegex } from "./regex.js";
+import { didYouMean } from "./suggest.js";
 
 export interface JsonSchemaError {
   /** Location in the instance, in issue notation. */
   path: string;
+  /** The failing keyword, or `limit` when evaluation ran out of budget (then it is the only error). */
   keyword: string;
   message: string;
 }
@@ -32,29 +46,146 @@ const SCHEMA_MAPS = ["properties", "patternProperties", "$defs", "definitions", 
 const SCHEMA_LISTS = ["allOf", "anyOf", "oneOf", "prefixItems"];
 const SCHEMA_ONE = ["not", "if", "then", "else", "items", "contains", "additionalProperties", "propertyNames"];
 const MAX_DEPTH = 256;
+/** Evaluation budget per value. Beyond it the result is undecidable, never a silent pass or fail. */
+const MAX_STEPS = 100_000;
+export const LIMIT_MESSAGE = `schema evaluation exceeded ${MAX_STEPS} steps`;
+const DEPTH_MESSAGE = `schema evaluation exceeded ${MAX_DEPTH} levels`;
+
+const EVALUATED = [
+  "$ref",
+  "type",
+  "enum",
+  "const",
+  "multipleOf",
+  "maximum",
+  "exclusiveMaximum",
+  "minimum",
+  "exclusiveMinimum",
+  "maxLength",
+  "minLength",
+  "pattern",
+  "prefixItems",
+  "items",
+  "contains",
+  "minContains",
+  "maxContains",
+  "maxItems",
+  "minItems",
+  "uniqueItems",
+  "required",
+  "dependentRequired",
+  "properties",
+  "patternProperties",
+  "additionalProperties",
+  "propertyNames",
+  "dependentSchemas",
+  "maxProperties",
+  "minProperties",
+  "allOf",
+  "anyOf",
+  "oneOf",
+  "not",
+  "if",
+  "then",
+  "else",
+];
+const ANNOTATIONS = [
+  "$schema",
+  "$id",
+  "$anchor",
+  "$comment",
+  "$defs",
+  "definitions",
+  "title",
+  "description",
+  "default",
+  "examples",
+  "deprecated",
+  "readOnly",
+  "writeOnly",
+  "format",
+  "contentEncoding",
+  "contentMediaType",
+  "contentSchema",
+];
+const KNOWN: ReadonlySet<string> = new Set([...EVALUATED, ...ANNOTATIONS, ...UNSUPPORTED]);
+const TYPE_NAMES: ReadonlySet<unknown> = new Set(["null", "boolean", "object", "array", "number", "string", "integer"]);
+const NUMBERS = ["maximum", "minimum", "exclusiveMaximum", "exclusiveMinimum"];
+const COUNTS = ["maxLength", "minLength", "maxItems", "minItems", "maxProperties", "minProperties", "minContains", "maxContains"];
+/** Applicators that evaluate the same instance (consume no input): a loop through them never terminates. */
+const IN_PLACE: ReadonlySet<string> = new Set(["allOf", "anyOf", "oneOf", "not", "if", "then", "else", "dependentSchemas"]);
 
 type Schema = boolean | Record<string, unknown>;
+type Problem = { path: string; message: string };
 
-/** Compile a schema, or return problems as `{ path, message }` where `path` locates them inside the schema. */
-export function compileJsonSchema(schema: unknown): CompiledJsonSchema | Array<{ path: string; message: string }> {
-  const problems: Array<{ path: string; message: string }> = [];
+const isStringArray = (v: unknown): boolean => Array.isArray(v) && v.every((x) => typeof x === "string");
+
+/** Why a keyword's value is malformed, or undefined. Schemas inside keywords are checked separately. */
+function keywordProblem(key: string, v: unknown): string | undefined {
+  if (key === "type") {
+    const names = Array.isArray(v) ? v : [v];
+    return names.length > 0 && names.every((t) => TYPE_NAMES.has(t)) ? undefined : "type must be a JSON type or a list of JSON types";
+  }
+  if (key === "enum") return Array.isArray(v) ? undefined : "enum must be an array";
+  if (key === "required") return isStringArray(v) ? undefined : "required must be an array of strings";
+  if (key === "multipleOf") return typeof v === "number" && v > 0 ? undefined : "multipleOf must be a number greater than 0";
+  if (NUMBERS.includes(key)) return typeof v === "number" ? undefined : `${key} must be a number`;
+  if (COUNTS.includes(key)) return isInteger(v) && v >= 0 ? undefined : `${key} must be a non-negative integer`;
+  if (key === "uniqueItems") return typeof v === "boolean" ? undefined : "uniqueItems must be a boolean";
+  if (key === "dependentRequired")
+    return isPlainObject(v) && Object.values(v).every(isStringArray) ? undefined : "dependentRequired must be an object of string arrays";
+  return undefined;
+}
+
+const pointer = (at: readonly PathSegment[]): string =>
+  `#${at.map((s) => `/${String(s).replace(/~/g, "~0").replace(/\//g, "~1")}`).join("")}`;
+
+/**
+ * Compile a schema, or return problems as `{ path, message }` where `path` locates them inside the schema.
+ *
+ * Strict on purpose, because a schema inside a policy condition that silently ignores a typo fails open: unknown
+ * keywords (other than annotations and `x-` extensions), malformed keyword values, unresolvable or cyclic `$ref`
+ * are all problems. Every `$ref` target is checked as a schema too.
+ */
+export function compileJsonSchema(schema: unknown): CompiledJsonSchema | Problem[] {
+  const problems: Problem[] = [];
   const regexes = new Map<string, CompiledRegex>();
-  const check = (node: unknown, at: PathSegment[]) => {
+  const checked = new Set<string>();
+  // In-place edges (no input consumed): pointer -> [target pointer, path segments of the edge].
+  const edges = new Map<string, Array<[string, PathSegment[]]>>();
+  const paths = new Map<string, PathSegment[]>();
+  const addRegex = (p: unknown, where: PathSegment[]) => {
+    if (typeof p !== "string") return void problems.push({ path: formatPath(where), message: "a pattern must be a string" });
+    const r = tryCompileRegex(p);
+    if (typeof r === "string") problems.push({ path: formatPath(where), message: r });
+    else regexes.set(p, r);
+  };
+  const check = (node: unknown, at: PathSegment[]): void => {
+    const here = pointer(at);
+    if (checked.has(here)) return;
+    checked.add(here);
+    paths.set(here, at);
+    const out: Array<[string, PathSegment[]]> = [];
+    edges.set(here, out);
     if (typeof node === "boolean") return;
     if (!isPlainObject(node)) {
       problems.push({ path: formatPath(at), message: `a schema must be an object or a boolean, got ${jsonType(node)}` });
       return;
     }
-    for (const k of UNSUPPORTED) if (k in node) problems.push({ path: formatPath([...at, k]), message: `unsupported keyword ${k}` });
-    const addRegex = (p: unknown, where: PathSegment[]) => {
-      if (typeof p !== "string") return problems.push({ path: formatPath(where), message: "a pattern must be a string" });
-      const r = tryCompileRegex(p);
-      if (typeof r === "string") problems.push({ path: formatPath(where), message: r });
-      else regexes.set(p, r);
-    };
+    for (const k of Object.keys(node)) {
+      if (UNSUPPORTED.includes(k)) problems.push({ path: formatPath([...at, k]), message: `unsupported keyword ${k}` });
+      else if (!KNOWN.has(k) && !k.startsWith("x-")) {
+        const hint = didYouMean(k, KNOWN);
+        problems.push({ path: formatPath([...at, k]), message: `unknown keyword ${k}${hint ? `. Did you mean "${hint}"?` : ""}` });
+      } else {
+        const bad = keywordProblem(k, node[k]);
+        if (bad !== undefined) problems.push({ path: formatPath([...at, k]), message: bad });
+      }
+    }
     if ("pattern" in node) addRegex(node.pattern, [...at, "pattern"]);
     if (isPlainObject(node.patternProperties))
       for (const p of Object.keys(node.patternProperties)) addRegex(p, [...at, "patternProperties", p]);
+    let targetAt: PathSegment[] | undefined;
     if ("$ref" in node) {
       const ref = node.$ref;
       if (typeof ref !== "string" || resolvePointer(schema, ref) === undefined)
@@ -62,24 +193,79 @@ export function compileJsonSchema(schema: unknown): CompiledJsonSchema | Array<{
           path: formatPath([...at, "$ref"]),
           message: `unresolvable $ref ${formatValue(ref)} (only local refs are supported)`,
         });
+      else {
+        targetAt = segments(schema, ref);
+        out.push([pointer(targetAt), ["$ref"]]);
+      }
     }
     for (const k of SCHEMA_MAPS) {
+      if (!(k in node)) continue;
       const m = node[k];
-      if (m === undefined) continue;
       if (!isPlainObject(m)) problems.push({ path: formatPath([...at, k]), message: `${k} must be an object` });
-      else for (const [pk, pv] of Object.entries(m)) check(pv, [...at, k, pk]);
+      else
+        for (const [pk, pv] of Object.entries(m)) {
+          if (k === "dependentSchemas") out.push([pointer([...at, k, pk]), [k, pk]]);
+          check(pv, [...at, k, pk]);
+        }
     }
     for (const k of SCHEMA_LISTS) {
+      if (!(k in node)) continue;
       const l = node[k];
-      if (l === undefined) continue;
       if (!Array.isArray(l) || l.length === 0) problems.push({ path: formatPath([...at, k]), message: `${k} must be a non-empty array` });
-      else for (let i = 0; i < l.length; i++) check(l[i], [...at, k, i]);
+      else
+        for (let i = 0; i < l.length; i++) {
+          if (IN_PLACE.has(k)) out.push([pointer([...at, k, i]), [k, i]]);
+          check(l[i], [...at, k, i]);
+        }
     }
-    for (const k of SCHEMA_ONE) if (k in node) check(node[k], [...at, k]);
+    for (const k of SCHEMA_ONE)
+      if (k in node) {
+        if (IN_PLACE.has(k)) out.push([pointer([...at, k]), [k]]);
+        check(node[k], [...at, k]);
+      }
+    if (targetAt !== undefined) check(resolvePointer(schema, node.$ref as string), targetAt);
   };
   check(schema, []);
+  problems.push(...refCycles(edges, paths));
   if (problems.length > 0) return problems;
   return { validate: (value) => new Run(schema as Schema, regexes).run(value) };
+}
+
+/** The path of a resolvable local `$ref` target, as segments (array indexes as numbers). */
+function segments(root: unknown, ref: string): PathSegment[] {
+  const out: PathSegment[] = [];
+  let node: unknown = root;
+  for (const raw of ref === "#" ? [] : ref.slice(2).split("/")) {
+    const token = decodeURIComponent(raw).replace(/~1/g, "/").replace(/~0/g, "~");
+    if (Array.isArray(node)) {
+      out.push(Number(token));
+      node = node[Number(token)];
+    } else {
+      out.push(token);
+      node = (node as Record<string, unknown>)[token];
+    }
+  }
+  return out;
+}
+
+/**
+ * A loop of in-place applicators and `$ref` never consumes input, so it never terminates. Depth-first from the
+ * root, edges in insertion order; the edge that closes a loop is reported.
+ */
+function refCycles(edges: Map<string, Array<[string, PathSegment[]]>>, paths: Map<string, PathSegment[]>): Problem[] {
+  const state = new Map<string, 1 | 2>();
+  const found: Problem[] = [];
+  const visit = (node: string): void => {
+    state.set(node, 1);
+    for (const [target, segs] of edges.get(node) ?? []) {
+      if (state.get(target) === 1)
+        found.push({ path: formatPath([...(paths.get(node) ?? []), ...segs]), message: "$ref cycle that never reaches a value" });
+      else if (!state.has(target)) visit(target);
+    }
+    state.set(node, 2);
+  };
+  visit("#");
+  return found;
 }
 
 function resolvePointer(root: unknown, ref: string): Schema | undefined {
@@ -113,7 +299,23 @@ function typeMatches(t: unknown, v: unknown): boolean {
   }
 }
 
+/** Thrown inside a run when the evaluation budget is spent; never escapes `validate`. */
+class Limit {
+  constructor(readonly message: string) {}
+}
+
+/** Every unique item, by canonical text (1 and 1.0 agree); falls back to pairwise deepEqual for non-JSON input. */
+function allUnique(v: unknown[]): boolean {
+  try {
+    return new Set(v.map((x) => stableJson(x))).size === v.length;
+  } catch {
+    return !v.some((x, i) => v.findIndex((y) => deepEqual(x, y)) !== i);
+  }
+}
+
 class Run {
+  private steps = 0;
+
   constructor(
     private readonly root: Schema,
     private readonly regexes: Map<string, CompiledRegex>,
@@ -121,7 +323,12 @@ class Run {
 
   run(value: unknown): JsonSchemaError[] {
     const out: JsonSchemaError[] = [];
-    this.eval(this.root, value, [], out, 0);
+    try {
+      this.eval(this.root, value, [], out, 0);
+    } catch (e) {
+      if (e instanceof Limit) return [{ path: "", keyword: "limit", message: e.message }];
+      throw e;
+    }
     return out;
   }
 
@@ -133,13 +340,17 @@ class Run {
 
   private eval(s: Schema, v: unknown, at: PathSegment[], out: JsonSchemaError[], depth: number): void {
     const err = (keyword: string, message: string, where: PathSegment[] = at) => out.push({ path: formatPath(where), keyword, message });
-    if (depth > MAX_DEPTH) return void err("$ref", "schema recursion too deep");
+    if (++this.steps > MAX_STEPS) throw new Limit(LIMIT_MESSAGE);
+    if (depth > MAX_DEPTH) throw new Limit(DEPTH_MESSAGE);
     if (s === true) return;
     if (s === false) return void err("false", "not allowed");
 
-    if (typeof s.$ref === "string") this.eval(resolvePointer(this.root, s.$ref) as Schema, v, at, out, depth + 1);
+    if (typeof s.$ref === "string") {
+      const target = resolvePointer(this.root, s.$ref);
+      if (target !== undefined) this.eval(target, v, at, out, depth + 1);
+    }
 
-    if (s.type !== undefined) {
+    if ("type" in s) {
       const types = Array.isArray(s.type) ? s.type : [s.type];
       if (!types.some((t) => typeMatches(t, v))) {
         err("type", `expected ${types.join(" or ")}, got ${jsonType(v)}`);
@@ -176,8 +387,8 @@ class Run {
         prefix = s.prefixItems.length;
         for (let i = 0; i < Math.min(prefix, v.length); i++) this.eval(s.prefixItems[i] as Schema, v[i], [...at, i], out, depth + 1);
       }
-      if (s.items !== undefined) for (let i = prefix; i < v.length; i++) this.eval(s.items as Schema, v[i], [...at, i], out, depth + 1);
-      if (s.contains !== undefined) {
+      if ("items" in s) for (let i = prefix; i < v.length; i++) this.eval(s.items as Schema, v[i], [...at, i], out, depth + 1);
+      if ("contains" in s) {
         const hits = v.filter((x) => this.test(s.contains as Schema, x, depth + 1)).length;
         const min = typeof s.minContains === "number" ? s.minContains : 1;
         if (hits < min) err("contains", `expected at least ${plural(min, "item")} matching contains`);
@@ -186,8 +397,7 @@ class Run {
       }
       if (typeof s.maxItems === "number" && v.length > s.maxItems) err("maxItems", `expected at most ${plural(s.maxItems, "item")}`);
       if (typeof s.minItems === "number" && v.length < s.minItems) err("minItems", `expected at least ${plural(s.minItems, "item")}`);
-      if (s.uniqueItems === true && v.some((x, i) => v.findIndex((y) => deepEqual(x, y)) !== i))
-        err("uniqueItems", "expected unique items");
+      if (s.uniqueItems === true && !allUnique(v)) err("uniqueItems", "expected unique items");
     }
 
     if (isPlainObject(v)) {
@@ -217,11 +427,11 @@ class Run {
             this.eval((s.patternProperties as Record<string, Schema>)[p] as Schema, v[k], [...at, k], out, depth + 1);
           }
         }
-        if (!covered && s.additionalProperties !== undefined) {
+        if (!covered && "additionalProperties" in s) {
           if (s.additionalProperties === false) err("additionalProperties", "unknown key", [...at, k]);
           else this.eval(s.additionalProperties as Schema, v[k], [...at, k], out, depth + 1);
         }
-        if (s.propertyNames !== undefined && !this.test(s.propertyNames as Schema, k, depth + 1))
+        if ("propertyNames" in s && !this.test(s.propertyNames as Schema, k, depth + 1))
           err("propertyNames", "key does not match propertyNames", [...at, k]);
       }
       if (isPlainObject(s.dependentSchemas))
@@ -240,10 +450,10 @@ class Run {
       const n = s.oneOf.filter((sub) => this.test(sub as Schema, v, depth + 1)).length;
       if (n !== 1) err("oneOf", `expected to match exactly one schema in oneOf, matched ${formatNumber(n)}`);
     }
-    if (s.not !== undefined && this.test(s.not as Schema, v, depth + 1)) err("not", "expected not to match the schema in not");
-    if (s.if !== undefined) {
-      const branch = this.test(s.if as Schema, v, depth + 1) ? s.then : s.else;
-      if (branch !== undefined) this.eval(branch as Schema, v, at, out, depth + 1);
+    if ("not" in s && this.test(s.not as Schema, v, depth + 1)) err("not", "expected not to match the schema in not");
+    if ("if" in s) {
+      const branch = this.test(s.if as Schema, v, depth + 1) ? "then" : "else";
+      if (branch in s) this.eval(s[branch] as Schema, v, at, out, depth + 1);
     }
   }
 }

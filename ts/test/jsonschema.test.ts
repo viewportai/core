@@ -19,9 +19,39 @@ const problems = (schema: unknown) => {
 };
 
 describe("compileJsonSchema: load-time checks", () => {
-  it("accepts boolean schemas and ignores unknown keywords and formats", () => {
+  it("accepts boolean schemas, annotations, formats and x- extensions", () => {
     expect(problems(true)).toEqual([]);
-    expect(problems({ "x-anything": 1, format: "email", title: "t" })).toEqual([]);
+    expect(problems({ "x-anything": 1, format: "email", title: "t", $comment: "c", examples: [1], deprecated: true })).toEqual([]);
+  });
+
+  it("rejects unknown keywords, with a hint for a typo, because ignoring one fails open", () => {
+    expect(problems({ maximun: 1, properties: { a: { foo: 1 } } })).toEqual([
+      { path: "maximun", message: 'unknown keyword maximun. Did you mean "maximum"?' },
+      { path: "properties.a.foo", message: "unknown keyword foo" },
+    ]);
+  });
+
+  it("rejects malformed keyword values", () => {
+    expect(
+      problems({
+        type: [],
+        enum: 1,
+        multipleOf: 0,
+        minimum: "1",
+        minLength: 1.5,
+        maxItems: -1,
+        dependentRequired: { a: [1] },
+      }).map((p) => p.message),
+    ).toEqual([
+      "type must be a JSON type or a list of JSON types",
+      "enum must be an array",
+      "multipleOf must be a number greater than 0",
+      "minimum must be a number",
+      "minLength must be a non-negative integer",
+      "maxItems must be a non-negative integer",
+      "dependentRequired must be an object of string arrays",
+    ]);
+    expect(problems({ type: ["string", "integer"], minLength: 1.0 })).toEqual([]);
   });
 
   it("rejects a schema that is neither an object nor a boolean, wherever it is nested", () => {
@@ -70,7 +100,7 @@ describe("compileJsonSchema: load-time checks", () => {
   });
 
   it("resolves only local refs", () => {
-    expect(problems({ $ref: "#" })).toEqual([]);
+    expect(problems({ type: "object", properties: { self: { $ref: "#" } } })).toEqual([]);
     expect(problems({ $defs: { a: true }, $ref: "#/$defs/a" })).toEqual([]);
     for (const ref of ["other.json", "#/$defs/missing", "#anchor", "#/$defs/%E0%A4%A", "#/type/x"]) {
       expect(problems({ $defs: {}, type: "object", $ref: ref })).toEqual([
@@ -172,7 +202,7 @@ describe("validate: arrays", () => {
 
 describe("validate: objects", () => {
   it("points required and dependentRequired at the missing key", () => {
-    const s = { required: ["id", 7], dependentRequired: { card: ["cvv", "exp"] } };
+    const s = { required: ["id"], dependentRequired: { card: ["cvv", "exp"] } };
     expect(errors(s, { id: 1, card: "4242", exp: "12/30" })).toEqual(['cvv dependentRequired: missing (required by "card")']);
     expect(errors(s, { gone: undefined })).toEqual(["id required: missing"]);
   });
@@ -295,9 +325,52 @@ describe("validate: $ref", () => {
     expect(errors({ $defs: { n: { type: "number" } }, $ref: "#/$defs/n", minimum: 5 }, 1)).toEqual(["(root) minimum: expected >= 5"]);
   });
 
-  it("stops a ref cycle that never reaches the instance with a depth error", () => {
-    expect(errors({ $defs: { loop: { $ref: "#/$defs/loop" } }, $ref: "#/$defs/loop" }, 1)).toEqual([
-      "(root) $ref: schema recursion too deep",
+  it("rejects a ref cycle that never consumes input when the schema is compiled", () => {
+    expect(problems({ $defs: { loop: { $ref: "#/$defs/loop" } }, $ref: "#/$defs/loop" })).toEqual([
+      { path: '["$defs"].loop["$ref"]', message: "$ref cycle that never reaches a value" },
     ]);
+    expect(problems({ $ref: "#" })).toEqual([{ path: '["$ref"]', message: "$ref cycle that never reaches a value" }]);
+    // Through in-place applicators too: allOf, anyOf, oneOf, not, if/then/else and dependentSchemas.
+    for (const via of [
+      { allOf: [{ $ref: "#" }] },
+      { anyOf: [true, { $ref: "#" }] },
+      { oneOf: [{ $ref: "#" }] },
+      { not: { $ref: "#" } },
+      { if: { $ref: "#" } },
+      // biome-ignore lint/suspicious/noThenProperty: JSON Schema keyword
+      { if: true, then: { $ref: "#" } },
+      { if: false, else: { $ref: "#" } },
+      { dependentSchemas: { a: { $ref: "#" } } },
+    ])
+      expect(problems(via), JSON.stringify(via)).toHaveLength(1);
+    // An exponential self-reference is caught before it can run.
+    expect(problems({ $defs: { a: { allOf: [{ $ref: "#/$defs/a" }, { $ref: "#/$defs/a" }] } }, $ref: "#/$defs/a" })).not.toEqual([]);
+  });
+
+  it("allows recursion that consumes input (items, properties, prefixItems, contains, additionalProperties)", () => {
+    for (const via of [
+      { items: { $ref: "#" } },
+      { prefixItems: [{ $ref: "#" }] },
+      { contains: { $ref: "#" } },
+      { properties: { a: { $ref: "#" } } },
+      { patternProperties: { a: { $ref: "#" } } },
+      { additionalProperties: { $ref: "#" } },
+      { propertyNames: { $ref: "#" } },
+    ])
+      expect(problems(via), JSON.stringify(via)).toEqual([]);
+  });
+
+  it("reports one limit error past the evaluation budget instead of hanging", () => {
+    // 2^17 evaluations of the inner schemas: each anyOf branch fails late, so all are tried.
+    let s: Record<string, unknown> = { type: "string" };
+    for (let i = 0; i < 17; i++) s = { items: { anyOf: [s, s] } };
+    const deep = (n: number): unknown => (n === 0 ? 1 : [deep(n - 1)]);
+    expect(errors(s, deep(17))).toEqual(["(root) limit: schema evaluation exceeded 100000 steps"]);
+  });
+
+  it("reports one limit error past 256 levels", () => {
+    const deep = (n: number): unknown => (n === 0 ? 1 : [deep(n - 1)]);
+    expect(errors({ items: { $ref: "#" } }, deep(300))).toEqual(["(root) limit: schema evaluation exceeded 256 levels"]);
+    expect(errors({ items: { $ref: "#" } }, deep(100))).toEqual([]);
   });
 });

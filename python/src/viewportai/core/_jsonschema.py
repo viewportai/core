@@ -5,7 +5,9 @@ runtime. Line-for-line twin of ``ts/src/jsonschema.ts``, so both languages accep
   core's ``deep_equal`` (1 == 1.0, booleans are not numbers).
 - ``format`` is an annotation only. Only local ``$ref`` (``#``, ``#/json/pointer``) is resolved.
 - Unsupported keywords are rejected when the schema is compiled: ``unevaluatedProperties``, ``unevaluatedItems``,
-  ``$dynamicRef``, ``$dynamicAnchor``, ``$recursiveRef``, ``$recursiveAnchor``. Unknown keywords are ignored.
+  ``$dynamicRef``, ``$dynamicAnchor``, ``$recursiveRef``, ``$recursiveAnchor``. So are unknown keywords (annotations
+  and ``x-`` extensions are allowed), malformed keyword values and ``$ref`` cycles that never consume input.
+- Evaluation is bounded: past 100000 steps or 256 levels ``validate`` returns one ``limit`` error (undecidable).
 
 Keywords are evaluated in a fixed order and object members in code point order, so error lists are stable.
 """
@@ -398,6 +400,7 @@ class _Limit(Exception):
 
 
 LIMIT_MESSAGE: Final = f"schema evaluation exceeded {_MAX_STEPS} steps"
+_DEPTH_MESSAGE: Final = f"schema evaluation exceeded {_MAX_DEPTH} levels"
 
 
 class _Run:
@@ -412,8 +415,8 @@ class _Run:
         out: list[JsonSchemaError] = []
         try:
             self._eval(self._root, value, [], out, 0)
-        except _Limit:
-            return [JsonSchemaError("", "limit", LIMIT_MESSAGE)]
+        except _Limit as e:
+            return [JsonSchemaError("", "limit", str(e))]
         return out
 
     def _test(self, s: _Schema, v: object, depth: int) -> bool:
@@ -426,8 +429,10 @@ class _Run:
             out.append(JsonSchemaError(format_path(at if where is None else where), keyword, message))
 
         self._steps += 1
-        if self._steps > _MAX_STEPS or depth > _MAX_DEPTH:
-            raise _Limit
+        if self._steps > _MAX_STEPS:
+            raise _Limit(LIMIT_MESSAGE)
+        if depth > _MAX_DEPTH:
+            raise _Limit(_DEPTH_MESSAGE)
         if schema is True:
             return
         if schema is False:

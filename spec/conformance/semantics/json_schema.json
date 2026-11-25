@@ -615,6 +615,265 @@
           }
         ]
       }
+    },
+    {
+      "name": "evaluation past 100000 steps is one limit error, not a hang",
+      "args": [
+        {
+          "$defs": {
+            "l0": {
+              "type": "string"
+            },
+            "l1": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/l0"
+                  },
+                  {
+                    "$ref": "#/$defs/l0"
+                  }
+                ]
+              }
+            },
+            "l2": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/l1"
+                  },
+                  {
+                    "$ref": "#/$defs/l1"
+                  }
+                ]
+              }
+            },
+            "l3": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/l2"
+                  },
+                  {
+                    "$ref": "#/$defs/l2"
+                  }
+                ]
+              }
+            },
+            "l4": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/l3"
+                  },
+                  {
+                    "$ref": "#/$defs/l3"
+                  }
+                ]
+              }
+            },
+            "l5": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/l4"
+                  },
+                  {
+                    "$ref": "#/$defs/l4"
+                  }
+                ]
+              }
+            },
+            "l6": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/l5"
+                  },
+                  {
+                    "$ref": "#/$defs/l5"
+                  }
+                ]
+              }
+            },
+            "l7": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/l6"
+                  },
+                  {
+                    "$ref": "#/$defs/l6"
+                  }
+                ]
+              }
+            },
+            "l8": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/l7"
+                  },
+                  {
+                    "$ref": "#/$defs/l7"
+                  }
+                ]
+              }
+            },
+            "l9": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/l8"
+                  },
+                  {
+                    "$ref": "#/$defs/l8"
+                  }
+                ]
+              }
+            },
+            "l10": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/l9"
+                  },
+                  {
+                    "$ref": "#/$defs/l9"
+                  }
+                ]
+              }
+            },
+            "l11": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/l10"
+                  },
+                  {
+                    "$ref": "#/$defs/l10"
+                  }
+                ]
+              }
+            },
+            "l12": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/l11"
+                  },
+                  {
+                    "$ref": "#/$defs/l11"
+                  }
+                ]
+              }
+            },
+            "l13": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/l12"
+                  },
+                  {
+                    "$ref": "#/$defs/l12"
+                  }
+                ]
+              }
+            },
+            "l14": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/l13"
+                  },
+                  {
+                    "$ref": "#/$defs/l13"
+                  }
+                ]
+              }
+            },
+            "l15": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/l14"
+                  },
+                  {
+                    "$ref": "#/$defs/l14"
+                  }
+                ]
+              }
+            },
+            "l16": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/l15"
+                  },
+                  {
+                    "$ref": "#/$defs/l15"
+                  }
+                ]
+              }
+            },
+            "l17": {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/l16"
+                  },
+                  {
+                    "$ref": "#/$defs/l16"
+                  }
+                ]
+              }
+            }
+          },
+          "$ref": "#/$defs/l17"
+        },
+        [
+          [
+            [
+              [
+                [
+                  [
+                    [
+                      [
+                        [
+                          [
+                            [
+                              [
+                                [
+                                  [
+                                    [
+                                      [
+                                        [
+                                          1
+                                        ]
+                                      ]
+                                    ]
+                                  ]
+                                ]
+                              ]
+                            ]
+                          ]
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ]
+          ]
+        ]
+      ],
+      "result": [
+        {
+          "path": "",
+          "keyword": "limit",
+          "message": "schema evaluation exceeded 100000 steps"
+        }
+      ]
     }
   ]
 }

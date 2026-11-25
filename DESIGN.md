@@ -273,6 +273,14 @@ LLM judges (Test owns them), pricing tables (Test), policies and approvals (HITL
   unknown keys; tool recording dedupes by tool identity, not name (a tool calling itself recursively records only
   the outer call, a documented limit).
 
+- 2026-11-25 (core lead, TS parity pass after round 1): the round 1 fixes are now in TypeScript too (JSON Schema
+  strictness, ref cycles and evaluation budget, YAML recursion/depth/merge/overflow, `checkBudget` unknown keys).
+  The evaluation limit has two messages, one for steps and one for depth. Tools whose `input_schema` is a plain
+  JSON Schema now validate their arguments with core's interpreter in both languages (before, only pydantic models
+  and Standard Schemas were validated, so the C1 gate bypass was still open for JSON Schema tools); an
+  uncompilable schema raises `core.tool_schema_invalid` when the tool is defined. YAML `__proto__` is a plain key
+  in TypeScript. Every one of these is pinned by shared vectors or a regression test in both languages.
+
 ## Review log
 
 (filled in after the api-designer pass)

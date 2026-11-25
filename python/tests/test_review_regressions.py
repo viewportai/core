@@ -248,3 +248,60 @@ async def test_low_context_heuristic_ignores_optional_second_parameter() -> None
     t = Tool(name="t", input_schema={"type": "object"}, execute=run)
     assert await t.execute({"a": 1}, ToolContext(call_id="c")) == "ok"
     assert calls == [({"a": 1}, 3)]
+
+
+# ---------------------------------------------------------------- review round 2 (TS parity pass)
+
+
+_DELETE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {"dry_run": {"type": "boolean"}},
+    "required": ["dry_run"],
+}
+
+
+async def _delete(args: dict[str, Any]) -> str:
+    return "dry run" if args["dry_run"] else "DELETED EVERYTHING"
+
+
+@pytest.mark.parametrize("value", ["false", "no", 0, None])
+async def test_r2_json_schema_tools_validate_arguments_before_middlewares(value: object) -> None:
+    from viewportai.core import Tool
+
+    guarded = wrap_tool(Tool(name="delete_all", input_schema=_DELETE_SCHEMA, execute=_delete), gate)
+    with pytest.raises(SpecError) as info:
+        await guarded.execute({"dry_run": value})
+    assert info.value.code == "core.tool_args_invalid"
+    assert info.value.issues[0].path == "dry_run"
+
+
+async def test_r2_json_schema_tool_records_invalid_arguments() -> None:
+    from viewportai.core import Tool
+
+    t = Tool(name="delete_all", input_schema=_DELETE_SCHEMA, execute=_delete)
+    async with trace() as tr:
+        with pytest.raises(SpecError):
+            await t.execute({"dry_run": "yes"})
+        assert await t.execute({"dry_run": True}) == "dry run"
+    calls = tr.trajectory.tool_calls()
+    assert calls[0].error is not None
+    assert calls[0].error.type == "core.tool_args_invalid"
+    assert calls[1].args == {"dry_run": True}
+
+
+def test_r2_invalid_json_schema_fails_when_the_tool_is_defined() -> None:
+    from viewportai.core import Tool
+
+    with pytest.raises(SpecError) as info:
+        Tool(name="t", input_schema={"type": "object", "properties": {"n": {"maximun": 5}}}, execute=_delete)
+    assert info.value.code == "core.tool_schema_invalid"
+    assert info.value.issues[0].path == "properties.n.maximun"
+
+
+def test_r2_depth_limit_has_its_own_message() -> None:
+    deep: object = 1
+    for _ in range(300):
+        deep = [deep]
+    r = match({"json_schema": {"items": {"$ref": "#"}}}, deep)
+    assert r.status == "unknown"
+    assert "could not decide: schema evaluation exceeded 256 levels" in r.message

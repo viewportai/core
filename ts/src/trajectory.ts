@@ -1,8 +1,10 @@
 /** Reading trajectories: typed event filters, totals, budgets and error normalization. */
 
-import { ViewportError } from "./errors.js";
+import { SpecError, ViewportError } from "./errors.js";
 import type { Budget, ErrorInfo, Event, EventType, ModelCallEvent, ToolCallEvent, Trajectory } from "./generated/types.js";
 import { formatNumber } from "./json.js";
+import { formatPath } from "./path.js";
+import { didYouMean } from "./suggest.js";
 
 /** Written on every trajectory core produces. */
 export const TRAJECTORY_SCHEMA_URL = "https://getviewport.com/schemas/trajectory/v1.json";
@@ -104,8 +106,21 @@ export interface BudgetCheck {
   message: string;
 }
 
-/** One check per budget key that is set, in a fixed order. Unmeasured actuals fail. */
+/**
+ * One check per budget key that is set, in a fixed order (tokens, input_tokens, output_tokens, cost_usd,
+ * latency_ms). Unmeasured actuals fail. An unknown budget key throws `SpecError` (`core.spec_invalid`): a typo
+ * like `token` would otherwise check nothing and pass.
+ */
 export function checkBudget(budget: Budget, actuals: Partial<Record<BudgetKey, number>>): BudgetCheck[] {
+  const unknown = Object.keys(budget).filter((k) => !(BUDGET_KEYS as readonly string[]).includes(k));
+  if (unknown.length > 0)
+    throw new SpecError(
+      unknown.map((k) => {
+        const suggestion = didYouMean(k, BUDGET_KEYS);
+        return { path: formatPath([k]), code: "unknown_key", message: "unknown key", ...(suggestion ? { suggestion } : {}) };
+      }),
+      { subject: "budget" },
+    );
   const out: BudgetCheck[] = [];
   for (const key of BUDGET_KEYS) {
     const limit = budget[key];
