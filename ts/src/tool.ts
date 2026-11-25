@@ -152,7 +152,8 @@ export function compose(...middlewares: ToolMiddleware[]): ToolMiddleware {
 
 /**
  * Apply middlewares inside the tool's recording span and return a recorded tool. Works on any Tool, including
- * foreign ones from adapters. Wrapping again adds middlewares inside the existing ones; nothing is recorded twice.
+ * foreign ones from adapters. Wrapping again adds the new middlewares around the existing ones, still inside
+ * the one recording span; nothing is recorded twice.
  */
 export function wrapTool<A, R>(tool: Tool<A, R>, ...middlewares: ToolMiddleware[]): Tool<A, R> {
   const raw = (tool as Recorded)[RAW] ?? tool;

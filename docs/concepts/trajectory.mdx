@@ -1,0 +1,83 @@
+---
+title: Trajectory
+description: The ordered record of one agent run. Events, usage, errors, and the rules that keep it portable.
+---
+
+A trajectory is what an agent did: its input and output, and every event in between. Viewport Evals asserts on it,
+HITL adds `approval` events to it, Context adds `skill_load` events. The shape is `trajectory/v1`
+(`https://getviewport.com/schemas/trajectory/v1.json`).
+
+| Event `type` | What it records |
+|---|---|
+| `agent` | an agent or subagent invocation that parents other events |
+| `model_call` | one request/response round trip to a model, with `usage` |
+| `tool_call` | one tool invocation with `args` and a `result` or `error` |
+| `approval` | a HITL decision about a gated call |
+| `skill_load`, `skill_unload`, `context_assembly` | Context loading skills and assembling a prompt |
+| `handoff` | control passed between agents |
+| `message` | a conversational message |
+
+Rules that keep trajectories portable between languages and versions:
+
+- Only `events` is required on input. Writers always emit `$schema`, `id` and `started_at`.
+- Events are in completion order. Parentage is `parent_id`, never position.
+- `usage.input_tokens` includes cache reads and writes (the OpenTelemetry convention).
+- A trajectory is a machine record: unknown fields and unknown event types are accepted and kept on round trip.
+- Durations are `*_ms` numbers; timestamps are RFC 3339 UTC with millisecond precision.
+
+```python tab="Python" tab-group="lang"
+from viewportai.core import Trajectory, summarize
+
+t = Trajectory.model_validate({
+    "events": [
+        {"type": "model_call", "model": "m", "usage": {"input_tokens": 812, "output_tokens": 64, "cost_usd": 0.0034}},
+        {"type": "tool_call", "tool_name": "lookup_order", "args": {"order_id": "A-1001"}},
+        {"type": "tool_call", "tool_name": "issue_refund", "error": {"type": "Timeout", "message": "slow"}},
+        {"type": "vendor.custom", "anything": True},
+    ]
+})
+assert [c.tool_name for c in t.tool_calls()] == ["lookup_order", "issue_refund"]
+s = summarize(t)
+assert (s.model_calls, s.tool_calls, s.tool_errors, s.tokens, s.cost_usd) == (1, 2, 1, 876, 0.0034)
+assert t.to_dict()["events"][3] == {"type": "vendor.custom", "anything": True}  # kept as is
+```
+
+```ts tab="TypeScript"
+import { summarize, type Trajectory, toolCalls } from "@viewportai/core";
+
+const t: Trajectory = {
+  events: [
+    { type: "model_call", model: "m", usage: { input_tokens: 812, output_tokens: 64, cost_usd: 0.0034 } },
+    { type: "tool_call", tool_name: "lookup_order", args: { order_id: "A-1001" } },
+    { type: "tool_call", tool_name: "issue_refund", error: { type: "Timeout", message: "slow" } },
+  ],
+};
+console.log(toolCalls(t).map((c) => c.tool_name)); // ["lookup_order", "issue_refund"]
+const s = summarize(t);
+console.log(s.model_calls, s.tool_calls, s.tool_errors, s.tokens, s.cost_usd); // 1 2 1 876 0.0034
+```
+
+## Budgets and counts
+
+A **Budget** limits resources (`tokens`, `input_tokens`, `output_tokens`, `cost_usd`, `latency_ms`); a number means
+"at most". A **Range** constrains a count: `2` means exactly two, `{min: 1, max: 3}` an inclusive range.
+`check_budget` / `checkBudget` compares a budget with a summary and fails anything it cannot measure, such as cost
+when a model call has no price.
+
+```python tab="Python" tab-group="lang"
+from viewportai.core import check_budget, format_range, in_range
+
+checks = check_budget({"tokens": 1000, "cost_usd": 0.01}, {"tokens": 1240})
+assert [(c.key, c.passed, c.message) for c in checks] == [
+    ("tokens", False, "1240 exceeds 1000"),
+    ("cost_usd", False, "not measured"),
+]
+assert in_range(2, {"min": 1, "max": 3}) and format_range({"min": 1}) == ">= 1"
+```
+
+```ts tab="TypeScript"
+import { checkBudget, formatRange, inRange } from "@viewportai/core";
+
+console.log(checkBudget({ tokens: 1000, cost_usd: 0.01 }, { tokens: 1240 }).map((c) => c.message)); // ["1240 exceeds 1000", "not measured"]
+console.log(inRange(2, { min: 1, max: 3 }), formatRange({ min: 1 })); // true ">= 1"
+```

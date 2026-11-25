@@ -1,0 +1,76 @@
+{
+  "fn": "round_ms",
+  "description": "Round a duration to microseconds, half up toward +infinity: Math.round(ms * 1000) / 1000",
+  "cases": [
+    {
+      "name": "integer",
+      "args": [
+        12
+      ],
+      "result": 12
+    },
+    {
+      "name": "rounds down",
+      "args": [
+        1.2344
+      ],
+      "result": 1.234
+    },
+    {
+      "name": "tie rounds up",
+      "args": [
+        0.0015
+      ],
+      "result": 0.002
+    },
+    {
+      "name": "negative tie rounds toward +infinity",
+      "args": [
+        -0.0015
+      ],
+      "result": -0.001
+    },
+    {
+      "name": "1.0005 is a tie in doubles",
+      "args": [
+        1.0005
+      ],
+      "result": 1.001
+    },
+    {
+      "name": "half a microsecond",
+      "args": [
+        0.0005
+      ],
+      "result": 0.001
+    },
+    {
+      "name": "negative half a microsecond rounds to 0",
+      "args": [
+        -0.0005
+      ],
+      "result": 0
+    },
+    {
+      "name": "just below a tie",
+      "args": [
+        0.00049999999999999
+      ],
+      "result": 0
+    },
+    {
+      "name": "large duration",
+      "args": [
+        123456789.1234567
+      ],
+      "result": 123456789.123
+    },
+    {
+      "name": "zero",
+      "args": [
+        0
+      ],
+      "result": 0
+    }
+  ]
+}

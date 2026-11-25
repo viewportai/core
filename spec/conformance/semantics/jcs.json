@@ -1,0 +1,172 @@
+{
+  "fn": "jcs",
+  "description": "RFC 8785 JSON Canonicalization Scheme: ECMAScript numbers, UTF-16 code unit key order",
+  "cases": [
+    {
+      "name": "RFC 8785 3.2.2.3 numbers",
+      "args": [
+        {
+          "numbers": [
+            333333333.3333333,
+            1e+30,
+            4.5,
+            0.002,
+            1e-27
+          ]
+        }
+      ],
+      "result": "{\"numbers\":[333333333.3333333,1e+30,4.5,0.002,1e-27]}"
+    },
+    {
+      "name": "RFC 8785 3.2.2.2 strings",
+      "args": [
+        {
+          "string": "\u20ac$\u000f\nA'B\"\\\\\"/"
+        }
+      ],
+      "result": "{\"string\":\"\u20ac$\\u000f\\nA'B\\\"\\\\\\\\\\\"/\"}"
+    },
+    {
+      "name": "RFC 8785 3.2.2.1 literals",
+      "args": [
+        {
+          "literals": [
+            null,
+            true,
+            false
+          ]
+        }
+      ],
+      "result": "{\"literals\":[null,true,false]}"
+    },
+    {
+      "name": "RFC 8785 3.2.3 sorting: astral keys sort before high BMP keys",
+      "args": [
+        {
+          "\u20ac": "Euro Sign",
+          "\r": "Carriage Return",
+          "\ufb33": "Hebrew Letter Dalet With Dagesh",
+          "1": "One",
+          "\ud83d\ude00": "Emoji: Grinning Face",
+          "\u0080": "Control",
+          "\u00f6": "Latin Small Letter O With Diaeresis"
+        }
+      ],
+      "result": "{\"\\r\":\"Carriage Return\",\"1\":\"One\",\"\u0080\":\"Control\",\"\u00f6\":\"Latin Small Letter O With Diaeresis\",\"\u20ac\":\"Euro Sign\",\"\ud83d\ude00\":\"Emoji: Grinning Face\",\"\ufb33\":\"Hebrew Letter Dalet With Dagesh\"}"
+    },
+    {
+      "name": "astral vs BMP key order",
+      "args": [
+        {
+          "\ufb01": 1,
+          "\ud83d\ude00": 2,
+          "z": 3
+        }
+      ],
+      "result": "{\"z\":3,\"\ud83d\ude00\":2,\"\ufb01\":1}"
+    },
+    {
+      "name": "number edge cases",
+      "args": [
+        [
+          0,
+          {
+            "$special": "-0"
+          },
+          5e-324,
+          1.7976931348623157e+308,
+          1e+21,
+          1e+20,
+          1e-07,
+          1e-06,
+          -1.5
+        ]
+      ],
+      "result": "[0,0,5e-324,1.7976931348623157e+308,1e+21,100000000000000000000,1e-7,0.000001,-1.5]"
+    },
+    {
+      "name": "integers beyond 2^53 print as the nearest double",
+      "args": [
+        [
+          9007199254740993,
+          295147905179352830000
+        ]
+      ],
+      "result": "[9007199254740992,295147905179352830000]"
+    },
+    {
+      "name": "any keys, nested",
+      "args": [
+        {
+          "B": {
+            "a b": [
+              1.25,
+              {
+                "y": null,
+                "X": true
+              }
+            ]
+          },
+          "a": ""
+        }
+      ],
+      "result": "{\"B\":{\"a b\":[1.25,{\"X\":true,\"y\":null}]},\"a\":\"\"}"
+    },
+    {
+      "name": "empty containers",
+      "args": [
+        [
+          {},
+          []
+        ]
+      ],
+      "result": "[{},[]]"
+    },
+    {
+      "name": "NaN rejected",
+      "args": [
+        {
+          "$special": "NaN"
+        }
+      ],
+      "error": {
+        "code": "core.jcs_invalid"
+      }
+    },
+    {
+      "name": "-Infinity rejected",
+      "args": [
+        [
+          {
+            "$special": "-Infinity"
+          }
+        ]
+      ],
+      "error": {
+        "code": "core.jcs_invalid"
+      }
+    },
+    {
+      "name": "lone surrogate string rejected",
+      "args": [
+        {
+          "a": "\ud83d"
+        }
+      ],
+      "error": {
+        "code": "core.jcs_invalid"
+      }
+    },
+    {
+      "name": "lone surrogate key rejected",
+      "args": [
+        {
+          "\udc00": 1
+        }
+      ],
+      "error": {
+        "code": "core.jcs_invalid"
+      }
+    }
+  ]
+}

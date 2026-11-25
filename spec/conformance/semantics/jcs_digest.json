@@ -1,0 +1,52 @@
+{
+  "fn": "jcs_digest",
+  "description": "sha256 over JCS: the digest for user data",
+  "cases": [
+    {
+      "name": "tool args",
+      "args": [
+        {
+          "order_id": "A-1001",
+          "amount": 42.5
+        }
+      ],
+      "result": "sha256:a54969c819ef6edfe11317cda23442a94887253704e406ce5fc6e62883ebc21c"
+    },
+    {
+      "name": "key order does not matter",
+      "args": [
+        {
+          "amount": 42.5,
+          "order_id": "A-1001"
+        }
+      ],
+      "result": "sha256:a54969c819ef6edfe11317cda23442a94887253704e406ce5fc6e62883ebc21c"
+    },
+    {
+      "name": "RFC sorting example",
+      "args": [
+        {
+          "\u20ac": "Euro Sign",
+          "\r": "Carriage Return",
+          "\ufb33": "Hebrew Letter Dalet With Dagesh",
+          "1": "One",
+          "\ud83d\ude00": "Emoji: Grinning Face",
+          "\u0080": "Control",
+          "\u00f6": "Latin Small Letter O With Diaeresis"
+        }
+      ],
+      "result": "sha256:5e321556d22018a9656991a9e94f77ec175fa193e52a2429d312f8419ec8b08c"
+    },
+    {
+      "name": "NaN rejected",
+      "args": [
+        {
+          "$special": "NaN"
+        }
+      ],
+      "error": {
+        "code": "core.jcs_invalid"
+      }
+    }
+  ]
+}

@@ -1,0 +1,118 @@
+{
+  "fn": "ulid_sequence",
+  "description": "UlidIds with a fixed clock and random bytes: Crockford base32, monotonic within a millisecond",
+  "cases": [
+    {
+      "name": "one id",
+      "args": [
+        [
+          1767225600000
+        ],
+        "0123456789abcdef0123"
+      ],
+      "result": [
+        "evt_01KDVDNA0004HMASW9NF6YY093"
+      ]
+    },
+    {
+      "name": "same millisecond increments the random part",
+      "args": [
+        [
+          1767225600000,
+          1767225600000,
+          1767225600000.9
+        ],
+        "0123456789abcdef0123"
+      ],
+      "result": [
+        "evt_01KDVDNA0004HMASW9NF6YY093",
+        "evt_01KDVDNA0004HMASW9NF6YY094",
+        "evt_01KDVDNA0004HMASW9NF6YY095"
+      ]
+    },
+    {
+      "name": "increment carries across bytes",
+      "args": [
+        [
+          5,
+          5,
+          5
+        ],
+        "0000000000000000fffe"
+      ],
+      "result": [
+        "evt_00000000050000000000001ZZY",
+        "evt_00000000050000000000001ZZZ",
+        "evt_00000000050000000000002000"
+      ]
+    },
+    {
+      "name": "a new millisecond draws new random bytes",
+      "args": [
+        [
+          1767225600000,
+          1767225600001
+        ],
+        "00000000000000000000"
+      ],
+      "result": [
+        "evt_01KDVDNA000000000000000000",
+        "evt_01KDVDNA010000000000000000"
+      ]
+    },
+    {
+      "name": "a clock going backwards keeps order",
+      "args": [
+        [
+          1767225600010,
+          1767225600000
+        ],
+        "ffffffffffffffff0000"
+      ],
+      "result": [
+        "evt_01KDVDNA0AZZZZZZZZZZZZY000",
+        "evt_01KDVDNA0AZZZZZZZZZZZZY001"
+      ]
+    },
+    {
+      "name": "negative time clamps to zero",
+      "args": [
+        [
+          -5
+        ],
+        "00000000000000000001"
+      ],
+      "result": [
+        "evt_00000000000000000000000001"
+      ]
+    },
+    {
+      "name": "overflow after 2^80 ids starts a new run",
+      "args": [
+        [
+          7,
+          7,
+          7
+        ],
+        "ffffffffffffffffffff"
+      ],
+      "result": [
+        "evt_0000000007ZZZZZZZZZZZZZZZZ",
+        "evt_0000000007ZZZZZZZZZZZZZZZZ",
+        "evt_0000000007ZZZZZZZZZZZZZZZZ"
+      ]
+    },
+    {
+      "name": "max 48-bit time",
+      "args": [
+        [
+          281474976710655
+        ],
+        "80000000000000000000"
+      ],
+      "result": [
+        "evt_7ZZZZZZZZZG000000000000000"
+      ]
+    }
+  ]
+}

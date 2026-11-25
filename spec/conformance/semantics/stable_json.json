@@ -1,0 +1,141 @@
+{
+  "fn": "stable_json",
+  "description": "Deterministic JSON: keys sorted by code point, ECMAScript numbers, optional indent with LF",
+  "cases": [
+    {
+      "name": "compact nested",
+      "args": [
+        {
+          "b": [
+            1,
+            {
+              "d": null,
+              "c": true
+            }
+          ],
+          "a": 2.5
+        }
+      ],
+      "result": "{\"a\":2.5,\"b\":[1,{\"c\":true,\"d\":null}]}"
+    },
+    {
+      "name": "indent 2",
+      "args": [
+        {
+          "b": [
+            1,
+            {
+              "d": null,
+              "c": "x"
+            }
+          ],
+          "a": {
+            "z": 1
+          }
+        }
+      ],
+      "kwargs": {
+        "indent": 2
+      },
+      "result": "{\n  \"a\": {\n    \"z\": 1\n  },\n  \"b\": [\n    1,\n    {\n      \"c\": \"x\",\n      \"d\": null\n    }\n  ]\n}"
+    },
+    {
+      "name": "indent 4 scalars stay inline",
+      "args": [
+        [
+          1,
+          "two",
+          null
+        ]
+      ],
+      "kwargs": {
+        "indent": 4
+      },
+      "result": "[\n    1,\n    \"two\",\n    null\n]"
+    },
+    {
+      "name": "empty containers stay compact when indented",
+      "args": [
+        {
+          "a": {},
+          "b": [],
+          "c": [
+            []
+          ]
+        }
+      ],
+      "kwargs": {
+        "indent": 2
+      },
+      "result": "{\n  \"a\": {},\n  \"b\": [],\n  \"c\": [\n    []\n  ]\n}"
+    },
+    {
+      "name": "negative zero prints 0",
+      "args": [
+        [
+          {
+            "$special": "-0"
+          },
+          0.5,
+          1e+21,
+          1e-07
+        ]
+      ],
+      "result": "[0,0.5,1e+21,1e-7]"
+    },
+    {
+      "name": "keys sort by code point, not UTF-16",
+      "args": [
+        {
+          "\ufb01": 1,
+          "\ud83d\ude00": 2,
+          "Z": 3,
+          "a": 4
+        }
+      ],
+      "result": "{\"Z\":3,\"a\":4,\"\ufb01\":1,\"\ud83d\ude00\":2}"
+    },
+    {
+      "name": "top-level string",
+      "args": [
+        "line\nbreak"
+      ],
+      "result": "\"line\\nbreak\""
+    },
+    {
+      "name": "floats allowed",
+      "args": [
+        {
+          "cost_usd": 0.30000000000000004
+        }
+      ],
+      "result": "{\"cost_usd\":0.30000000000000004}"
+    },
+    {
+      "name": "NaN is not JSON",
+      "args": [
+        {
+          "a": {
+            "$special": "NaN"
+          }
+        }
+      ],
+      "error": {
+        "code": "core.json_invalid"
+      }
+    },
+    {
+      "name": "Infinity is not JSON",
+      "args": [
+        [
+          {
+            "$special": "Infinity"
+          }
+        ]
+      ],
+      "error": {
+        "code": "core.json_invalid"
+      }
+    }
+  ]
+}

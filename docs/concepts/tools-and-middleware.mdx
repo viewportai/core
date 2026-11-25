@@ -1,0 +1,90 @@
+---
+title: Tools and middlewares
+description: A stack-neutral Tool, middlewares that compose in any order, and tool call recording that is built in.
+---
+
+A **Tool** is what a model sees (`name`, `description`, `input_schema`, optional `output_schema`, `attributes`,
+`provider_options`) plus an async `execute(args, context)`. Adapters translate it to and from each agent stack. A
+**ToolMiddleware** is a function from tool to tool. HITL gating and Context's per-skill binding are middlewares, so
+they compose in any order with yours.
+
+Recording is built in. A tool made with `@tool` / `defineTool`, or wrapped with `wrap_tool` / `wrapTool`, emits
+one `tool_call` event per call whenever a sink is in scope. Middlewares run inside that recording, so a call a
+middleware refuses is still recorded, with its error, and events the middleware emits get the call as their parent.
+Wrapping again never records twice.
+
+```python tab="Python" tab-group="lang"
+import asyncio
+
+from viewportai.core import ToolCall, ToolContext, ToolNext, ViewportError, tool, tool_middleware, trace, wrap_tool
+
+
+@tool
+async def issue_refund(order_id: str, amount: float, ctx: ToolContext) -> dict[str, str]:
+    """Refund an order."""
+    return {"refund_id": f"R-{order_id[2:]}", "call": ctx.call_id or ""}
+
+
+@tool_middleware
+async def max_amount(call: ToolCall, next: ToolNext) -> object:
+    if call.args["amount"] > 100:
+        raise ViewportError("example.too_large", "refunds over $100 need approval")
+    return await next()
+
+
+guarded = wrap_tool(issue_refund, max_amount)
+assert guarded.descriptor().input_schema["required"] == ["order_id", "amount"]  # ctx is not part of the schema
+
+
+async def main() -> None:
+    async with trace() as t:
+        print(await guarded.execute({"order_id": "A-1", "amount": 5}, ToolContext(call_id="toolu_1")))
+        try:
+            await guarded.execute({"order_id": "A-2", "amount": 500})
+        except ViewportError:
+            pass
+    calls = t.trajectory.tool_calls()
+    assert calls[0].call_id == "toolu_1"
+    assert calls[1].error is not None and calls[1].error.type == "example.too_large"
+
+
+asyncio.run(main())
+```
+
+```ts tab="TypeScript"
+import { compose, defineTool, toolCalls, toolMiddleware, trace, ViewportError, wrapTool } from "@viewportai/core";
+
+const issueRefund = defineTool({
+  name: "issue_refund",
+  input_schema: {
+    type: "object",
+    properties: { order_id: { type: "string" }, amount: { type: "number" } },
+    required: ["order_id", "amount"],
+  },
+  execute: async ({ order_id }, context) => ({ refund_id: `R-${order_id.slice(2)}`, call: context.callId ?? "" }),
+});
+
+const maxAmount = toolMiddleware(async (call, next) => {
+  if ((call.args as { amount: number }).amount > 100) throw new ViewportError("example.too_large", "refunds over $100 need approval");
+  return next();
+});
+const audit = toolMiddleware(async (call, next) => next(call.args, { ...call.context, attributes: { audited: true } }));
+
+const guarded = wrapTool(issueRefund, compose(audit, maxAmount)); // audit sees the call first
+
+const { trajectory } = await trace(async () => {
+  await guarded.execute({ order_id: "A-1", amount: 5 }, { callId: "toolu_1" });
+  await guarded.execute({ order_id: "A-2", amount: 500 }).catch(() => {});
+});
+console.log(toolCalls(trajectory).map((c) => c.error?.type ?? "ok")); // ["ok", "example.too_large"]
+```
+
+Notes:
+
+- In Python, `@tool` keeps the function callable with its own signature (`await issue_refund("A-1001", 42.5)`) and
+  validates arguments with pydantic. `.execute(args, context)` is the form adapters use. A `Tool(...)` can also be
+  built directly, with a JSON Schema or a pydantic model as `input_schema`.
+- In TypeScript, `input_schema` may be a JSON Schema written inline (arguments are typed from it) or a Standard
+  Schema such as zod, in which case arguments are validated before `execute` runs.
+- `compose(a, b)` applies `a` outermost: it sees the call first.
+- Invalid arguments raise `SpecError` with code `core.tool_args_invalid` and one issue per problem.

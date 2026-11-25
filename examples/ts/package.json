@@ -1,0 +1,8 @@
+{
+  "name": "@viewportai/core-examples",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@viewportai/core": "workspace:*"
+  }
+}

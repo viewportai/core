@@ -13,3 +13,5 @@ htmlcov/
 .conformance/
 *.log
 .DS_Store
+examples/ts/.docs/
+python/.docs/

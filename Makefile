@@ -1,0 +1,61 @@
+# One task interface (FOUNDATIONS 10.2). `make check` runs everything in order.
+PNPM := corepack pnpm
+UV := uv
+.PHONY: setup setup-ts setup-py fix lint lint-ts lint-py types types-ts types-py test test-ts test-py \
+        conformance conformance-ts conformance-py codegen codegen-check build build-ts build-py size \
+        examples docs check
+
+setup: setup-ts setup-py
+setup-ts:
+	$(PNPM) install
+setup-py:
+	cd python && $(UV) sync --all-extras
+
+fix:
+	cd ts && $(PNPM) exec biome check --write ..
+	cd python && $(UV) run ruff format . && $(UV) run ruff check --fix .
+
+lint: lint-ts lint-py
+lint-ts:
+	cd ts && $(PNPM) exec biome check ..
+lint-py:
+	cd python && $(UV) run ruff check . && $(UV) run ruff format --check .
+
+types: types-ts types-py
+types-ts:
+	cd ts && $(PNPM) exec tsc --noEmit -p . && $(PNPM) exec tsc --noEmit -p ../examples/ts
+types-py:
+	cd python && $(UV) run pyright && $(UV) run mypy --strict src/viewportai/core
+
+test: test-ts test-py
+test-ts:
+	cd ts && $(PNPM) exec vitest run --coverage
+test-py:
+	cd python && $(UV) run pytest -q
+
+conformance: conformance-ts conformance-py
+conformance-ts:
+	cd ts && $(PNPM) exec vitest run test/conformance.test.ts
+conformance-py:
+	cd python && $(UV) run pytest tests/test_conformance.py --no-cov -q
+
+codegen:
+	node scripts/codegen.mjs
+codegen-check: codegen
+	git diff --exit-code -- ts/src/generated python/src/viewportai/core/_generated.py python/src/viewportai/core/_schemas.py python/src/viewportai/core/_casefold.py
+
+build: build-ts build-py size
+build-ts:
+	cd ts && $(PNPM) run build && $(PNPM) exec publint && $(PNPM) exec attw --pack . --profile esm-only
+build-py:
+	cd python && $(UV) build -q
+size:
+	node scripts/size.mjs
+
+examples:
+	node scripts/run-examples.mjs
+
+docs:
+	node scripts/check-docs.mjs
+
+check: lint types test conformance build examples docs

@@ -1,0 +1,268 @@
+{
+  "fn": "canonical_json",
+  "description": "Viewport canonical JSON v1 (receipt rules): sorted snake_case keys, integers only, well-formed strings",
+  "cases": [
+    {
+      "name": "receipt",
+      "args": [
+        {
+          "schema": "viewport.run_receipt/v1",
+          "seq": 3,
+          "cost_micro_usd": 1250,
+          "tools": [
+            "a",
+            "b"
+          ],
+          "ok": true,
+          "note": null
+        }
+      ],
+      "result": "{\"cost_micro_usd\":1250,\"note\":null,\"ok\":true,\"schema\":\"viewport.run_receipt/v1\",\"seq\":3,\"tools\":[\"a\",\"b\"]}"
+    },
+    {
+      "name": "keys sort byte-wise, nested",
+      "args": [
+        {
+          "b": {
+            "z": 1,
+            "a_1": 2,
+            "a": 3
+          },
+          "a": [
+            {
+              "y": 0,
+              "x": 1
+            }
+          ]
+        }
+      ],
+      "result": "{\"a\":[{\"x\":1,\"y\":0}],\"b\":{\"a\":3,\"a_1\":2,\"z\":1}}"
+    },
+    {
+      "name": "scalars",
+      "args": [
+        [
+          null,
+          true,
+          false,
+          0,
+          -7,
+          "s"
+        ]
+      ],
+      "result": "[null,true,false,0,-7,\"s\"]"
+    },
+    {
+      "name": "integral float is an integer",
+      "args": [
+        [
+          1.0,
+          25.0,
+          -3.0
+        ]
+      ],
+      "result": "[1,25,-3]"
+    },
+    {
+      "name": "negative zero prints 0",
+      "args": [
+        {
+          "$special": "-0"
+        }
+      ],
+      "result": "0"
+    },
+    {
+      "name": "max safe integers",
+      "args": [
+        [
+          9007199254740991,
+          -9007199254740991
+        ]
+      ],
+      "result": "[9007199254740991,-9007199254740991]"
+    },
+    {
+      "name": "minimal string escaping",
+      "args": [
+        "q\"b\\n\n\t\u0000\u001f\u007f\u00e9\u20ac\ud83d\ude00"
+      ],
+      "result": "\"q\\\"b\\\\n\\n\\t\\u0000\\u001f\u007f\u00e9\u20ac\ud83d\ude00\""
+    },
+    {
+      "name": "empty containers",
+      "args": [
+        {
+          "a": {},
+          "b": []
+        }
+      ],
+      "result": "{\"a\":{},\"b\":[]}"
+    },
+    {
+      "name": "float rejected",
+      "args": [
+        1.5
+      ],
+      "error": {
+        "code": "core.canonical_json_invalid"
+      }
+    },
+    {
+      "name": "nested float rejected",
+      "args": [
+        {
+          "a": [
+            {
+              "b": 0.1
+            }
+          ]
+        }
+      ],
+      "error": {
+        "code": "core.canonical_json_invalid"
+      }
+    },
+    {
+      "name": "NaN rejected",
+      "args": [
+        {
+          "$special": "NaN"
+        }
+      ],
+      "error": {
+        "code": "core.canonical_json_invalid"
+      }
+    },
+    {
+      "name": "Infinity rejected",
+      "args": [
+        {
+          "$special": "Infinity"
+        }
+      ],
+      "error": {
+        "code": "core.canonical_json_invalid"
+      }
+    },
+    {
+      "name": "unsafe integer rejected",
+      "args": [
+        9007199254740992
+      ],
+      "error": {
+        "code": "core.canonical_json_invalid"
+      }
+    },
+    {
+      "name": "unsafe negative integer rejected",
+      "args": [
+        -9007199254740992
+      ],
+      "error": {
+        "code": "core.canonical_json_invalid"
+      }
+    },
+    {
+      "name": "1e300 is an unsafe integer",
+      "args": [
+        1e+300
+      ],
+      "error": {
+        "code": "core.canonical_json_invalid"
+      }
+    },
+    {
+      "name": "uppercase key rejected",
+      "args": [
+        {
+          "Bad": 1
+        }
+      ],
+      "error": {
+        "code": "core.canonical_json_invalid"
+      }
+    },
+    {
+      "name": "key starting with a digit rejected",
+      "args": [
+        {
+          "1a": 1
+        }
+      ],
+      "error": {
+        "code": "core.canonical_json_invalid"
+      }
+    },
+    {
+      "name": "dashed key rejected",
+      "args": [
+        {
+          "a-b": 1
+        }
+      ],
+      "error": {
+        "code": "core.canonical_json_invalid"
+      }
+    },
+    {
+      "name": "empty key rejected",
+      "args": [
+        {
+          "": 1
+        }
+      ],
+      "error": {
+        "code": "core.canonical_json_invalid"
+      }
+    },
+    {
+      "name": "non-ASCII key rejected",
+      "args": [
+        {
+          "\u00e9": 1
+        }
+      ],
+      "error": {
+        "code": "core.canonical_json_invalid"
+      }
+    },
+    {
+      "name": "nested bad key rejected",
+      "args": [
+        {
+          "ok": {
+            "also_ok": {
+              "Nope": 1
+            }
+          }
+        }
+      ],
+      "error": {
+        "code": "core.canonical_json_invalid"
+      }
+    },
+    {
+      "name": "lone high surrogate rejected",
+      "args": [
+        "a\ud800b"
+      ],
+      "error": {
+        "code": "core.canonical_json_invalid"
+      }
+    },
+    {
+      "name": "lone low surrogate rejected",
+      "args": [
+        {
+          "k": [
+            "\udc00"
+          ]
+        }
+      ],
+      "error": {
+        "code": "core.canonical_json_invalid"
+      }
+    }
+  ]
+}

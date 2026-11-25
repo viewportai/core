@@ -1,0 +1,32 @@
+---
+title: Errors
+description: ViewportError, SpecError and the stable codes core raises.
+---
+
+Outcomes are values, failures are exceptions. A failed match, an over-budget run or an undecidable condition is a
+result you inspect. An exception means the input was invalid or the world broke.
+
+- `ViewportError(code, message, details)` is the base of every Viewport error. `code` is stable API
+  (`<package>.<snake_reason>`); `docs_url` / `docsUrl` points at `https://docs.getviewport.com/errors/<code>`. In
+  TypeScript, `instanceof` works even when two copies of core are loaded.
+- `SpecError` is a `ViewportError` for invalid authored documents. It carries every `SpecIssue`
+  (`path`, `code`, `message`, `suggestion`, `file`, `line`, `column`) and formats them as
+  `file:line:column path: message. Did you mean "x"?`.
+
+| Code | Raised by |
+|---|---|
+| `core.spec_invalid` | schema validation (`parse`) |
+| `core.matcher_invalid` | `compile_matcher` / `compileMatcher`, `parse("matcher/v1", ...)` |
+| `core.matcher_async` | sync `match` on a spec that uses `judge` |
+| `core.judge_unavailable` | `amatch` / `matchAsync` with no judge for the requested name |
+| `core.yaml_invalid` | `load_yaml` / `loadYaml` |
+| `core.path_invalid` | `parse_path` / `parsePath`, `query_path` / `queryPath` |
+| `core.duration_invalid` | `parse_duration` / `parseDuration` |
+| `core.json_invalid` | `stable_json` / `stableJson` on NaN, Infinity or non-JSON values |
+| `core.canonical_json_invalid` | `canonical_json` / `canonicalJson` (floats, unsafe integers, non snake_case keys) |
+| `core.jcs_invalid` | `jcs` / `jcsDigest` (NaN, Infinity, lone surrogates) |
+| `core.tool_args_invalid` | a tool whose arguments fail its schema |
+| `core.fake_exhausted` | a `fake_tool` / `fakeTool` called more times than it has responses |
+
+Issue codes inside `SpecError` (`unknown_key`, `required`, `type`, `mixed_keys`, `suspicious_key`,
+`operator_not_allowed`, `regex_invalid`, `duplicate_key`, ...) are stable too, and conformance vectors pin them.

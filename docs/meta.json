@@ -1,0 +1,20 @@
+{
+  "title": "Core",
+  "pages": [
+    "index",
+    "quickstart",
+    "---Concepts---",
+    "concepts/trajectory",
+    "concepts/matcher",
+    "concepts/tools-and-middleware",
+    "concepts/events-and-sink",
+    "---Guides---",
+    "guides/writing-an-adapter",
+    "guides/testing",
+    "---Reference---",
+    "reference/api",
+    "reference/matcher-operators",
+    "reference/schemas",
+    "reference/errors"
+  ]
+}

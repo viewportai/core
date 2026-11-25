@@ -1,0 +1,158 @@
+{
+  "fn": "check_budget",
+  "description": "One check per set budget key in a fixed order; unmeasured actuals fail",
+  "cases": [
+    {
+      "name": "all keys, mixed outcomes",
+      "args": [
+        {
+          "latency_ms": 1000,
+          "cost_usd": 0.05,
+          "output_tokens": 100,
+          "input_tokens": 2000,
+          "tokens": 2000
+        },
+        {
+          "tokens": 1812,
+          "input_tokens": 1700,
+          "output_tokens": 112,
+          "cost_usd": 0.0123,
+          "latency_ms": 1240.5
+        }
+      ],
+      "result": [
+        {
+          "key": "tokens",
+          "limit": 2000,
+          "actual": 1812,
+          "passed": true,
+          "message": "1812 <= 2000"
+        },
+        {
+          "key": "input_tokens",
+          "limit": 2000,
+          "actual": 1700,
+          "passed": true,
+          "message": "1700 <= 2000"
+        },
+        {
+          "key": "output_tokens",
+          "limit": 100,
+          "actual": 112,
+          "passed": false,
+          "message": "112 exceeds 100"
+        },
+        {
+          "key": "cost_usd",
+          "limit": 0.05,
+          "actual": 0.0123,
+          "passed": true,
+          "message": "0.0123 <= 0.05"
+        },
+        {
+          "key": "latency_ms",
+          "limit": 1000,
+          "actual": 1240.5,
+          "passed": false,
+          "message": "1240.5 exceeds 1000"
+        }
+      ]
+    },
+    {
+      "name": "equal to the limit passes",
+      "args": [
+        {
+          "tokens": 100
+        },
+        {
+          "tokens": 100
+        }
+      ],
+      "result": [
+        {
+          "key": "tokens",
+          "limit": 100,
+          "actual": 100,
+          "passed": true,
+          "message": "100 <= 100"
+        }
+      ]
+    },
+    {
+      "name": "zero limit",
+      "args": [
+        {
+          "cost_usd": 0
+        },
+        {
+          "cost_usd": 0
+        }
+      ],
+      "result": [
+        {
+          "key": "cost_usd",
+          "limit": 0,
+          "actual": 0,
+          "passed": true,
+          "message": "0 <= 0"
+        }
+      ]
+    },
+    {
+      "name": "unmeasured fails",
+      "args": [
+        {
+          "cost_usd": 0.5,
+          "latency_ms": 10
+        },
+        {
+          "tokens": 5
+        }
+      ],
+      "result": [
+        {
+          "key": "cost_usd",
+          "limit": 0.5,
+          "passed": false,
+          "message": "not measured"
+        },
+        {
+          "key": "latency_ms",
+          "limit": 10,
+          "passed": false,
+          "message": "not measured"
+        }
+      ]
+    },
+    {
+      "name": "empty budget",
+      "args": [
+        {},
+        {
+          "tokens": 5
+        }
+      ],
+      "result": []
+    },
+    {
+      "name": "number printing in messages",
+      "args": [
+        {
+          "cost_usd": 0.1
+        },
+        {
+          "cost_usd": 0.30000000000000004
+        }
+      ],
+      "result": [
+        {
+          "key": "cost_usd",
+          "limit": 0.1,
+          "actual": 0.30000000000000004,
+          "passed": false,
+          "message": "0.30000000000000004 exceeds 0.1"
+        }
+      ]
+    }
+  ]
+}

@@ -94,8 +94,11 @@ export interface Traced<T> {
  * `TrajectoryRecorder` with `withSink`.
  */
 export async function trace<T>(fn: () => T | Promise<T>, options: TraceOptions<T> = {}): Promise<Traced<T>> {
-  const recorder = new TrajectoryRecorder(options);
   const outer = _scope.get();
+  // The recorder uses the effective clock and ids, so a trace nested in a deterministic one stays deterministic.
+  const clock = options.clock ?? outer?.clock;
+  const ids = options.ids ?? outer?.ids;
+  const recorder = new TrajectoryRecorder({ ...options, ...(clock ? { clock } : {}), ...(ids ? { ids } : {}) });
   const scope = {
     sinks: [recorder, ...(outer?.sinks ?? [])],
     ...((options.clock ?? outer?.clock) ? { clock: (options.clock ?? outer?.clock) as Clock } : {}),

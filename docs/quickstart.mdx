@@ -1,0 +1,70 @@
+---
+title: Quickstart
+description: Record a tool call into a trajectory and assert on it, in Python and TypeScript.
+---
+
+Install the package for your language:
+
+```sh
+pip install viewport-core        # import viewportai.core
+npm install @viewportai/core
+```
+
+Define a tool, call it inside `trace()`, and match the recorded call:
+
+```python tab="Python" tab-group="lang"
+import asyncio
+
+from viewportai.core import match, tool, trace
+
+
+@tool
+async def issue_refund(order_id: str, amount: float) -> dict[str, str]:
+    """Refund an order."""
+    return {"refund_id": f"R-{order_id[2:]}"}
+
+
+async def main() -> None:
+    async with trace() as t:
+        await issue_refund("A-1001", 42.5)
+
+    call = t.trajectory.tool_calls()[0]
+    assert call.result == {"refund_id": "R-1001"}
+    assert match({"tool_name": "issue_refund", "args": {"amount": {"lte": 100}}}, call)
+
+
+asyncio.run(main())
+```
+
+```ts tab="TypeScript"
+import { defineTool, match, toolCalls, trace } from "@viewportai/core";
+
+const issueRefund = defineTool({
+  name: "issue_refund",
+  description: "Refund an order.",
+  input_schema: {
+    type: "object",
+    properties: { order_id: { type: "string" }, amount: { type: "number" } },
+    required: ["order_id", "amount"],
+  },
+  execute: async ({ order_id }) => ({ refund_id: `R-${order_id.slice(2)}` }),
+});
+
+const { trajectory } = await trace(() => issueRefund.execute({ order_id: "A-1001", amount: 42.5 }));
+
+const call = toolCalls(trajectory)[0];
+console.log(call?.result); // { refund_id: "R-1001" }
+console.log(match({ tool_name: "issue_refund", args: { amount: { lte: 100 } } }, call).passed); // true
+```
+
+What happened:
+
+- `@tool` (Python) and `defineTool` (TypeScript) made a recorded tool. In Python the input schema comes from the type
+  hints and the description from the docstring; in TypeScript the arguments are typed from `input_schema`.
+- `trace()` opened a scope. The tool saw it and emitted one `tool_call` event with `args`, `result`, `started_at` and
+  `latency_ms`. Outside a scope, recording costs one context lookup.
+- `match` compared plain data. The spec is a partial pattern: `tool_name` and `args.amount` must match, other fields
+  are ignored.
+
+Next, learn the [Matcher](concepts/matcher) or see how [tools and middlewares](concepts/tools-and-middleware)
+compose.

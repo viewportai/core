@@ -1,0 +1,61 @@
+{
+  "fn": "canonical_digest",
+  "description": "sha256 over canonical JSON plus the previous digest: the receipt hash chain",
+  "cases": [
+    {
+      "name": "single record",
+      "args": [
+        {
+          "schema": "viewport.run_receipt/v1",
+          "seq": 3,
+          "cost_micro_usd": 1250,
+          "tools": [
+            "a",
+            "b"
+          ],
+          "ok": true,
+          "note": null
+        }
+      ],
+      "result": "sha256:9689c854386acadfd8a1fa1829b14a54844b257982e7c5b814241269dfc7fe15"
+    },
+    {
+      "name": "chained to the previous digest",
+      "args": [
+        {
+          "seq": 4
+        },
+        "sha256:9689c854386acadfd8a1fa1829b14a54844b257982e7c5b814241269dfc7fe15"
+      ],
+      "result": "sha256:7aa332b24e19f867b21ff750e1bbd12c7064b064dcc977dc1f25295cc7d578f6"
+    },
+    {
+      "name": "null prev equals no prev",
+      "args": [
+        {
+          "seq": 4
+        },
+        null
+      ],
+      "result": "sha256:e79ea8a4811a0e02a6cf26209e9c7d4865b34c89959244110504ead2642a6a3b"
+    },
+    {
+      "name": "empty object",
+      "args": [
+        {}
+      ],
+      "result": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    {
+      "name": "invalid value",
+      "args": [
+        {
+          "x": 0.5
+        }
+      ],
+      "error": {
+        "code": "core.canonical_json_invalid"
+      }
+    }
+  ]
+}

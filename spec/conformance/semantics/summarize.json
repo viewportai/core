@@ -1,0 +1,330 @@
+{
+  "fn": "summarize",
+  "description": "Totals over a trajectory: calls, tokens, cost (absent when any call is unpriced), latency",
+  "cases": [
+    {
+      "name": "empty trajectory",
+      "args": [
+        {
+          "events": []
+        }
+      ],
+      "result": {
+        "model_calls": 0,
+        "tool_calls": 0,
+        "tool_errors": 0,
+        "tokens": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "reasoning_tokens": 0,
+        "unpriced_model_calls": 0,
+        "cost_usd": 0
+      }
+    },
+    {
+      "name": "tokens and cost",
+      "args": [
+        {
+          "events": [
+            {
+              "type": "model_call",
+              "model": "m",
+              "usage": {
+                "input_tokens": 1200,
+                "output_tokens": 300,
+                "cache_read_tokens": 800,
+                "reasoning_tokens": 100,
+                "cost_usd": 0.0123
+              }
+            },
+            {
+              "type": "model_call",
+              "model": "m",
+              "usage": {
+                "input_tokens": 50,
+                "output_tokens": 5,
+                "cache_write_tokens": 40,
+                "cost_usd": 0.001
+              }
+            }
+          ]
+        }
+      ],
+      "result": {
+        "model_calls": 2,
+        "tool_calls": 0,
+        "tool_errors": 0,
+        "tokens": 1555,
+        "input_tokens": 1250,
+        "output_tokens": 305,
+        "cache_read_tokens": 800,
+        "cache_write_tokens": 40,
+        "reasoning_tokens": 100,
+        "unpriced_model_calls": 0,
+        "cost_usd": 0.0133
+      }
+    },
+    {
+      "name": "one unpriced call drops cost_usd",
+      "args": [
+        {
+          "events": [
+            {
+              "type": "model_call",
+              "model": "m",
+              "usage": {
+                "input_tokens": 1,
+                "cost_usd": 0.5
+              }
+            },
+            {
+              "type": "model_call",
+              "model": "m"
+            }
+          ]
+        }
+      ],
+      "result": {
+        "model_calls": 2,
+        "tool_calls": 0,
+        "tool_errors": 0,
+        "tokens": 1,
+        "input_tokens": 1,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "reasoning_tokens": 0,
+        "unpriced_model_calls": 1
+      }
+    },
+    {
+      "name": "null cost is unpriced",
+      "args": [
+        {
+          "events": [
+            {
+              "type": "model_call",
+              "model": "m",
+              "usage": {
+                "input_tokens": 1,
+                "cost_usd": null
+              }
+            }
+          ]
+        }
+      ],
+      "result": {
+        "model_calls": 1,
+        "tool_calls": 0,
+        "tool_errors": 0,
+        "tokens": 1,
+        "input_tokens": 1,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "reasoning_tokens": 0,
+        "unpriced_model_calls": 1
+      }
+    },
+    {
+      "name": "tool calls and errors; a null error is not an error",
+      "args": [
+        {
+          "events": [
+            {
+              "type": "tool_call",
+              "tool_name": "a",
+              "error": {
+                "type": "E",
+                "message": "x"
+              }
+            },
+            {
+              "type": "tool_call",
+              "tool_name": "a",
+              "error": null
+            },
+            {
+              "type": "tool_call",
+              "tool_name": "b"
+            }
+          ]
+        }
+      ],
+      "result": {
+        "model_calls": 0,
+        "tool_calls": 3,
+        "tool_errors": 1,
+        "tokens": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "reasoning_tokens": 0,
+        "unpriced_model_calls": 0,
+        "cost_usd": 0
+      }
+    },
+    {
+      "name": "latency sums top-level events only",
+      "args": [
+        {
+          "events": [
+            {
+              "type": "agent",
+              "id": "a",
+              "name": "x",
+              "latency_ms": 10.5
+            },
+            {
+              "type": "tool_call",
+              "tool_name": "t",
+              "parent_id": "a",
+              "latency_ms": 7
+            },
+            {
+              "type": "message",
+              "role": "user",
+              "content": "",
+              "latency_ms": 2
+            }
+          ]
+        }
+      ],
+      "result": {
+        "model_calls": 0,
+        "tool_calls": 1,
+        "tool_errors": 0,
+        "tokens": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "reasoning_tokens": 0,
+        "unpriced_model_calls": 0,
+        "cost_usd": 0,
+        "latency_ms": 12.5
+      }
+    },
+    {
+      "name": "an explicit null parent is not top-level",
+      "args": [
+        {
+          "events": [
+            {
+              "type": "tool_call",
+              "tool_name": "t",
+              "parent_id": null,
+              "latency_ms": 100
+            },
+            {
+              "type": "x",
+              "latency_ms": 1
+            }
+          ]
+        }
+      ],
+      "result": {
+        "model_calls": 0,
+        "tool_calls": 1,
+        "tool_errors": 0,
+        "tokens": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "reasoning_tokens": 0,
+        "unpriced_model_calls": 0,
+        "cost_usd": 0,
+        "latency_ms": 1
+      }
+    },
+    {
+      "name": "trajectory latency wins",
+      "args": [
+        {
+          "events": [
+            {
+              "type": "agent",
+              "name": "x",
+              "latency_ms": 10
+            }
+          ],
+          "latency_ms": 250.25
+        }
+      ],
+      "result": {
+        "model_calls": 0,
+        "tool_calls": 0,
+        "tool_errors": 0,
+        "tokens": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "reasoning_tokens": 0,
+        "unpriced_model_calls": 0,
+        "cost_usd": 0,
+        "latency_ms": 250.25
+      }
+    },
+    {
+      "name": "no latency anywhere",
+      "args": [
+        {
+          "events": [
+            {
+              "type": "agent",
+              "name": "x"
+            }
+          ]
+        }
+      ],
+      "result": {
+        "model_calls": 0,
+        "tool_calls": 0,
+        "tool_errors": 0,
+        "tokens": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "reasoning_tokens": 0,
+        "unpriced_model_calls": 0,
+        "cost_usd": 0
+      }
+    },
+    {
+      "name": "unknown events are counted only for latency",
+      "args": [
+        {
+          "events": [
+            {
+              "type": "custom",
+              "latency_ms": 3,
+              "usage": {
+                "input_tokens": 9
+              }
+            }
+          ]
+        }
+      ],
+      "result": {
+        "model_calls": 0,
+        "tool_calls": 0,
+        "tool_errors": 0,
+        "tokens": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "reasoning_tokens": 0,
+        "unpriced_model_calls": 0,
+        "cost_usd": 0,
+        "latency_ms": 3
+      }
+    }
+  ]
+}
