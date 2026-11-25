@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import functools
 import inspect
+import json
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field, replace
 from enum import Enum
@@ -36,7 +37,8 @@ from pydantic.json_schema import GenerateJsonSchema, JsonSchemaMode, JsonSchemaV
 
 from ._errors import SpecError, SpecIssue
 from ._generated import ToolCallEvent, ToolDescriptor
-from ._sink import InScope, SinkLike, current_scope, deliver, resolve_sink
+from ._json import to_json_value
+from ._sink import InScope, SinkLike, current_scope, deliver, deliver_final, resolve_sink
 from ._time import DEFAULT_IDS, SYSTEM_CLOCK, iso_timestamp, round_ms
 from ._trajectory import to_error_info
 
@@ -198,6 +200,7 @@ class Tool(Generic[R_co]):
             provider_options=provider_options,
             run=_runner(execute, parse),
             recorded=True,
+            validate=_json_validator(parse),
         )
 
     def _init(
@@ -211,6 +214,8 @@ class Tool(Generic[R_co]):
         provider_options: Mapping[str, Any] | None,
         run: _Runner,
         recorded: bool,
+        validate: Callable[[object], object] | None = None,
+        identity: object | None = None,
     ) -> None:
         self.name = name
         self.description = description
@@ -220,6 +225,10 @@ class Tool(Generic[R_co]):
         self.provider_options = provider_options
         self._run = run
         self._recorded = recorded
+        self._validate = validate
+        """Validates and normalizes arguments to JSON before any middleware runs (``None``: taken as given)."""
+        self._identity = identity if identity is not None else object()
+        """Stable across ``replace`` and ``wrap_tool``, so one logical tool is never recorded twice per call."""
 
     async def execute(self, args: object, context: ToolContext | None = None) -> R_co:
         """Run the tool with a JSON arguments object, recording one ``tool_call`` span when a sink is in scope. This
@@ -289,6 +298,8 @@ class Tool(Generic[R_co]):
             provider_options=self.provider_options if isinstance(provider_options, _Unset) else provider_options,
             run=execute if execute is not None else self.execute,
             recorded=False,
+            validate=self._validate if input_schema is None else None,
+            identity=self._identity,
         )
         return out
 
@@ -305,6 +316,8 @@ class Tool(Generic[R_co]):
             provider_options=self.provider_options,
             run=self._run,
             recorded=recorded,
+            validate=self._validate,
+            identity=self._identity,
         )
         return out
 
@@ -329,8 +342,8 @@ async def _record(tool: Tool[Any], args: object, context: ToolContext | None) ->
     scope = current_scope()
     explicit = context.sink if context is not None else None
     sinks = (resolve_sink(explicit),) if explicit is not None else scope.sinks
-    if not sinks or (scope.recording == tool.name and explicit is None):
-        return await tool._run(args, context)
+    if not sinks or (scope.recording is tool._identity and explicit is None):
+        return await tool._run(_validated(tool, args), context)
     clock = scope.clock or SYSTEM_CLOCK
     ids = scope.ids or DEFAULT_IDS
     t0 = clock.now()
@@ -343,13 +356,20 @@ async def _record(tool: Tool[Any], args: object, context: ToolContext | None) ->
     event = ToolCallEvent.model_validate(data)
     deliver(sinks, event, start=True)
     try:
-        with InScope(replace(scope, sinks=sinks, parent_id=event.id, recording=tool.name)):
+        # Arguments are validated before any middleware runs, so a gate sees exactly what the tool will get.
+        args = _validated(tool, args)
+        event = event.model_copy(update={"args": args})
+        with InScope(replace(scope, sinks=sinks, parent_id=event.id, recording=tool._identity)):
             result = await tool._run(args, context)
     except BaseException as err:
         deliver(sinks, event.model_copy(update={"error": to_error_info(err), "latency_ms": _since(clock, t0)}))
         raise
-    deliver(sinks, event.model_copy(update={"result": result, "latency_ms": _since(clock, t0)}))
+    deliver_final(sinks, event.model_copy(update={"result": result, "latency_ms": _since(clock, t0)}))
     return result
+
+
+def _validated(tool: Tool[Any], args: object) -> object:
+    return tool._validate(args) if tool._validate is not None else args  # pyright: ignore[reportPrivateUsage]
 
 
 def _since(clock: Any, t0: float) -> float:  # noqa: ANN401 - a Clock
@@ -364,13 +384,13 @@ def _takes_context(fn: Callable[..., Any]) -> bool:
         params = inspect.signature(fn).parameters.values()
     except (TypeError, ValueError):  # builtins without a signature: assume (args, context)
         return True
-    positional = 0
-    for p in params:
-        if p.kind is inspect.Parameter.VAR_POSITIONAL:
-            return True
-        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD):
-            positional += 1
-    return positional >= 2
+    positional = [
+        p for p in params if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    if any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in params):
+        return True
+    # (args, context): a second positional parameter without a default. `def run(args, retries=3)` takes no context.
+    return len(positional) >= 2 and positional[1].default is inspect.Parameter.empty
 
 
 def _runner(execute: Callable[..., Any], parse: Callable[[object], object] | None) -> _Runner:
@@ -397,11 +417,35 @@ def _model_parser(name: str, model: type[BaseModel]) -> Callable[[object], objec
         if isinstance(args, model):
             return args
         try:
-            return model.model_validate(args)
+            # Strict JSON semantics: "false" is not a boolean and "42" is not a number, exactly as a JSON Schema
+            # validator sees them, so what a policy matched is what the tool runs with. Values that are not JSON
+            # (direct Python calls passing a datetime) are validated strictly as Python objects.
+            try:
+                text = json.dumps(to_json_value(args), allow_nan=False)
+            except (TypeError, ValueError):
+                return model.model_validate(args, strict=True)
+            return model.model_validate_json(text, strict=True)
         except ValidationError as err:
             raise _args_error(name, err) from err
 
     return parse
+
+
+def _json_validator(parse: Callable[[object], object] | None) -> Callable[[object], object] | None:
+    """Validate, then hand middlewares and the trajectory plain JSON (the tool re-reads it cheaply)."""
+    if parse is None:
+        return None
+
+    def validate(args: object) -> object:
+        parsed = parse(args)
+        if isinstance(parsed, BaseModel):
+            try:
+                return parsed.model_dump(mode="json", by_alias=True)
+            except (TypeError, ValueError):  # a field with no JSON form: keep the validated Python values
+                return parsed.model_dump(mode="python", by_alias=True)
+        return parsed
+
+    return validate
 
 
 class _ToolSchema(GenerateJsonSchema):
@@ -516,6 +560,7 @@ def _function_tool(
         provider_options=provider_options,
         run=run,
         recorded=True,
+        validate=_json_validator(parse),
     )
     functools.update_wrapper(out, fn)
     out._signature = signature
@@ -603,12 +648,36 @@ def compose(*middlewares: ToolMiddleware) -> ToolMiddleware:
     return apply
 
 
+@overload
+def wrap_tool(tool: FunctionTool[P, R], *middlewares: ToolMiddleware) -> FunctionTool[P, R]: ...
+@overload
+def wrap_tool(tool: Tool[R], *middlewares: ToolMiddleware) -> Tool[R]: ...
 def wrap_tool(tool: Tool[R], *middlewares: ToolMiddleware) -> Tool[R]:
     """Apply middlewares inside the tool's recording span and return a recorded tool. Works on any Tool, including
     foreign ones from adapters. Wrapping again adds the new middlewares around the existing ones, still inside the
-    one span; nothing is recorded twice."""
+    one span; nothing is recorded twice. A ``@tool`` stays callable with its own signature."""
     raw = tool._with_recording(False)
-    return cast("Tool[R]", compose(*middlewares)(raw)._with_recording(True))
+    wrapped = compose(*middlewares)(raw)._with_recording(True)
+    if isinstance(tool, FunctionTool):
+        source = cast("FunctionTool[..., Any]", tool)
+        out = _blank_function_tool()
+        out._init(
+            name=wrapped.name,
+            description=wrapped.description,
+            input_schema=wrapped.input_schema,
+            output_schema=wrapped.output_schema,
+            attributes=wrapped.attributes,
+            provider_options=wrapped.provider_options,
+            run=wrapped._run,
+            recorded=True,
+            validate=wrapped._validate,
+            identity=wrapped._identity,
+        )
+        functools.update_wrapper(out, source.__wrapped__)
+        out._signature = source._signature
+        out._context_params = source._context_params
+        return cast("Tool[R]", out)
+    return cast("Tool[R]", wrapped)
 
 
 @dataclass(frozen=True, slots=True)

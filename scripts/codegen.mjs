@@ -244,8 +244,8 @@ function pyFields(s, defs, ctx) {
 
 function genPy(schemas) {
   let out = `# ${HEADER}\n"""Pydantic v2 models for the core wire shapes."""\n\nfrom __future__ import annotations\n\n`;
-  out += "from typing import Annotated, Any, Literal\n\n";
-  out += "from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag\n\n";
+  out += "from typing import Annotated, Any, Literal, cast\n\n";
+  out += "from pydantic import ConfigDict, Discriminator, Field, Tag\n\n";
   out += "from ._model_base import EventMethods, TrajectoryMethods, WireModel\n\n";
   const exported = [];
   for (const { id, schema } of schemas) {
@@ -267,7 +267,7 @@ function genPy(schemas) {
         out += pyFields(defs.EventBase, defs, {});
         out += `\n\n_KNOWN_EVENT_TYPES = frozenset({${tags.map(([t]) => JSON.stringify(t)).join(", ")}})\n\n\n`;
         out += `def _event_tag(value: Any) -> str:\n`;
-        out += `    tag = value.get("type") if isinstance(value, dict) else getattr(value, "type", None)\n`;
+        out += `    tag: object = cast("dict[str, object]", value).get("type") if isinstance(value, dict) else getattr(value, "type", None)\n`;
         out += `    return tag if isinstance(tag, str) and tag in _KNOWN_EVENT_TYPES else "unknown"\n\n\n`;
         out += `${name} = Annotated[\n`;
         for (const [t, cls] of tags) out += `    Annotated[${cls}, Tag(${JSON.stringify(t)})]\n    | `;

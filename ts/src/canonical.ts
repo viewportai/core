@@ -12,7 +12,7 @@
  */
 
 import { ViewportError } from "./errors.js";
-import { formatNumber, isPlainObject, MAX_SAFE_INTEGER, quote } from "./json.js";
+import { formatNumber, isJsonObject, MAX_SAFE_INTEGER, quote, typeName } from "./json.js";
 import { sha256Hex } from "./sha256.js";
 
 const CANONICAL_KEY = /^[a-z][a-z0-9_]*$/;
@@ -43,14 +43,14 @@ function canon(v: unknown, path: string): string {
     return quote(v);
   }
   if (Array.isArray(v)) return `[${v.map((x, i) => canon(x, child(path, i))).join(",")}]`;
-  if (isPlainObject(v)) {
+  if (isJsonObject(v)) {
     const keys = Object.keys(v)
       .filter((k) => v[k] !== undefined)
       .sort();
     for (const k of keys) if (!CANONICAL_KEY.test(k)) throw bad(`key ${quote(k)} is not ASCII snake_case`);
     return `{${keys.map((k) => `${quote(k)}:${canon(v[k], child(path, k))}`).join(",")}}`;
   }
-  throw bad(`${typeof v} is not allowed in canonical JSON`);
+  throw bad(`${typeName(v)} is not allowed in canonical JSON`);
 }
 
 /** `"sha256:" + hex(sha256(canonicalJson(value) + (prev ?? "")))`: the receipt hash chain step. */
@@ -76,7 +76,7 @@ function jcsEncode(v: unknown, path: string): string {
     return quote(v);
   }
   if (Array.isArray(v)) return `[${v.map((x, i) => jcsEncode(x, child(path, i))).join(",")}]`;
-  if (isPlainObject(v)) {
+  if (isJsonObject(v)) {
     // Default sort compares UTF-16 code units, which is exactly what RFC 8785 section 3.2.3 requires.
     const keys = Object.keys(v)
       .filter((k) => v[k] !== undefined)
@@ -84,7 +84,7 @@ function jcsEncode(v: unknown, path: string): string {
     for (const k of keys) if (LONE_SURROGATE.test(k)) throw bad(`key ${quote(k)} contains a lone surrogate`);
     return `{${keys.map((k) => `${quote(k)}:${jcsEncode(v[k], child(path, k))}`).join(",")}}`;
   }
-  throw bad(`${typeof v} is not JSON`);
+  throw bad(`${typeName(v)} is not JSON`);
 }
 
 /** `"sha256:" + hex(sha256(jcs(value)))`: the digest for user data. */

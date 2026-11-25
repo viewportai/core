@@ -174,8 +174,11 @@ languages: they use `formatValue` (JSON with sorted keys, ECMAScript number prin
   a synchronous stack fallback is used and documented.
 - `emit(event, { sink })`: an explicit sink replaces the ambient chain. Otherwise the event goes to every sink in
   scope, innermost first, so a Test `trace()` around a HITL-gated tool sees the HITL `approval` events. If the event
-  has no `parent_id` and a span is open, the span id is filled in. Sinks never see each other's exceptions: a
-  throwing sink is reported once on the console-free logger hook and skipped.
+  has no `parent_id` and a span is open, the span id is filled in. A throwing sink never stops the other sinks from
+  seeing the event; the first error is then raised to the emitter. The one exception is the closing event of a span
+  or tool call that succeeded: a sink failure there is reported (Python `logging` on `viewportai.core`, TS
+  `reportError` or `console.error`) instead of raised, so a failing sink never turns a completed side effect into an
+  error a caller would retry.
 - `span(event, fn)`: assigns `id` and `started_at`, runs `fn` with that id as the ambient parent, then emits the
   event with `latency_ms` and `error` (an `ErrorInfo`) filled in. `recordToolCalls()` uses it, so an approval
   emitted inside a gated tool gets `parent_id` = the tool call id.
@@ -198,8 +201,8 @@ languages: they use `formatValue` (JSON with sorted keys, ECMAScript number prin
 ## 7. Canonical JSON
 
 Rules from `viewport.run_receipt/v1`: UTF-8, no whitespace, floats rejected, integers within +/-(2^53-1),
-keys `^[a-z][a-z0-9_]*$` sorted byte-wise, minimal escaping, no lone surrogates. `strictKeys: false` allows any
-key (sorted by code point, which equals UTF-8 byte order) for hashing user payloads. `canonicalDigest` is
+keys `^[a-z][a-z0-9_]*$` sorted byte-wise, minimal escaping, no lone surrogates. User payloads (any keys, floats)
+are hashed with RFC 8785 JCS instead (`jcs`, `jcsDigest`), which any JCS implementation can verify. `canonicalDigest` is
 `"sha256:" + hex(sha256(canonical + (prev ?? "")))`, synchronous in TS via a small built-in SHA-256 so it runs
 on every runtime.
 
@@ -246,7 +249,8 @@ LLM judges (Test owns them), pricing tables (Test), policies and approvals (HITL
    and `agent` events may carry `error` (ErrorInfo), additive to 2.3.
 7. `trajectory/v1` requires only `events`; everything else is optional so hand-written fixtures stay small. Writers
    always emit `$schema`, `id` and `started_at`.
-8. Canonical JSON offers `strictKeys: false` for hashing user payloads; the default is exactly the receipt rules.
+8. Canonical JSON is exactly the receipt rules; user payloads use RFC 8785 JCS (`jcs`, `jcsDigest`) instead of a
+   relaxed canonical mode.
 9. Runtime JSON Schema validation for the `json_schema` operator uses core's own interpreter in both languages, not
    ajv (which compiles with `new Function`) and not two different libraries (which explain failures differently).
 10. Python `match` / TS `match` are sync; `amatch` / `matchAsync` support judges (section 2).
@@ -260,6 +264,33 @@ LLM judges (Test owns them), pricing tables (Test), policies and approvals (HITL
   calls `tool_calls()` as a method, as the API table always said. The `json_schema` operator uses core's own
   interpreter in both languages so messages are identical.
 
+- 2026-11-25 (core lead, adversarial review round 1): tool arguments are validated (strictly, as JSON) before any
+  middleware runs, so a gate sees exactly what the tool gets; the `json_schema` interpreter rejects unknown keywords
+  (annotations and `x-` keys allowed), malformed keyword values and `$ref` cycles that never consume input, and has
+  an evaluation budget (beyond it the operator is `unknown`); operator names written in another case or with
+  `_`/`-` are load errors in field patterns; strings with lone surrogates are `unknown` for string operators; YAML
+  rejects recursive aliases, nesting deeper than 256, `!!merge` keys and floats that overflow; `checkBudget` rejects
+  unknown keys; tool recording dedupes by tool identity, not name (a tool calling itself recursively records only
+  the outer call, a documented limit).
+
 ## Review log
 
 (filled in after the api-designer pass)
+
+## Build status
+
+Kept current so a restart can resume (newest state, 2026-11-25).
+
+- [x] Schemas v1 and codegen (TS types, ajv standalone validators, pydantic models, fold tables)
+- [x] TS engine (all modules in section 8)
+- [x] Python parity: matcher, JSONPath, RE2, folding, range, durations, JSON Schema interpreter, schema validation,
+      strict YAML, ids/clock, canonical JSON/JCS, trajectory helpers, sink/span/trace, tools/middlewares, testing
+- [x] Conformance: ~600 vectors (matcher, semantics, valid/invalid schemas, YAML), runners in both languages
+- [x] Python tests 800, coverage 97%; pyright strict, mypy strict, ruff clean
+- [ ] TS tests to > 90% coverage (in progress)
+- [x] Makefile (FOUNDATIONS 10.2), CI and release workflows (not run), release-please, hygiene files, CHANGELOG
+- [x] README quickstarts, docs/ MDX (index, quickstart, 4 concepts, 2 guides, 4 reference pages), every snippet runs
+- [x] Examples in both languages with no keys, output parity checked by `make examples`
+- [x] Feature-lead requests in `_work/core-requests.md` (all DONE)
+- [ ] Adversarial review, fixes, re-review
+- [ ] Full `make check` green

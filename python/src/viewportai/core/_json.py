@@ -246,11 +246,17 @@ def parse_json(text: str) -> tuple[bool, object]:
 
 
 def to_json_value(value: object) -> object:
-    """Plain JSON data for anything core reads: pydantic models (dumped by alias, unset fields left out, so
-    ``null`` is never confused with missing), any ``Mapping`` (to ``dict``) and tuples (to ``list``), recursively.
+    """Plain JSON data for anything core reads: pydantic models (dumped by alias; core's wire models leave out
+    fields that were never set, so ``null`` is never confused with missing; other models keep every field), any
+    ``Mapping`` (to ``dict``) and tuples (to ``list``), recursively.
     Everything else is returned as is. The result shares no containers with the input that it had to convert."""
     if isinstance(value, BaseModel):
-        return value.model_dump(mode="json", by_alias=True, exclude_unset=True)
+        # Core's wire models leave out what was never set (null is not missing). Any other model is plain user
+        # data: every field counts, defaults included, so a default can never hide from a policy condition.
+        wire = any(
+            c.__module__ == "viewportai.core._model_base" and c.__name__ == "WireModel" for c in type(value).__mro__
+        )
+        return value.model_dump(mode="json", by_alias=True, exclude_unset=wire)
     if isinstance(value, Mapping):
         m = cast("Mapping[object, object]", value)
         return {k: to_json_value(v) for k, v in m.items()}

@@ -558,7 +558,13 @@ function* evalNode(node: Node, v: Value, at: PathSegment[], out: Failures): Eval
       if (v === MISSING) return record(out, at, "exists", "fail", "missing");
       if (!Array.isArray(v)) return record(out, at, "array", "unknown", `expected an array, got ${formatValue(v)}`);
       if (v.length !== node.items.length)
-        return record(out, at, "array", "fail", `expected ${formatNumber(node.items.length)} item${node.items.length === 1 ? "" : "s"}, got ${formatNumber(v.length)}`);
+        return record(
+          out,
+          at,
+          "array",
+          "fail",
+          `expected ${formatNumber(node.items.length)} item${node.items.length === 1 ? "" : "s"}, got ${formatNumber(v.length)}`,
+        );
       let status: MatchStatus = "pass";
       for (let i = 0; i < node.items.length; i++) status = and(status, yield* evalNode(node.items[i] as Node, v[i], [...at, i], out));
       return status;
@@ -792,7 +798,13 @@ class Compiled implements CompiledMatcher {
     let step = gen.next();
     while (!step.done) {
       const { request } = step.value;
-      const judge = typeof options.judge === "function" ? options.judge : options.judge?.[request.judge];
+      const judges = options.judge;
+      const judge =
+        typeof judges === "function"
+          ? judges
+          : judges !== undefined && Object.hasOwn(judges, request.judge)
+            ? judges[request.judge]
+            : undefined;
       if (!judge)
         throw new ViewportError("core.judge_unavailable", `no judge named "${request.judge}" is configured`, {
           details: { judge: request.judge },

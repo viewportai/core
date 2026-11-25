@@ -11,14 +11,15 @@ never see each other's spans. A new thread starts with no scope; run work under 
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final, Protocol, TypeAlias, runtime_checkable
 
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
-from ._generated import ErrorInfo, Event
+from ._generated import Event
 from ._time import DEFAULT_IDS, SYSTEM_CLOCK, Clock, IdGenerator, iso_timestamp, round_ms
 from ._trajectory import to_error_info
 
@@ -83,9 +84,11 @@ class Scope:
     parent_id: str | None = None
     clock: Clock | None = None
     ids: IdGenerator | None = None
-    recording: str | None = None
-    """Name of the tool whose call is being recorded, so one call is never recorded twice."""
+    recording: object | None = None
+    """Identity of the tool whose call is being recorded, so one call is never recorded twice."""
 
+
+_LOG: Final = logging.getLogger("viewportai.core")
 
 _SCOPE: Final[ContextVar[Scope | None]] = ContextVar("viewportai.sink", default=None)
 _EMPTY: Final = Scope()
@@ -138,6 +141,16 @@ def deliver(sinks: tuple[SinkTarget, ...], event: Event, *, start: bool = False)
     # Every sink sees the event; then the first sink error surfaces to the emitter. Never swallowed.
     if failure is not None:
         raise failure
+
+
+def deliver_final(sinks: tuple[SinkTarget, ...], event: Event) -> None:
+    """Internal to core: the closing event of a span or tool call that succeeded. A sink failure here is logged
+    (``viewportai.core``) instead of raised, so a failing sink never turns a completed side effect into an error
+    that a caller would retry."""
+    try:
+        deliver(sinks, event)
+    except Exception:
+        _LOG.exception("a sink failed on the closing %s event %s", event.type, event.id)
 
 
 def coerce_event(event: Event | Mapping[str, Any]) -> Event:
@@ -266,14 +279,25 @@ class Span:
         if self._scope is None or self._opened is None or self._handle is None:
             return
         self._scope.__exit__()
-        update: dict[str, Any] = {**self._handle.fields}
-        if isinstance(update.get("error"), Mapping):
-            update["error"] = ErrorInfo.model_validate(update["error"])
-        update["latency_ms"] = round_ms(self._clock.now() - self._t0)
-        done = self._opened.model_copy(update=update)
-        if exc is not None and "error" not in done.model_fields_set:
-            done = done.model_copy(update={"error": to_error_info(exc)})
-        deliver(self._sinks, done)
+        data = self._opened.model_dump(mode="python", by_alias=True, exclude_unset=True)
+        fields = {k: v for k, v in self._handle.fields.items() if k not in ("type", "id")}
+        data.update(fields)
+        data["latency_ms"] = round_ms(self._clock.now() - self._t0)
+        if exc is not None and "error" not in fields:
+            data["error"] = to_error_info(exc)
+        try:
+            done = coerce_event(data)
+        except ValidationError as err:
+            if exc is not None:
+                # Never hide the block's own exception behind a bad span field: emit what validates.
+                done = coerce_event({k: v for k, v in data.items() if k not in fields})
+                _LOG.warning("span %s: fields set on the span were invalid and dropped: %s", self._handle.id, err)
+            else:
+                raise
+        if exc is None:
+            deliver_final(self._sinks, done)
+        else:
+            deliver(self._sinks, done)
 
     async def __aenter__(self) -> SpanHandle:
         return self.__enter__()

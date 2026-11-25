@@ -78,8 +78,10 @@ class TestDecorator:
         assert_type(result, dict[str, str])
         assert result == {"refund_id": "R-1001"}
 
-    async def test_execute_validates_and_coerces(self) -> None:
-        assert await issue_refund.execute({"order_id": "A-9", "amount": "1.5"}) == {"refund_id": "R-9"}
+    async def test_execute_validates_strictly_as_json(self) -> None:
+        assert await issue_refund.execute({"order_id": "A-9", "amount": 1}) == {"refund_id": "R-9"}  # int is a number
+        with pytest.raises(SpecError):
+            await issue_refund.execute({"order_id": "A-9", "amount": "1.5"})  # a string is not
         with pytest.raises(SpecError) as info:
             await issue_refund.execute({"order_id": 1, "extra": True})
         err = info.value
@@ -346,6 +348,6 @@ class TestMiddleware:
         foreign = issue_refund.replace(execute=lambda args, ctx: asyncio.sleep(0, result="raw"))
         wrapped = wrap_tool(foreign)
         async with trace() as t:
-            assert await wrapped.execute({}) == "raw"
+            assert await wrapped.execute({"order_id": "A-1", "amount": 1}) == "raw"
         assert len(t.trajectory.tool_calls()) == 1
         assert wrap_tool(wrapped) is not wrapped

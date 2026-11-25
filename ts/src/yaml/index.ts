@@ -59,6 +59,8 @@ export function loadYaml<T = unknown>(text: string, options: LoadYamlOptions = {
     schema: "failsafe",
     uniqueKeys: false,
     merge: false,
+    // Leave !!set, !!omap and other known tags to core, which rejects them, instead of the library interpreting them.
+    resolveKnownTags: false,
     version: "1.2",
     strict: true,
     lineCounter: lines,

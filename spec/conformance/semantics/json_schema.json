@@ -221,20 +221,224 @@
       ]
     },
     {
-      "name": "a ref cycle that consumes no input is reported, not a crash",
+      "name": "a ref cycle that consumes no input is a load error",
       "args": [
         {
           "$ref": "#"
         },
         1
       ],
+      "error": {
+        "code": "schema_invalid",
+        "issues": [
+          {
+            "path": "[\"$ref\"]",
+            "code": "schema_invalid",
+            "message": "$ref cycle that never reaches a value"
+          }
+        ]
+      }
+    },
+    {
+      "name": "an exponential ref cycle is a load error",
+      "args": [
+        {
+          "$defs": {
+            "a": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/a"
+                },
+                {
+                  "$ref": "#/$defs/a"
+                }
+              ]
+            }
+          },
+          "$ref": "#/$defs/a"
+        },
+        1
+      ],
+      "error": {
+        "code": "schema_invalid"
+      }
+    },
+    {
+      "name": "recursion through properties consumes input and is fine",
+      "args": [
+        {
+          "$defs": {
+            "node": {
+              "type": "object",
+              "properties": {
+                "next": {
+                  "$ref": "#/$defs/node"
+                }
+              }
+            }
+          },
+          "$ref": "#/$defs/node"
+        },
+        {
+          "next": {
+            "next": {
+              "next": 1
+            }
+          }
+        }
+      ],
+      "result": [
+        {
+          "path": "next.next.next",
+          "keyword": "type",
+          "message": "expected object, got number"
+        }
+      ]
+    },
+    {
+      "name": "unknown keywords are load errors",
+      "args": [
+        {
+          "$ref": "#/x",
+          "x": {
+            "pattern": "a"
+          }
+        },
+        1
+      ],
+      "error": {
+        "code": "schema_invalid",
+        "issues": [
+          {
+            "path": "x",
+            "code": "schema_invalid",
+            "message": "unknown keyword x"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a misspelled keyword is a load error",
+      "args": [
+        {
+          "maximun": 100
+        },
+        1
+      ],
+      "error": {
+        "code": "schema_invalid",
+        "issues": [
+          {
+            "path": "maximun",
+            "code": "schema_invalid",
+            "message": "unknown keyword maximun. Did you mean \"maximum\"?"
+          }
+        ]
+      }
+    },
+    {
+      "name": "keyword values are checked",
+      "args": [
+        {
+          "maximum": "100",
+          "type": "int",
+          "required": [
+            1
+          ],
+          "minItems": -1,
+          "uniqueItems": "yes"
+        },
+        1
+      ],
+      "error": {
+        "code": "schema_invalid",
+        "issues": [
+          {
+            "path": "maximum",
+            "code": "schema_invalid",
+            "message": "maximum must be a number"
+          },
+          {
+            "path": "type",
+            "code": "schema_invalid",
+            "message": "type must be a JSON type or a list of JSON types"
+          },
+          {
+            "path": "required",
+            "code": "schema_invalid",
+            "message": "required must be an array of strings"
+          },
+          {
+            "path": "minItems",
+            "code": "schema_invalid",
+            "message": "minItems must be a non-negative integer"
+          },
+          {
+            "path": "uniqueItems",
+            "code": "schema_invalid",
+            "message": "uniqueItems must be a boolean"
+          }
+        ]
+      }
+    },
+    {
+      "name": "annotations and x- extensions are allowed",
+      "args": [
+        {
+          "title": "T",
+          "x-vendor": {
+            "anything": 1
+          },
+          "format": "email",
+          "$comment": "c"
+        },
+        "a@b"
+      ],
+      "result": []
+    },
+    {
+      "name": "uniqueItems uses deep equality",
+      "args": [
+        {
+          "uniqueItems": true
+        },
+        [
+          {
+            "a": 1,
+            "b": [
+              1.0
+            ]
+          },
+          {
+            "b": [
+              1
+            ],
+            "a": 1
+          }
+        ]
+      ],
       "result": [
         {
           "path": "",
-          "keyword": "$ref",
-          "message": "schema recursion too deep"
+          "keyword": "uniqueItems",
+          "message": "expected unique items"
         }
       ]
+    },
+    {
+      "name": "a malformed percent escape in a ref is unresolvable",
+      "args": [
+        {
+          "$ref": "#/$defs/%ZZ",
+          "$defs": {
+            "%ZZ": {}
+          }
+        },
+        1
+      ],
+      "error": {
+        "code": "schema_invalid"
+      }
     },
     {
       "args": [
@@ -278,13 +482,16 @@
         },
         1
       ],
-      "result": [
-        {
-          "path": "",
-          "keyword": "multipleOf",
-          "message": "expected a multiple of 0"
-        }
-      ]
+      "error": {
+        "code": "schema_invalid",
+        "issues": [
+          {
+            "path": "multipleOf",
+            "code": "schema_invalid",
+            "message": "multipleOf must be a number greater than 0"
+          }
+        ]
+      }
     },
     {
       "args": [

@@ -65,4 +65,7 @@ and re-raised unchanged. In TypeScript, `trace()` rethrows the original error; u
 
 A sink is any object with `emit(event)` (optionally `start(event)` for live views and `flush()`), or a plain
 function. `emit` is synchronous; sinks that do IO buffer and flush. A sink that throws does not stop the other
-sinks from seeing the event; the first error is then raised to the emitter, never swallowed.
+sinks from seeing the event; the first error is then raised to the emitter. The one exception is the closing event
+of a span or tool call that succeeded: a sink failure there is reported (Python logs it on `viewportai.core`,
+TypeScript calls `reportError` or `console.error`) and the result is returned, so a broken sink never makes a
+completed side effect look failed.

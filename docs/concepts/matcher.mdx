@@ -45,8 +45,13 @@ field patterns, arrays, `all_of`) fail beats unknown beats pass; in an OR (`any_
 beats unknown beats fail; `not` swaps pass and fail and keeps unknown.
 
 `passed` is true only for `pass`. A policy engine that fails closed, like Viewport HITL, treats `unknown` as
-matching its deny and ask rules and as not matching its allow rules, so a malformed argument can never slip through
-an allow rule.
+matching its deny and ask rules and as not matching its allow rules, so an argument of the wrong type can never
+slip through an allow rule. Tools validate their arguments strictly as JSON (`"false"` is not a boolean) before any
+middleware runs, so the value a policy condition matched is exactly the value the tool receives.
+
+Operator names are exact. A field-pattern key that is an operator written differently (`anyOf`, `startsWith`,
+`NOT`) or one edit away from one (`contans`) is a load error with a did-you-mean, so a typo can never quietly turn a
+condition into a field pattern that never matches.
 
 ## Compile once, with checks
 
@@ -62,8 +67,7 @@ try:
 except SpecError as err:
     print(err)
     # policy.yaml is invalid (1 issue)
-    #   policy.yaml rules[0].when.args.amount.contans: not an operator; an object that uses operators cannot
-    #   also list fields (wrap fields in `fields`). Did you mean "contains"?
+    #   policy.yaml rules[0].when.args.amount.contans: not an operator; an object that uses operators cannot also list fields (wrap fields in `fields`). Did you mean "contains"?
 ```
 
 ```ts tab="TypeScript"

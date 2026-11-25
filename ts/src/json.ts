@@ -23,6 +23,17 @@ export function jsonType(v: unknown): JsonType | string {
   return typeof v;
 }
 
+/** A plain object that holds JSON members: an object literal or a null-prototype object, not a Date, Map or class instance. */
+export const isJsonObject = (v: unknown): v is Record<string, unknown> => {
+  if (!isPlainObject(v)) return false;
+  const p = Object.getPrototypeOf(v);
+  return p === Object.prototype || p === null;
+};
+
+/** The name of a value's type for messages: the class name for objects (`Date`), else `typeof`. */
+export const typeName = (v: unknown): string =>
+  typeof v === "object" && v !== null ? ((v.constructor as { name?: string } | undefined)?.name ?? "object") : typeof v;
+
 /** Finite with no fractional part. Booleans are never numbers. */
 export const isInteger = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v);
 
@@ -156,7 +167,7 @@ function stringify(v: unknown, path: string, indent: number, pad: string): strin
     const items = v.map((x, i) => `${inner}${stringify(x, `${path}[${i}]`, indent, inner) ?? "null"}`);
     return `[${nl}${items.join(`,${nl}`)}${nl}${pad}]`;
   }
-  if (isPlainObject(v) && isPlainPrototype(v)) {
+  if (isJsonObject(v)) {
     const parts: string[] = [];
     for (const k of sortedKeys(v)) {
       const s = stringify(v[k], `${path}.${k}`, indent, inner);
@@ -165,13 +176,8 @@ function stringify(v: unknown, path: string, indent: number, pad: string): strin
     if (parts.length === 0) return "{}";
     return `{${nl}${parts.join(`,${nl}`)}${nl}${pad}}`;
   }
-  throw jsonInvalid(path, `a ${typeof v === "object" ? (v.constructor?.name ?? "object") : typeof v} is not JSON`);
+  throw jsonInvalid(path, `a ${typeName(v)} is not JSON`);
 }
-
-const isPlainPrototype = (v: object) => {
-  const p = Object.getPrototypeOf(v);
-  return p === Object.prototype || p === null;
-};
 
 const jsonInvalid = (path: string, message: string) =>
   new ViewportError("core.json_invalid", `${path === "" ? "value" : path.replace(/^\./, "")}: ${message}`, {

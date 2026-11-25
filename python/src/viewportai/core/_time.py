@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import os
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Final, Protocol, runtime_checkable
@@ -101,17 +102,18 @@ class UlidIds:
     """``<prefix>_<ULID>`` ids: 48-bit millisecond time plus 80 random bits, Crockford base32. Monotonic: ids made in
     the same millisecond increment the random part, so they sort in creation order.
 
-    ``random(n)`` returns ``n`` random bytes (default ``os.urandom``). Not thread-safe: give each thread its own
-    generator or guard it with a lock.
+    ``random(n)`` returns ``n`` random bytes (default ``os.urandom``). Thread-safe: ``next`` holds a lock, so one
+    generator can be shared (``new_id`` uses one for the whole process).
     """
 
-    __slots__ = ("_clock", "_last", "_last_time", "_random")
+    __slots__ = ("_clock", "_last", "_last_time", "_lock", "_random")
 
     def __init__(self, *, clock: Clock | None = None, random: Callable[[int], bytes] | None = None) -> None:
         self._clock: Clock = clock if clock is not None else SYSTEM_CLOCK
         self._random: Callable[[int], bytes] = random if random is not None else os.urandom
         self._last_time = -1
         self._last = bytearray(_RANDOM_BYTES)
+        self._lock = threading.Lock()
 
     def _refill(self) -> None:
         fresh = self._random(_RANDOM_BYTES)
@@ -121,6 +123,10 @@ class UlidIds:
 
     def next(self, prefix: str) -> str:
         """A new id. Same (or an earlier) millisecond as the last id: the 80-bit random part is incremented."""
+        with self._lock:
+            return self._next(prefix)
+
+    def _next(self, prefix: str) -> str:
         now = max(0, math.floor(self._clock.now()))
         if now <= self._last_time:
             i = _RANDOM_BYTES - 1

@@ -29,11 +29,13 @@ from ._json import (
     is_number,
     json_type,
     quote,
+    stable_json,
 )
 from ._path import PathSegment, format_path
 from ._regex import CompiledRegex, try_compile_regex
+from ._suggest import did_you_mean
 
-__all__ = ["CompiledJsonSchema", "JsonSchemaError", "SchemaProblem", "compile_json_schema"]
+__all__ = ["LIMIT_MESSAGE", "CompiledJsonSchema", "JsonSchemaError", "SchemaProblem", "compile_json_schema"]
 
 _UNSUPPORTED: Final = (
     "unevaluatedProperties",
@@ -48,6 +50,7 @@ _SCHEMA_LISTS: Final = ("allOf", "anyOf", "oneOf", "prefixItems")
 _SCHEMA_ONE: Final = ("not", "if", "then", "else", "items", "contains", "additionalProperties", "propertyNames")
 _MAX_DEPTH: Final = 256
 _INDEX: Final = re.compile(r"0|[1-9][0-9]*")
+_BAD_ESCAPE: Final = re.compile(r"%(?![0-9A-Fa-f]{2})")
 
 _Schema: TypeAlias = "bool | Mapping[str, object]"
 
@@ -95,10 +98,124 @@ def _seq(v: object) -> Sequence[object]:
     return cast("Sequence[object]", v)
 
 
+_EVALUATED: Final = (
+    "$ref",
+    "type",
+    "enum",
+    "const",
+    "multipleOf",
+    "maximum",
+    "exclusiveMaximum",
+    "minimum",
+    "exclusiveMinimum",
+    "maxLength",
+    "minLength",
+    "pattern",
+    "prefixItems",
+    "items",
+    "contains",
+    "minContains",
+    "maxContains",
+    "maxItems",
+    "minItems",
+    "uniqueItems",
+    "required",
+    "dependentRequired",
+    "properties",
+    "patternProperties",
+    "additionalProperties",
+    "propertyNames",
+    "dependentSchemas",
+    "maxProperties",
+    "minProperties",
+    "allOf",
+    "anyOf",
+    "oneOf",
+    "not",
+    "if",
+    "then",
+    "else",
+)
+_ANNOTATIONS: Final = (
+    "$schema",
+    "$id",
+    "$anchor",
+    "$comment",
+    "$defs",
+    "definitions",
+    "title",
+    "description",
+    "default",
+    "examples",
+    "deprecated",
+    "readOnly",
+    "writeOnly",
+    "format",
+    "contentEncoding",
+    "contentMediaType",
+    "contentSchema",
+)
+_KNOWN: Final = frozenset(_EVALUATED + _ANNOTATIONS + _UNSUPPORTED)
+_TYPE_NAMES: Final = frozenset({"null", "boolean", "object", "array", "number", "string", "integer"})
+_NUMBERS: Final = ("maximum", "minimum", "exclusiveMaximum", "exclusiveMinimum")
+_COUNTS: Final = (
+    "maxLength",
+    "minLength",
+    "maxItems",
+    "minItems",
+    "maxProperties",
+    "minProperties",
+    "minContains",
+    "maxContains",
+)
+_IN_PLACE: Final = ("allOf", "anyOf", "oneOf", "not", "if", "then", "else", "dependentSchemas")
+_MAX_STEPS: Final = 100_000
+"""Evaluation budget per value. Beyond it the result is undecidable, never a silent pass or fail."""
+
+
+def _keyword_problem(key: str, v: object) -> str | None:
+    """Why a keyword's value is malformed, or None. Schemas inside keywords are checked separately."""
+    if key == "type":
+        names = _seq(v) if is_array(v) else [v]
+        ok = len(names) > 0 and all(isinstance(t, str) and t in _TYPE_NAMES for t in names)
+        return None if ok else "type must be a JSON type or a list of JSON types"
+    if key == "enum":
+        return None if is_array(v) else "enum must be an array"
+    if key == "required":
+        return (
+            None if is_array(v) and all(isinstance(x, str) for x in _seq(v)) else "required must be an array of strings"
+        )
+    if key == "multipleOf":
+        return None if is_number(v) and cast("float", v) > 0 else "multipleOf must be a number greater than 0"
+    if key in _NUMBERS:
+        return None if is_number(v) else f"{key} must be a number"
+    if key in _COUNTS:
+        return None if is_integer(v) and cast("float", v) >= 0 else f"{key} must be a non-negative integer"
+    if key == "uniqueItems":
+        return None if isinstance(v, bool) else "uniqueItems must be a boolean"
+    if key == "dependentRequired":
+        ok = _is_obj(v) and all(is_array(x) and all(isinstance(y, str) for y in _seq(x)) for x in _obj(v).values())
+        return None if ok else "dependentRequired must be an object of string arrays"
+    return None
+
+
+def _pointer(at: Sequence[PathSegment]) -> str:
+    return "#" + "".join("/" + str(s).replace("~", "~0").replace("/", "~1") for s in at)
+
+
 def compile_json_schema(schema: object) -> CompiledJsonSchema | list[SchemaProblem]:
-    """Compile a schema, or return the problems found."""
+    """Compile a schema, or return the problems found.
+
+    Strict on purpose, because a schema inside a policy condition that silently ignores a typo fails open: unknown
+    keywords (other than annotations and ``x-`` extensions), malformed keyword values, unresolvable or cyclic
+    ``$ref`` are all problems. Every ``$ref`` target is checked as a schema too.
+    """
     problems: list[SchemaProblem] = []
     regexes: dict[str, CompiledRegex] = {}
+    checked: set[str] = set()
+    # In-place edges (no input consumed): pointer -> [(target pointer, path segments of the edge)].
+    edges: dict[str, list[tuple[str, list[PathSegment]]]] = {}
+    paths: dict[str, list[PathSegment]] = {}
 
     def add_regex(p: object, where: list[PathSegment]) -> None:
         if not isinstance(p, str):
@@ -111,6 +228,12 @@ def compile_json_schema(schema: object) -> CompiledJsonSchema | list[SchemaProbl
             regexes[p] = r
 
     def check(node: object, at: list[PathSegment]) -> None:
+        here = _pointer(at)
+        if here in checked:
+            return
+        checked.add(here)
+        paths[here] = at
+        out = edges.setdefault(here, [])
         if isinstance(node, bool):
             return
         if not _is_obj(node):
@@ -119,24 +242,37 @@ def compile_json_schema(schema: object) -> CompiledJsonSchema | list[SchemaProbl
             )
             return
         n = _obj(node)
-        problems.extend(
-            SchemaProblem(format_path([*at, k]), f"unsupported keyword {k}") for k in _UNSUPPORTED if k in n
-        )
+        for k in n:
+            if k in _UNSUPPORTED:
+                problems.append(SchemaProblem(format_path([*at, k]), f"unsupported keyword {k}"))
+            elif k not in _KNOWN and not k.startswith("x-"):
+                hint = did_you_mean(k, _KNOWN)
+                suffix = f'. Did you mean "{hint}"?' if hint else ""
+                problems.append(SchemaProblem(format_path([*at, k]), f"unknown keyword {k}{suffix}"))
+            else:
+                bad = _keyword_problem(k, n[k])
+                if bad is not None:
+                    problems.append(SchemaProblem(format_path([*at, k]), bad))
         if "pattern" in n:
             add_regex(n["pattern"], [*at, "pattern"])
         pp = n.get("patternProperties")
         if _is_obj(pp):
             for p in _obj(pp):
                 add_regex(p, [*at, "patternProperties", p])
+        target: _Schema | None = None
         if "$ref" in n:
             ref = n["$ref"]
-            if not isinstance(ref, str) or _resolve_pointer(schema, ref) is None:
+            target = _resolve_pointer(schema, ref) if isinstance(ref, str) else None
+            if target is None:
                 problems.append(
                     SchemaProblem(
                         format_path([*at, "$ref"]),
                         f"unresolvable $ref {format_value(ref)} (only local refs are supported)",
                     )
                 )
+            else:
+                target_at = _segments(schema, cast("str", ref))
+                out.append((_pointer(target_at), ["$ref"]))
         for k in _SCHEMA_MAPS:
             if k not in n:
                 continue
@@ -145,6 +281,8 @@ def compile_json_schema(schema: object) -> CompiledJsonSchema | list[SchemaProbl
                 problems.append(SchemaProblem(format_path([*at, k]), f"{k} must be an object"))
             else:
                 for pk, pv in _obj(m).items():
+                    if k == "dependentSchemas":
+                        out.append((_pointer([*at, k, pk]), [k, pk]))
                     check(pv, [*at, k, pk])
         for k in _SCHEMA_LISTS:
             if k not in n:
@@ -154,15 +292,58 @@ def compile_json_schema(schema: object) -> CompiledJsonSchema | list[SchemaProbl
                 problems.append(SchemaProblem(format_path([*at, k]), f"{k} must be a non-empty array"))
             else:
                 for i, x in enumerate(_seq(lst)):
+                    if k in _IN_PLACE:
+                        out.append((_pointer([*at, k, i]), [k, i]))
                     check(x, [*at, k, i])
         for k in _SCHEMA_ONE:
             if k in n:
+                if k in _IN_PLACE:
+                    out.append((_pointer([*at, k]), [k]))
                 check(n[k], [*at, k])
+        if target is not None:
+            check(target, _segments(schema, cast("str", n["$ref"])))
 
     check(schema, [])
+    problems.extend(_ref_cycles(edges, paths))
     if problems:
         return problems
     return CompiledJsonSchema(cast("_Schema", schema), regexes)
+
+
+def _segments(root: object, ref: str) -> list[PathSegment]:
+    """The path of a resolvable local ``$ref`` target, as segments (array indexes as ints)."""
+    out: list[PathSegment] = []
+    node = root
+    for raw in ref[2:].split("/") if ref != "#" else []:
+        token = unquote(raw, errors="strict").replace("~1", "/").replace("~0", "~")
+        if is_array(node):
+            out.append(int(token))
+            node = _seq(node)[int(token)]
+        else:
+            out.append(token)
+            node = _obj(node)[token]
+    return out
+
+
+def _ref_cycles(
+    edges: Mapping[str, list[tuple[str, list[PathSegment]]]], paths: Mapping[str, list[PathSegment]]
+) -> list[SchemaProblem]:
+    """A loop of in-place applicators and ``$ref`` never consumes input, so it never terminates. Depth-first
+    from the root, edges in insertion order; the edge that closes a loop is reported."""
+    state: dict[str, int] = {}
+    found: list[SchemaProblem] = []
+
+    def visit(node: str) -> None:
+        state[node] = 1
+        for target, segs in edges.get(node, []):
+            if state.get(target) == 1:
+                found.append(SchemaProblem(format_path([*paths[node], *segs]), "$ref cycle that never reaches a value"))
+            elif target not in state:
+                visit(target)
+        state[node] = 2
+
+    visit("#")
+    return found
 
 
 def _resolve_pointer(root: object, ref: str) -> _Schema | None:
@@ -173,6 +354,8 @@ def _resolve_pointer(root: object, ref: str) -> _Schema | None:
     else:
         node = root
         for raw in ref[2:].split("/"):
+            if _BAD_ESCAPE.search(raw):
+                return None  # decodeURIComponent rejects it in TypeScript
             try:
                 token = unquote(raw, errors="strict").replace("~1", "/").replace("~0", "~")
             except UnicodeDecodeError:
@@ -210,16 +393,27 @@ def _num(s: Mapping[str, object], key: str) -> float | None:
     return as_number(cast("int | float", x)) if is_number(x) else None
 
 
+class _Limit(Exception):
+    pass
+
+
+LIMIT_MESSAGE: Final = f"schema evaluation exceeded {_MAX_STEPS} steps"
+
+
 class _Run:
-    __slots__ = ("_regexes", "_root")
+    __slots__ = ("_regexes", "_root", "_steps")
 
     def __init__(self, root: _Schema, regexes: Mapping[str, CompiledRegex]) -> None:
         self._root = root
         self._regexes = regexes
+        self._steps = 0
 
     def run(self, value: object) -> list[JsonSchemaError]:
         out: list[JsonSchemaError] = []
-        self._eval(self._root, value, [], out, 0)
+        try:
+            self._eval(self._root, value, [], out, 0)
+        except _Limit:
+            return [JsonSchemaError("", "limit", LIMIT_MESSAGE)]
         return out
 
     def _test(self, s: _Schema, v: object, depth: int) -> bool:
@@ -231,9 +425,9 @@ class _Run:
         def err(keyword: str, message: str, where: list[PathSegment] | None = None) -> None:
             out.append(JsonSchemaError(format_path(at if where is None else where), keyword, message))
 
-        if depth > _MAX_DEPTH:
-            err("$ref", "schema recursion too deep")
-            return
+        self._steps += 1
+        if self._steps > _MAX_STEPS or depth > _MAX_DEPTH:
+            raise _Limit
         if schema is True:
             return
         if schema is False:
@@ -312,9 +506,7 @@ class _Run:
                 err("maxItems", f"expected at most {_plural(b, 'item')}")
             if (b := _num(s, "minItems")) is not None and len(items) < b:
                 err("minItems", f"expected at least {_plural(b, 'item')}")
-            if s.get("uniqueItems") is True and any(
-                any(deep_equal(x, items[j]) for j in range(i)) for i, x in enumerate(items)
-            ):
+            if s.get("uniqueItems") is True and len({stable_json(x) for x in items}) != len(items):
                 err("uniqueItems", "expected unique items")
 
         if _is_obj(v):

@@ -55,7 +55,16 @@ export {
   queryPathNodes,
 } from "./path.js";
 export { formatRange, inRange, type Range, rangeIssues } from "./range.js";
-export { type FinishOptions, type RecorderOptions, type Traced, type TraceOptions, TrajectoryRecorder, trace } from "./recorder.js";
+export {
+  type FinishOptions,
+  type RecorderOptions,
+  type Traced,
+  type TraceOptions,
+  type TraceOutcome,
+  TrajectoryRecorder,
+  trace,
+  traceSettled,
+} from "./recorder.js";
 export { sha256Hex } from "./sha256.js";
 export {
   currentClock,

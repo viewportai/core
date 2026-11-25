@@ -18,6 +18,7 @@ loader accepts. Indent with spaces, as YAML requires anyway.
 from __future__ import annotations
 
 import bisect
+import math
 import re
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
@@ -30,10 +31,13 @@ from ._errors import SpecError, SpecIssue
 from ._json import MAX_SAFE_INTEGER, quote
 from ._path import PathSegment, format_path
 
-__all__ = ["MAX_ALIAS_NODES", "SourcePosition", "YamlDocument", "load_yaml"]
+__all__ = ["MAX_ALIAS_NODES", "MAX_DEPTH", "SourcePosition", "YamlDocument", "load_yaml"]
 
 MAX_ALIAS_NODES: Final = 10_000
 """Most aliased nodes one document may expand to."""
+
+MAX_DEPTH: Final = 256
+"""Deepest nesting of mappings and sequences a document may have."""
 
 _TAG: Final = "tag:yaml.org,2002:"
 _NULL: Final = re.compile(r"~|null|Null|NULL|")
@@ -114,6 +118,12 @@ def load_yaml(text: str, *, file: str | None = None) -> YamlDocument[Any]:
 
     try:
         docs = _build(text, pos)
+    except RecursionError:
+        fail(
+            SpecIssue(
+                path="", code="nesting_limit", message=f"nesting deeper than {MAX_DEPTH} levels", line=1, column=1
+            )
+        )
     except MarkedYAMLError as err:
         problem: Any = err  # ruamel.yaml's error classes are untyped
         mark: Any = problem.problem_mark or problem.context_mark
@@ -194,11 +204,14 @@ class _Converter:
     def __init__(self) -> None:
         self.locations: dict[str, _Location] = {}
         self.anchors: dict[str, _Node] = {}
+        self.expanding: set[str] = set()
         self.aliased = 0
 
-    def convert(self, node: _Node, path: list[PathSegment], alias: SourcePosition | None) -> object:
+    def convert(self, node: _Node, path: list[PathSegment], alias: SourcePosition | None, depth: int = 0) -> object:
         here = alias or node.pos
         where = format_path(path)
+        if node.kind in ("map", "seq") and depth >= MAX_DEPTH:
+            raise _Fail(_issue(where, "nesting_limit", f"nesting deeper than {MAX_DEPTH} levels", here))
         loc = self.locations.get(where)
         self.locations[where] = _Location(here, loc.key) if loc is not None and loc.key is not None else _Location(here)
         if alias is not None:
@@ -206,12 +219,37 @@ class _Converter:
             if self.aliased > MAX_ALIAS_NODES:
                 raise _Fail(_issue(where, "alias_limit", f"aliases expand to more than {MAX_ALIAS_NODES} nodes", here))
         if node.kind == "alias":
-            target = self.anchors.get(node.anchor or "")
+            name = node.anchor or ""
+            target = self.anchors.get(name)
             if target is None:
-                raise _Fail(_issue(where, "yaml_syntax", f"unknown alias *{node.anchor}", here))
-            return self.convert(target, path, here)
+                raise _Fail(_issue(where, "yaml_syntax", f"unknown alias *{name}", here))
+            if name in self.expanding:
+                raise _Fail(_issue(where, "alias_recursive", f"alias *{name} refers to a node that contains it", here))
+            self.expanding.add(name)
+            try:
+                return self.convert(target, path, here, depth)
+            finally:
+                self.expanding.discard(name)
         if node.anchor and alias is None:
             self.anchors[node.anchor] = node
+        if node.anchor and node.kind in ("map", "seq") and alias is None:
+            self.expanding.add(node.anchor)
+            try:
+                return self._collection(node, path, alias=alias, depth=depth, here=here, where=where)
+            finally:
+                self.expanding.discard(node.anchor)
+        return self._collection(node, path, alias=alias, depth=depth, here=here, where=where)
+
+    def _collection(
+        self,
+        node: _Node,
+        path: list[PathSegment],
+        *,
+        alias: SourcePosition | None,
+        depth: int,
+        here: SourcePosition,
+        where: str,
+    ) -> object:
         if node.kind == "map":
             if node.tag is not None and node.tag != f"{_TAG}map":
                 raise _unsupported_tag(node.tag, where, here)
@@ -225,7 +263,7 @@ class _Converter:
                     raise _Fail(_issue(where, "complex_key", "keys must be scalars", kpos))
                 key = k.value
                 child = [*path, key]
-                if k.plain and key == "<<" and k.tag is None:
+                if (k.plain and key == "<<" and k.tag is None) or k.tag == f"{_TAG}merge":
                     raise _Fail(
                         _issue(
                             format_path(child),
@@ -248,12 +286,12 @@ class _Converter:
                 self.locations[format_path(child)] = _Location(kpos, kpos)
                 if k.anchor and alias is None:
                     self.anchors[k.anchor] = k
-                out[key] = self.convert(pairs[i + 1], child, alias)
+                out[key] = self.convert(pairs[i + 1], child, alias, depth + 1)
             return out
         if node.kind == "seq":
             if node.tag is not None and node.tag != f"{_TAG}seq":
                 raise _unsupported_tag(node.tag, where, here)
-            return [self.convert(item, [*path, i], alias) for i, item in enumerate(node.items)]
+            return [self.convert(item, [*path, i], alias, depth + 1) for i, item in enumerate(node.items)]
         return _scalar(node, where, here)
 
 
@@ -293,6 +331,8 @@ def _scalar(node: _Node, where: str, at: SourcePosition) -> object:
     def as_float() -> int | float | None:
         if _FLOAT.fullmatch(text):
             value = float(text)
+            if math.isinf(value):
+                raise _Fail(_issue(where, "not_json", f"{text} is not representable in JSON", at))
             return number(int(value) if value.is_integer() and abs(value) <= MAX_SAFE_INTEGER else value)
         if _SPECIAL.fullmatch(text):
             raise _Fail(_issue(where, "not_json", f"{text} is not representable in JSON", at))

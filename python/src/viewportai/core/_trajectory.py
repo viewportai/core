@@ -7,9 +7,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal, TypeAlias, overload
 
-from ._errors import ViewportError
+from ._errors import SpecError, SpecIssue, ViewportError
 from ._generated import Budget, ErrorInfo, ModelCallEvent, ToolCallEvent, Trajectory, Usage
 from ._json import format_number, is_number
+from ._path import format_path
+from ._suggest import did_you_mean
 
 if TYPE_CHECKING:
     from ._generated import (
@@ -214,8 +216,25 @@ def check_budget(
     actuals: TrajectorySummary | Mapping[str, int | float | None],
 ) -> list[BudgetCheck]:
     """One check per budget key that is set, in a fixed order (tokens, input_tokens, output_tokens, cost_usd,
-    latency_ms). Unmeasured actuals fail. Pass ``summarize(trajectory)`` or any mapping of measurements."""
+    latency_ms). Unmeasured actuals fail. Pass ``summarize(trajectory)`` or any mapping of measurements.
+
+    An unknown budget key raises ``SpecError`` (``core.spec_invalid``): a typo like ``token`` would otherwise check
+    nothing and pass."""
     limits: Mapping[str, int | float | None] = budget.to_dict() if isinstance(budget, Budget) else budget
+    unknown = [k for k in limits if k not in _BUDGET_KEYS]
+    if unknown:
+        raise SpecError(
+            [
+                SpecIssue(
+                    path=format_path([k]),
+                    code="unknown_key",
+                    message="unknown key",
+                    suggestion=did_you_mean(k, _BUDGET_KEYS),
+                )
+                for k in unknown
+            ],
+            subject="budget",
+        )
     measured: Mapping[str, int | float | None] = (
         actuals.to_dict() if isinstance(actuals, TrajectorySummary) else actuals
     )

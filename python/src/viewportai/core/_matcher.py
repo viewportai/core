@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import math
 import operator
+import re
 from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping, Sequence, Sized
 from dataclasses import dataclass, field
 from typing import Final, Literal, TypeAlias, cast
@@ -123,6 +124,20 @@ _OLD_NAMES: Final = {"type": "is", "path": "jsonpath", "length": "len", "schema"
 """Operator names before matcher/v1 was finalized. Used only for hints."""
 _TYPO_CANDIDATES: Final = tuple(o for o in MATCHER_OPERATORS if len(o) >= 5)
 _LOGICAL: Final = frozenset({"exists", "not", "any_of", "all_of"})
+_SURROGATE: Final = re.compile("[\ud800-\udfff]")
+
+
+def _normalize(key: str) -> str:
+    return key.lower().replace("_", "").replace("-", "")
+
+
+_OPERATOR_FORMS: Final = {_normalize(o): o for o in MATCHER_OPERATORS}
+
+
+def _has_lone_surrogate(s: str) -> bool:
+    """Python strings hold code points, so any surrogate is unpaired. TypeScript checks for unpaired halves."""
+    return _SURROGATE.search(s) is not None
+
 
 # ---------------------------------------------------------------- results and judges
 
@@ -354,6 +369,13 @@ class _Compiler:
                 f'to match a field named "{key}", use {{ fields: {{ {key}: ... }} }}',
                 renamed,
             )
+        normalized = _OPERATOR_FORMS.get(_normalize(key))
+        if normalized is not None:
+            return (
+                f'looks like the operator "{normalized}" written differently; '
+                f'to match a field named "{key}", use {{ fields: {{ {key}: ... }} }}',
+                normalized,
+            )
         for op in _TYPO_CANDIDATES:
             if edit_distance(key, op) == 1:
                 return (
@@ -368,6 +390,8 @@ class _Compiler:
             if not isinstance(v, str):
                 self.type_issue(segs, "string", v)
                 return ""
+            if _has_lone_surrogate(v):
+                self.issue(segs, "type", "expected a well-formed string")
             return v
 
         def num() -> float:
@@ -409,6 +433,8 @@ class _Compiler:
         if name in ("gt", "gte", "lt", "lte"):
             return _Op(name, num())
         if name in ("contains", "not_contains", "not"):
+            if name != "not" and isinstance(v, str) and _has_lone_surrogate(v):
+                self.issue(segs, "type", "expected a well-formed string")
             return _Op(name, self.node(v, segs), v)
         if name == "icontains":
             needle = text()
@@ -419,11 +445,11 @@ class _Compiler:
             return _Op(name, self.regex(v, segs))
         if name == "glob":
             pattern = text()
-            re = glob_to_regex(pattern)
-            if isinstance(re, str):
-                self.issue(segs, "glob_invalid", re)
+            rx = glob_to_regex(pattern)
+            if isinstance(rx, str):
+                self.issue(segs, "glob_invalid", rx)
                 return _Op(name, _NeverRegex(), pattern)
-            return _Op(name, re, pattern)
+            return _Op(name, rx, pattern)
         if name == "json_schema":
             if not _is_map(v):
                 self.type_issue(segs, "object", v)
@@ -459,6 +485,9 @@ class _Compiler:
         flags = ""
         if isinstance(v, str):
             pattern = v
+            if _has_lone_surrogate(v):
+                self.issue(segs, "type", "expected a well-formed string")
+                return _NeverRegex()
         elif _is_map(v):
             o = _obj(v)
             for k in o:
@@ -476,11 +505,11 @@ class _Compiler:
                 flags = cast("str", o["flags"])
         else:
             self.type_issue(segs, "string or object", v)
-        re = try_compile_regex(pattern, flags)
-        if isinstance(re, str):
-            self.issue(segs, "regex_invalid", re)
+        rx = try_compile_regex(pattern, flags)
+        if isinstance(rx, str):
+            self.issue(segs, "regex_invalid", rx)
             return _NeverRegex()
-        return re
+        return rx
 
     def judge(self, v: object, segs: list[PathSegment]) -> _JudgeSpec:
         self.uses_judge = True
@@ -672,7 +701,8 @@ def _eval_node(node: _Node, v: object, at: list[PathSegment], out: list[MatchFai
                 at,
                 "array",
                 "fail",
-                f"expected {format_number(len(node.items))} item{'' if len(node.items) == 1 else 's'}, got {format_number(len(items))}",
+                f"expected {format_number(len(node.items))} item{'' if len(node.items) == 1 else 's'}, "
+                f"got {format_number(len(items))}",
             )
         status: MatchStatus = "pass"
         for i, sub in enumerate(node.items):
@@ -762,6 +792,9 @@ def _eval_ops(ops: tuple[_Op, ...], v: object, at: list[PathSegment], out: list[
                 bad(name, "fail", f"expected {sym} {format_number(bound)}, got {format_number(num)}")
         elif name in ("contains", "not_contains"):
             found: MatchStatus
+            if isinstance(v, str) and _has_lone_surrogate(v):
+                bad(name, "unknown", f"expected a well-formed string, got {format_value(v)}")
+                continue
             if isinstance(v, str):
                 found = ("pass" if o.raw in v else "fail") if isinstance(o.raw, str) else "unknown"
             elif is_array(v):
@@ -790,6 +823,9 @@ def _eval_ops(ops: tuple[_Op, ...], v: object, at: list[PathSegment], out: list[
             if not isinstance(v, str):
                 bad(name, "unknown", f"expected a string, got {format_value(v)}")
                 continue
+            if _has_lone_surrogate(v):
+                bad(name, "unknown", f"expected a well-formed string, got {format_value(v)}")
+                continue
             if name == "icontains":
                 if cast("str", o.arg) not in fold_case(v):
                     bad(name, "fail", f"expected to contain {format_value(o.raw)} ignoring case, got {format_value(v)}")
@@ -800,9 +836,9 @@ def _eval_ops(ops: tuple[_Op, ...], v: object, at: list[PathSegment], out: list[
                 if not v.endswith(cast("str", o.arg)):
                     bad(name, "fail", f"expected to end with {format_value(o.arg)}, got {format_value(v)}")
             elif name == "regex":
-                re = cast("CompiledRegex", o.arg)
-                if not re.test(v):
-                    bad(name, "fail", f"expected to match /{re.pattern}/{re.flags}, got {format_value(v)}")
+                rx = cast("CompiledRegex", o.arg)
+                if not rx.test(v):
+                    bad(name, "fail", f"expected to match /{rx.pattern}/{rx.flags}, got {format_value(v)}")
             elif not cast("CompiledRegex", o.arg).test(v):
                 bad(name, "fail", f"expected to match glob {format_value(o.raw)}, got {format_value(v)}")
         elif name == "json_schema":
@@ -811,7 +847,9 @@ def _eval_ops(ops: tuple[_Op, ...], v: object, at: list[PathSegment], out: list[
                 bad(name, "unknown", f"expected JSON, got {format_value(v)}")
                 continue
             errors = cast("CompiledJsonSchema", o.arg).validate(doc)
-            if errors:
+            if errors and errors[0].keyword == "limit":
+                bad(name, "unknown", f"could not decide: {errors[0].message}")
+            elif errors:
                 e = errors[0]
                 more = f" (and {format_number(len(errors) - 1)} more)" if len(errors) > 1 else ""
                 where = f"{e.path}: " if e.path else ""

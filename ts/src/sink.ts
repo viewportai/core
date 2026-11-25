@@ -31,8 +31,8 @@ interface Scope {
   readonly parentId?: string;
   readonly clock?: Clock;
   readonly ids?: IdGenerator;
-  /** Name of the tool whose call is being recorded, to avoid recording one call twice. */
-  readonly recording?: string;
+  /** Identity of the tool whose call is being recorded, so stacked layers of one tool record a call once. */
+  readonly recording?: object;
 }
 
 interface Storage {
@@ -114,16 +114,38 @@ function deliver(sinks: readonly Sink[], event: Event, hook: "emit" | "start"): 
   if (failed) throw failure;
 }
 
+/** Report an error that must not change the caller's outcome: the host's `reportError` (browsers, Deno, Workers), else the console. */
+function report(err: unknown): void {
+  const g = globalThis as { reportError?: (err: unknown) => void };
+  if (typeof g.reportError === "function") g.reportError(err);
+  else console.error(err);
+}
+
 /**
- * Emit an event to the explicit sink, or to every sink in the ambient scope (innermost first). Fills `parent_id`
+ * Final delivery of a span whose body already settled: every sink sees the event, and a sink error is reported
+ * instead of thrown, so a broken sink never turns a finished run into a failure or replaces the run's own error.
+ */
+function deliverFinal(sinks: readonly Sink[], event: Event): void {
+  try {
+    deliver(sinks, event, "emit");
+  } catch (err) {
+    report(err);
+  }
+}
+
+/**
+ * Emit an event to the explicit sink, or to every sink in the ambient scope (innermost first). Gives the event an
+ * `evt_` id when it has none (one id, so every sink and every nested trace agrees on it), and fills `parent_id`
  * from the innermost open span when the event has none.
  */
 export function emit(event: Event, options: EmitOptions = {}): void {
   const s = scope();
   const sinks = options.sink ? [toSink(options.sink)] : s?.sinks;
   if (!sinks || sinks.length === 0) return;
-  const e = event.parent_id === undefined && s?.parentId !== undefined ? { ...event, parent_id: s.parentId } : event;
-  deliver(sinks, e, "emit");
+  const id = event.id ?? (s?.ids ?? shared().ids).next("evt");
+  // An explicit `parent_id: null` is kept (null is not missing).
+  const parent = event.parent_id !== undefined ? event.parent_id : s?.parentId;
+  deliver(sinks, { ...event, id, ...(parent !== undefined ? { parent_id: parent } : {}) }, "emit");
 }
 
 /** Run `fn` with `sink` added to the ambient scope. Events still reach enclosing sinks too. */
@@ -155,13 +177,13 @@ export async function span<T>(event: EventInput, fn: (span: SpanHandle) => T | P
   const id = event.id ?? (s?.ids ?? shared().ids).next("evt");
   const t0 = clock.now();
   const extra: Record<string, unknown> = {};
-  const parent = event.parent_id ?? s?.parentId;
+  const parent = event.parent_id !== undefined ? event.parent_id : s?.parentId;
   const opened = { ...event, id, started_at: isoTimestamp(t0), ...(parent !== undefined ? { parent_id: parent } : {}) } as Event;
   deliver(sinks, opened, "start");
   const finish = (error?: unknown) => {
     const done = { ...opened, ...extra, latency_ms: roundMs(clock.now() - t0) } as Event & { error?: unknown };
     if (error !== undefined && done.error === undefined) done.error = toErrorInfo(error);
-    deliver(sinks, done, "emit");
+    deliverFinal(sinks, done);
   };
   const handle: SpanHandle = { id, set: (fields) => Object.assign(extra, fields) };
   const inner: Scope = { ...s, sinks, parentId: id };
@@ -177,4 +199,4 @@ export async function span<T>(event: EventInput, fn: (span: SpanHandle) => T | P
 }
 
 /** @internal Used by tool recording. */
-export const _scope = { get: scope, run: runIn, toSink, deliver, shared };
+export const _scope = { get: scope, run: runIn, toSink, deliver, deliverFinal, shared };

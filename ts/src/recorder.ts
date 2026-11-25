@@ -88,23 +88,49 @@ export interface Traced<T> {
 }
 
 /**
+ * How a traced run ended, as a value. `trajectory` is always there; on failure it carries `error` (an `ErrorInfo`)
+ * and every event recorded before the throw, and `error` here is the thrown value itself, unchanged.
+ */
+export type TraceOutcome<T> =
+  | { ok: true; result: T; events: Event[]; trajectory: Trajectory }
+  | { ok: false; error: unknown; events: Event[]; trajectory: Trajectory };
+
+/**
  * Run `fn` and record every event emitted inside it into a trajectory. Events also reach enclosing sinks. The
  * scope carries `clock` and `ids`, so spans and tools inside use them (pass `FakeClock` / `SequentialIds` for
- * deterministic snapshots). Errors are rethrown unchanged; to keep the trajectory of a failed run, use
- * `TrajectoryRecorder` with `withSink`.
+ * deterministic snapshots). Errors are rethrown unchanged; use `traceSettled` to keep the trajectory of a failed
+ * run.
  */
 export async function trace<T>(fn: () => T | Promise<T>, options: TraceOptions<T> = {}): Promise<Traced<T>> {
+  const outcome = await traceSettled(fn, options);
+  if (!outcome.ok) throw outcome.error;
+  return { result: outcome.result, events: outcome.events, trajectory: outcome.trajectory };
+}
+
+/**
+ * `trace()` that settles instead of rejecting: a throw inside `fn` becomes `{ ok: false, error, trajectory }`,
+ * with the error recorded on `trajectory.error`. The TypeScript form of Python's `t.trajectory` after a raise:
+ *
+ *   const run = await traceSettled(() => agent.run("refund A-1001"));
+ *   if (!run.ok) console.log(run.trajectory.error, toolCalls(run.trajectory));
+ *
+ * Only errors from `fn` are captured; a throwing `output` mapper still rejects.
+ */
+export async function traceSettled<T>(fn: () => T | Promise<T>, options: TraceOptions<T> = {}): Promise<TraceOutcome<T>> {
   const outer = _scope.get();
   // The recorder uses the effective clock and ids, so a trace nested in a deterministic one stays deterministic.
   const clock = options.clock ?? outer?.clock;
   const ids = options.ids ?? outer?.ids;
   const recorder = new TrajectoryRecorder({ ...options, ...(clock ? { clock } : {}), ...(ids ? { ids } : {}) });
-  const scope = {
-    sinks: [recorder, ...(outer?.sinks ?? [])],
-    ...((options.clock ?? outer?.clock) ? { clock: (options.clock ?? outer?.clock) as Clock } : {}),
-    ...((options.ids ?? outer?.ids) ? { ids: (options.ids ?? outer?.ids) as IdGenerator } : {}),
-  };
-  const result = await _scope.run(scope, fn);
+  // A new recording scope with the recorder innermost; an enclosing span is not a parent of what happens inside.
+  const scope = { sinks: [recorder, ...(outer?.sinks ?? [])], ...(clock ? { clock } : {}), ...(ids ? { ids } : {}) };
+  let result: T;
+  try {
+    result = await _scope.run(scope, fn);
+  } catch (error) {
+    const trajectory = recorder.finish({ error });
+    return { ok: false, error, events: trajectory.events, trajectory };
+  }
   const trajectory = recorder.finish({ output: options.output ? options.output(result) : result });
-  return { result, events: trajectory.events, trajectory };
+  return { ok: true, result, events: trajectory.events, trajectory };
 }

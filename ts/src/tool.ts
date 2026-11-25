@@ -9,6 +9,7 @@
 
 import { SpecError } from "./errors.js";
 import type { ToolCallEvent, ToolDescriptor } from "./generated/types.js";
+import { formatPath, type PathSegment } from "./path.js";
 import { _scope, type SinkLike } from "./sink.js";
 import { isoTimestamp, roundMs, systemClock } from "./time.js";
 import { toErrorInfo } from "./trajectory.js";
@@ -99,8 +100,21 @@ export interface DefineToolOptions<S, R> extends Omit<ToolDescriptor, "input_sch
   execute: (args: ArgsOf<S>, context: ToolContext) => R | Promise<R>;
 }
 
+/** A Standard Schema issue path step as a core path segment: numbers stay indexes, everything else is a key. */
+function segment(p: PropertyKey | { readonly key: PropertyKey }): PathSegment {
+  const key = typeof p === "object" ? p.key : p;
+  return typeof key === "number" ? key : String(key);
+}
+
+/** The unrecorded tool under a recorded one, for re-wrapping. Not enumerable, so spreads do not copy it. */
 const RAW = Symbol.for("viewportai.tool.raw");
-type Recorded = Tool & { readonly [RAW]?: Tool };
+/** The identity a call is recorded under. Enumerable, so a plain middleware's `{ ...tool }` keeps it. */
+const ORIGIN = Symbol.for("viewportai.tool.origin");
+/** The argument validator, run once per call before any middleware. Enumerable, like ORIGIN. */
+const PARSE = Symbol.for("viewportai.tool.parse");
+
+type ParseArgs = (args: unknown) => Promise<unknown>;
+type Recorded = Tool & { readonly [RAW]?: Tool; readonly [ORIGIN]?: object; readonly [PARSE]?: ParseArgs };
 
 const isStandard = (s: unknown): s is StandardJsonSchema =>
   typeof s === "object" &&
@@ -114,7 +128,7 @@ export function defineTool<const S extends JsonSchemaObject | StandardJsonSchema
 ): Tool<InputOf<S>, Awaited<R>> {
   const { execute, input_schema, ...descriptor } = options;
   let schema: Record<string, unknown>;
-  let parseArgs: ((args: unknown) => Promise<unknown>) | undefined;
+  let parseArgs: ParseArgs | undefined;
   if (isStandard(input_schema)) {
     const std = input_schema["~standard"];
     schema = std.jsonSchema.input({ target: "draft-2020-12" });
@@ -125,7 +139,7 @@ export function defineTool<const S extends JsonSchemaObject | StandardJsonSchema
         if (r.issues) {
           throw new SpecError(
             r.issues.map((i) => ({
-              path: (i.path ?? []).map((p) => (typeof p === "object" ? String(p.key) : String(p))).join("."),
+              path: formatPath((i.path ?? []).map(segment)),
               code: "tool_args_invalid",
               message: i.message,
             })),
@@ -136,13 +150,13 @@ export function defineTool<const S extends JsonSchemaObject | StandardJsonSchema
       };
     }
   } else schema = { ...input_schema };
+  // Arguments reach `execute` already validated: the recording layer runs `parseArgs` before any middleware.
   const raw: Tool = {
     ...descriptor,
     input_schema: schema,
-    execute: async (args: unknown, context?: ToolContext) =>
-      execute((parseArgs ? await parseArgs(args) : args) as ArgsOf<S>, context ?? {}),
+    execute: async (args: unknown, context?: ToolContext) => execute(args as ArgsOf<S>, context ?? {}),
   };
-  return recorded(raw) as Tool<InputOf<S>, Awaited<R>>;
+  return recorded(raw, raw, parseArgs) as Tool<InputOf<S>, Awaited<R>>;
 }
 
 /** Apply middlewares, first one outermost (it sees the call first): `compose(a, b)(t)` is `a(b(t))`. */
@@ -156,8 +170,9 @@ export function compose(...middlewares: ToolMiddleware[]): ToolMiddleware {
  * the one recording span; nothing is recorded twice.
  */
 export function wrapTool<A, R>(tool: Tool<A, R>, ...middlewares: ToolMiddleware[]): Tool<A, R> {
-  const raw = (tool as Recorded)[RAW] ?? tool;
-  return recorded(compose(...middlewares)(raw)) as Tool<A, R>;
+  const t = tool as Recorded;
+  const raw = t[RAW] ?? t;
+  return recorded(compose(...middlewares)(raw), t[ORIGIN] ?? raw, t[PARSE]) as Tool<A, R>;
 }
 
 /** The call a `toolMiddleware` sees. */
@@ -181,36 +196,69 @@ export function toolMiddleware(fn: (call: ToolCall, next: ToolNext) => Promise<u
   });
 }
 
-function recorded(raw: Tool): Tool {
-  const tool: Tool = {
+function recorded(raw: Tool, origin: object, parse: ParseArgs | undefined): Tool {
+  const tool: Recorded = {
     ...raw,
-    execute: (args: unknown, context?: ToolContext) => record(raw, args, context),
+    [ORIGIN]: origin,
+    [PARSE]: parse,
+    execute: (args: unknown, context?: ToolContext) => record(raw, origin, parse, args, context),
   };
   Object.defineProperty(tool, RAW, { value: raw, enumerable: false });
   return tool;
 }
 
-async function record(raw: Tool, args: unknown, context: ToolContext | undefined): Promise<unknown> {
+/**
+ * One recorded call: validate the arguments, then run the middlewares and the tool inside a `tool_call` span.
+ * Validation comes first so middlewares, the recorded `args` and `execute` all see the validated value; an
+ * invalid call is still recorded, with the validation error.
+ */
+async function record(
+  raw: Tool,
+  origin: object,
+  parse: ParseArgs | undefined,
+  args: unknown,
+  context: ToolContext | undefined,
+): Promise<unknown> {
   const s = _scope.get();
+  // An outer layer of this same tool is already recording (and validated) this call.
+  if (s?.recording === origin && !context?.sink) return raw.execute(args, context);
   const sinks = context?.sink ? [_scope.toSink(context.sink)] : (s?.sinks ?? []);
-  if (sinks.length === 0 || (s?.recording === raw.name && !context?.sink)) return raw.execute(args, context);
+  if (sinks.length === 0) {
+    if (!parse) return raw.execute(args, context);
+    const parsed = await parse(args);
+    return _scope.run({ ...s, sinks: [], recording: origin }, () => raw.execute(parsed, context));
+  }
   const clock = s?.clock ?? systemClock;
   const ids = s?.ids ?? _scope.shared().ids;
   const t0 = clock.now();
   const event: ToolCallEvent = { type: "tool_call", id: ids.next("evt"), started_at: isoTimestamp(t0), tool_name: raw.name };
   if (s?.parentId !== undefined) event.parent_id = s.parentId;
   if (context?.callId !== undefined) event.call_id = context.callId;
-  event.args = args;
-  _scope.deliver(sinks, event, "start");
-  const inner = { ...s, sinks, parentId: event.id as string, recording: raw.name };
-  try {
-    const result = await _scope.run(inner, () => raw.execute(args, context));
-    _scope.deliver(sinks, { ...event, result, latency_ms: roundMs(clock.now() - t0) }, "emit");
-    return result;
-  } catch (err) {
-    _scope.deliver(sinks, { ...event, error: toErrorInfo(err), latency_ms: roundMs(clock.now() - t0) }, "emit");
-    throw err;
+  const failed = (err: unknown) => {
+    _scope.deliverFinal(sinks, { ...event, error: toErrorInfo(err), latency_ms: roundMs(clock.now() - t0) });
+    return err;
+  };
+  let input = args;
+  let invalid: { error: unknown } | undefined;
+  if (parse) {
+    try {
+      input = await parse(args);
+    } catch (error) {
+      invalid = { error };
+    }
   }
+  event.args = input;
+  _scope.deliver(sinks, event, "start");
+  if (invalid) throw failed(invalid.error);
+  const inner = { ...s, sinks, parentId: event.id as string, recording: origin };
+  let result: unknown;
+  try {
+    result = await _scope.run(inner, () => raw.execute(input, context));
+  } catch (err) {
+    throw failed(err);
+  }
+  _scope.deliverFinal(sinks, { ...event, result, latency_ms: roundMs(clock.now() - t0) });
+  return result;
 }
 
 /** @internal */

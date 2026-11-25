@@ -46,7 +46,7 @@ codegen-check: codegen
 
 build: build-ts build-py size
 build-ts:
-	cd ts && $(PNPM) run build && $(PNPM) exec publint && $(PNPM) exec attw --pack . --profile esm-only
+	cd ts && $(PNPM) run build && $(PNPM) exec publint --pack npm && $(PNPM) exec attw --pack . --profile esm-only
 build-py:
 	cd python && $(UV) build -q
 size:

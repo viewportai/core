@@ -88,11 +88,19 @@ def test_to_json_value_converts_models_mappings_and_tuples() -> None:
 
     ordered: OrderedDict[str, int] = OrderedDict(x=1)
     assert to_json_value({"m": M(a=1), "t": (1, (2,)), "o": ordered}) == {
-        "m": {"a": 1},
+        "m": {"a": 1, "b": None},
         "t": [1, [2]],
         "o": {"x": 1},
     }
     assert to_json_value(M(a=1, b=None)) == {"a": 1, "b": None}
+
+
+def test_user_models_keep_defaults_so_policies_see_them() -> None:
+    class Transfer(BaseModel):
+        amount: int
+        reviewed: bool = False
+
+    assert to_json_value(Transfer(amount=10)) == {"amount": 10, "reviewed": False}
     s = "x"
     assert to_json_value(s) is s
 

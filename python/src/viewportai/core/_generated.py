@@ -3,9 +3,9 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag
+from pydantic import ConfigDict, Discriminator, Field, Tag
 
 from ._model_base import EventMethods, TrajectoryMethods, WireModel
 
@@ -387,7 +387,7 @@ _KNOWN_EVENT_TYPES = frozenset({"agent", "model_call", "tool_call", "approval", 
 
 
 def _event_tag(value: Any) -> str:
-    tag = value.get("type") if isinstance(value, dict) else getattr(value, "type", None)
+    tag: object = cast("dict[str, object]", value).get("type") if isinstance(value, dict) else getattr(value, "type", None)
     return tag if isinstance(tag, str) and tag in _KNOWN_EVENT_TYPES else "unknown"
 
 
