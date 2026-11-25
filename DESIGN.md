@@ -1,0 +1,265 @@
+# Viewport Core: design
+
+Status: v0.1 design, reviewed by api-designer (see "Review log" at the end).
+Binding inputs: `../FOUNDATIONS.md` v2 (sections 2, 3.1, 4, 6, 8.1, 9, 10), `../CLAUDE.md`.
+
+Core is the small shared runtime under Viewport Test, HITL and Context. Its users are mostly those packages,
+plus power users writing adapters, middlewares and custom assertions. It must be stable early, boring in the
+best way, and identical in behavior across Python and TypeScript.
+
+## 1. Quickstart
+
+### TypeScript
+
+```ts
+import { defineTool, match, toolCalls, trace } from "@viewportai/core";
+
+const issueRefund = defineTool({
+  name: "issue_refund",
+  description: "Refund an order.",
+  input_schema: {
+    type: "object",
+    properties: { order_id: { type: "string" }, amount: { type: "number" } },
+    required: ["order_id", "amount"],
+  },
+  execute: async ({ order_id }) => ({ refund_id: `R-${order_id.slice(2)}` }), // args typed from input_schema
+});
+
+const { trajectory } = await trace(() => issueRefund.execute({ order_id: "A-1001", amount: 42.5 }));
+
+match({ tool_name: "issue_refund", args: { amount: { lte: 100 } } }, toolCalls(trajectory)[0]).passed; // true
+```
+
+### Python
+
+```python
+from viewportai.core import match, tool, trace
+
+@tool
+async def issue_refund(order_id: str, amount: float) -> dict[str, str]:
+    """Refund an order."""
+    return {"refund_id": f"R-{order_id[2:]}"}
+
+async with trace() as t:
+    await issue_refund("A-1001", 42.5)
+
+assert match({"tool_name": "issue_refund", "args": {"amount": {"lte": 100}}}, t.trajectory.tool_calls()[0])
+```
+
+## 2. Public API (stable from v0.1)
+
+| Concept | TypeScript | Python |
+|---|---|---|
+| Trajectory and events | `Trajectory`, `Event` union, `AgentEvent`, `ModelCallEvent`, `ToolCallEvent`, `ApprovalEvent`, `SkillLoadEvent`, `HandoffEvent`, `MessageEvent`, `Usage`, `ErrorInfo` (generated interfaces) | same names, pydantic v2 models (generated), `extra="allow"`, plus `UnknownEvent` |
+| Reading trajectories | `toolCalls(trj, name?)`, `modelCalls(trj)`, `eventsOf(trj, type)`, `summarize(trj)` | `trj.tool_calls(name=None)`... as methods: `trj.tool_calls()`, `trj.model_calls()`, `trj.events_of(type)`, `summarize(trj)` |
+| Parse and validate | `@viewportai/core/schema`: `parse(id, value, { source })`, `validate(id, value)`, `schemas`, `validators` | `viewportai.core.schema`: `parse(id, value, source=)`, `validate(id, value)`, `SCHEMAS`, `VALIDATORS` |
+| Package validators | `defineValidator({ id, schema, check })` (ajv standalone function) | `define_validator(schema, registry=)` (`jsonschema`) |
+| Matcher | `match(spec, value)`, `matchAsync(spec, value, { judge })`, `compileMatcher(spec, { at, operators, file })` -> `CompiledMatcher { match, matchAsync, usesJudge }` | `match`, `amatch(spec, value, judge=)`, `compile_matcher(spec, at=, operators=, file=)` -> `CompiledMatcher { match, amatch, uses_judge }` |
+| Match outcome | `MatchResult { status, passed, failures, message }`, `status` is `pass` / `fail` / `unknown` (Kleene) | `MatchResult(status, failures)`, `passed`, truthy only when `pass`, `message` / `repr` for plain `assert` |
+| Judge hook | `Judge = (req: JudgeRequest) => Promise<JudgeVerdict>`; `JudgeVerdict { passed, score?, reason? }` | `Judge = Callable[[JudgeRequest], Awaitable[JudgeVerdict]]` |
+| Range, Budget, durations | `inRange`, `formatRange`, `checkBudget(budget, summary)`, `parseDuration`, `formatDuration` | `in_range`, `format_range`, `check_budget`, `parse_duration`, `format_duration` |
+| JSONPath subset | `queryPath(value, path)`, `queryPathNodes`, `parsePath` | `query_path`, `query_path_nodes`, `parse_path` |
+| YAML | `@viewportai/core/yaml`: `loadYaml(text, { file })` -> `YamlDocument { value, file, locate(path) }` | `viewportai.core.yaml`: `load_yaml(text, file=)` |
+| Errors | `ViewportError`, `SpecError`, `SpecIssue` | same |
+| Ids, time | `newId(prefix)`, `UlidIds`, `IdGenerator`, `Clock`, `systemClock`, `isoTimestamp` | `new_id`, `UlidIds`, `IdGenerator`, `Clock`, `SYSTEM_CLOCK`, `iso_timestamp` |
+| Canonical JSON | `canonicalJson(value)`, `canonicalDigest(value, prev)`, `jcs(value)`, `jcsDigest(value)`, `stableJson(value, { indent })` | `canonical_json`, `canonical_digest`, `jcs`, `jcs_digest`, `stable_json(value, indent=)` |
+| Tools | `Tool`, `ToolContext { callId, signal, sink, attributes }`, `ToolMiddleware`, `defineTool`, `wrapTool`, `compose`, `toolMiddleware` | `Tool`, `ToolContext(call_id, sink, attributes)`, `ToolMiddleware`, `@tool`, `wrap_tool`, `compose`, `tool_middleware` |
+| Sink | `Sink { emit, start?, flush? }` or a function; `emit`, `withSink`, `span`, `trace`, `currentClock`, `currentIds` | same; `with_sink` is a context manager |
+| Recorder | `TrajectoryRecorder` | `TrajectoryRecorder` |
+| Shared semantics | `deepEqual`, `foldCase`, `formatNumber`, `formatValue`, `formatPath` | `deep_equal`, `fold_case`, `format_number`, `format_value`, `format_path` |
+| Test helpers | `@viewportai/core/testing`: `FakeClock`, `SequentialIds`, `trajectory()` builder, `fakeTool`, `collect()`, `normalize()`; `@viewportai/core/vitest`: `toMatchSpec` | `viewportai.core.testing`: same names |
+
+Sync vs async. Matching is pure CPU work unless a `judge` operator is present, so `match` is sync in both
+languages; `matchAsync` / `amatch` run judges. `compileMatcher` reports `usesJudge`, and the sync `match` raises
+`ViewportError("core.matcher_async")` up front for such specs. Tools are async in both languages.
+
+Tool recording is built in. A tool made with `defineTool` / `@tool` (or wrapped with `wrapTool`) emits one
+`tool_call` span per call whenever a sink is in scope, and costs one context lookup otherwise. `wrapTool(tool,
+...middlewares)` applies middlewares inside that span, so a HITL gate that denies a call still leaves a recorded
+`tool_call` with an error, and the `approval` event it emits gets `parent_id` = the tool call id. Recording is never
+duplicated by stacking wrappers. Python `@tool` keeps the function callable with its own signature
+(`await issue_refund("A-1001", 42.5)`); `.execute(args, ctx)` is the form adapters use.
+
+## 3. Matcher language (`matcher/v1`)
+
+A matcher is plain data, so YAML and inline code are the same document.
+
+- Literal (string, number, boolean, null): deep equality.
+- Array: the value is an array of the same length, matched element by element.
+- Object whose keys are all operators: every operator must pass.
+- Object with no operator keys: a partial field pattern. Listed keys must match, extra keys are allowed. A
+  missing key fails unless its matcher accepts a missing value (`{ exists: false }`, or `not`, `any_of` around it).
+- Object that mixes operators and field names: a load error. Each non-operator key that is close to an operator
+  gets a did-you-mean (`contans` -> `contains`). To match a field whose name is an operator (`type`, `path`),
+  use `{ fields: { type: "refund" } }`.
+
+Operators:
+
+| Operator | Operand | Passes when |
+|---|---|---|
+| `equals` | any JSON | deep equal (exact, not partial) |
+| `fields` | object of matchers | the value is an object and each listed field matches (explicit partial pattern) |
+| `is` | `string` `number` `integer` `boolean` `object` `array` `null` | JSON type; `integer` is finite with no fraction |
+| `exists` | boolean | `true`: present (null is present). `false`: missing |
+| `len` | Range | string (code points), array, or object (key count) |
+| `gt` `gte` `lt` `lte` | number | number value (booleans are not numbers) |
+| `contains` | matcher | string value: operand is a string and a substring. Array value: some element matches |
+| `not_contains` | matcher | string or array value that does not `contains` |
+| `icontains` | string | string value contains the operand under core's simple case folding |
+| `starts_with`, `ends_with` | string | string value |
+| `regex` | `pattern` or `{ pattern, flags }` (`i`, `m`, `s`) | RE2 search (unanchored) on a string value |
+| `glob` | string | anchored glob on a string value: `*` any run, `?` one code point, `[a-z]` / `[!a-z]` classes, `\\` escapes |
+| `json_schema` | JSON Schema 2020-12 object (core's interpreter subset) | value validates. A string value is parsed as JSON first; invalid JSON is `unknown` |
+| `jsonpath` | `{ "<jsonpath>": matcher }` | every node the path selects matches; nothing selected means the value is missing |
+| `any_of`, `all_of` | non-empty list of matchers | some / every matcher passes |
+| `not` | matcher | the matcher fails |
+| `judge` | `{ rubric, threshold?, judge?, options? }` | the configured Judge passes it (`score >= threshold` when both exist) |
+
+Results are tri-state with Kleene logic (FOUNDATIONS 14, from the HITL design). `unknown` means the question
+could not be answered: a typed operator met the wrong JSON type (`gt` on a string, `fields` on an array, `regex`
+on a number) or a JSON-in-string value did not parse. A missing value is always `fail`, never `unknown`. AND
+(operator objects, field patterns, arrays, `all_of`): fail beats unknown beats pass. OR (`any_of`, `contains` over
+arrays): pass beats unknown beats fail. `not` swaps pass and fail and keeps unknown. `passed` is true only for
+`pass`. Security consumers (HITL) treat `unknown` as matching deny and ask rules and not matching allow rules.
+`compileMatcher(spec, { operators })` is an allowlist: any other operator is a load error (`operator_not_allowed`).
+
+The old operator names (`type`, `path`, `length`, `schema`) were renamed in FOUNDATIONS v2.1 because they collide
+with common tool-argument names. Used as field-pattern keys with an operator-shaped value they are a load error
+(`suspicious_key`) with a did-you-mean, and so is any field-pattern key one edit away from an operator of five or
+more letters (`contans`). To match such a field, use `fields`.
+
+String operators never stringify non-strings (a number never "contains" "42"); that keeps Python and JS
+identical without depending on number or JSON printing.
+
+Load-time checks (`compileMatcher`): unknown or mixed keys with did-you-mean, operand types, invalid RE2
+patterns and flags, invalid globs, invalid JSONPath, invalid or unsupported `json_schema` keywords, integral
+numbers beyond +/-(2^53-1), empty `any_of`/`all_of`, Range `min <= max`, `judge.threshold` in [0, 1], the
+operator allowlist. Issue paths are relative to `at` (e.g. `expect.output`).
+
+`MatchFailure { path, status, operator, message }`. `path` is the concrete location inside the value
+(`items[2].id`, `["odd key"]`, `""` for the root), `operator` is the operator that failed (`equals` for a literal,
+`exists` for a missing field, `fields` / `array` for shape mismatches). Messages are byte-identical across
+languages: they use `formatValue` (JSON with sorted keys, ECMAScript number printing, truncated by code points).
+
+## 4. Schemas and types
+
+- `spec/schemas/<path>/v1.json`, `$id` `https://getviewport.com/schemas/<path>/v1.json`: `trajectory`, `matcher`,
+  `range`, `budget`, `tool`. Shipped in both packages (`@viewportai/core/schemas/*`, `importlib.resources`).
+- Authored documents (`matcher`, `range`, `budget`, `tool` descriptor) are strict (`additionalProperties: false`).
+  Machine records (`trajectory`, events, `usage`, `ErrorInfo`) are open: extra fields validate and survive a round
+  trip. Unknown event types validate as `{ type: string }` and are preserved.
+- Unions are written as type-dispatched `if/then/else` (and event `type` dispatch), never `anyOf`/`oneOf`, so ajv and
+  `jsonschema` report the same leaf errors and issue lists can be compared by conformance.
+- Codegen: `scripts/codegen.mjs` reads the schemas and writes (1) TS interfaces, (2) pydantic v2 models, (3) ajv
+  standalone ESM validators, (4) case-fold tables for both languages. All output is committed; CI regenerates and
+  fails on diff. Why our own codegen instead of `json-schema-to-ts` + `datamodel-code-generator`: one generator
+  gives identical names and docs in both languages, understands our event dispatch (TS discriminated union, pydantic
+  callable discriminator with an `UnknownEvent` arm), and keeps open records open (`extra="allow"`). The schemas
+  use a small, documented subset that the generator supports and rejects anything else. Matcher types are
+  hand-written (recursive), pinned by vectors.
+- Validators: ajv standalone in TS (no runtime code generation; edge safe), `jsonschema` in Python. Raw errors
+  are normalized to `SpecIssue { path, code, message, suggestion?, file?, line?, column? }` by the same rules in
+  both languages (one issue per unknown key, `required` points at the missing key, `if` wrapper errors dropped).
+- The `json_schema` matcher operator validates user schemas at runtime with core's own small JSON Schema 2020-12
+  interpreter (`jsonschema.ts`, `_jsonschema.py`, line-for-line twins): no `new Function`, so it runs on Workers
+  and Edge, and both languages accept, reject and explain identically (RE2 patterns, code point lengths, core's
+  deep equality). Formats are annotations only. Only local `$ref` is resolved. Unsupported keywords
+  (`unevaluated*`, `$dynamicRef`, `$recursiveRef`) are load errors.
+
+## 5. Ambient sink and recording (FOUNDATIONS 8.1)
+
+- One context-local scope: `{ sinks, parentId }`. Python: a `ContextVar`. Node: `AsyncLocalStorage` stored on
+  `globalThis[Symbol.for("viewportai.sink")]` so duplicate copies of core share it, obtained through
+  `process.getBuiltinModule("node:async_hooks")` or `globalThis.AsyncLocalStorage` (Workers, Edge). Without either,
+  a synchronous stack fallback is used and documented.
+- `emit(event, { sink })`: an explicit sink replaces the ambient chain. Otherwise the event goes to every sink in
+  scope, innermost first, so a Test `trace()` around a HITL-gated tool sees the HITL `approval` events. If the event
+  has no `parent_id` and a span is open, the span id is filled in. Sinks never see each other's exceptions: a
+  throwing sink is reported once on the console-free logger hook and skipped.
+- `span(event, fn)`: assigns `id` and `started_at`, runs `fn` with that id as the ambient parent, then emits the
+  event with `latency_ms` and `error` (an `ErrorInfo`) filled in. `recordToolCalls()` uses it, so an approval
+  emitted inside a gated tool gets `parent_id` = the tool call id.
+- `trace(fn, { input, clock, ids })` returns `{ result, events, trajectory }` and rethrows errors unchanged.
+  Python: `with trace() as t:` and `async with trace() as t:`; after the block `t.trajectory` exists even when
+  the block raised (the error is recorded and re-raised). Concurrent tasks each get their own scope: no
+  cross-talk (tested with interleaved tasks in both languages).
+- Events are in completion order. Parentage is `parent_id`, never position.
+- `TrajectoryRecorder` is a Sink that assigns missing event ids and builds the final `Trajectory`
+  (`finish({ output, error })`). Adapters that translate a framework stream use it directly.
+
+## 6. Errors (FOUNDATIONS 6)
+
+`ViewportError(code, message, { cause, details })`, `docsUrl` = `https://docs.getviewport.com/errors/<code>`.
+`SpecError(issues, { code = "core.spec_invalid", file })`. Message: one line per issue,
+`file:line:column path: message. Did you mean "x"?`. In TS, `instanceof` works across duplicate copies of core
+(branded with `Symbol.for`). Core codes: `core.spec_invalid`, `core.yaml_invalid`, `core.matcher_invalid`,
+`core.matcher_async`, `core.judge_unavailable`, `core.canonical_json_invalid`, `core.path_invalid`.
+
+## 7. Canonical JSON
+
+Rules from `viewport.run_receipt/v1`: UTF-8, no whitespace, floats rejected, integers within +/-(2^53-1),
+keys `^[a-z][a-z0-9_]*$` sorted byte-wise, minimal escaping, no lone surrogates. `strictKeys: false` allows any
+key (sorted by code point, which equals UTF-8 byte order) for hashing user payloads. `canonicalDigest` is
+`"sha256:" + hex(sha256(canonical + (prev ?? "")))`, synchronous in TS via a small built-in SHA-256 so it runs
+on every runtime.
+
+## 8. Module map
+
+```
+spec/schemas/           trajectory, matcher, range, budget, tool (v1)
+spec/conformance/       valid/ invalid/ matcher/ semantics/  (+ README with the vector format)
+spec/data/              CaseFolding source (Unicode 16.0.0) used by codegen
+scripts/codegen.mjs     schemas -> TS types, pydantic models, ajv standalone validators, fold tables
+scripts/conformance.mjs runs both languages' dumps and fails on any divergence
+ts/src/                 errors, json (deepEqual, formatNumber, formatValue), path, fold, regex, matcher,
+                        range, budget, schema (validate/parse/defineValidator), trajectory, ids, clock,
+                        canonical, sha256, tool, sink, recorder, yaml/ (subpath), testing/ (subpath)
+python/src/viewportai/core/   same modules, snake_case; yaml.py and testing.py are submodules
+```
+
+Runtime deps. TS: `re2js`, `yaml` (only through the `yaml` subpath). Python: `pydantic>=2.7`, `google-re2`,
+`jsonschema` (only in `viewportai.core.schema`), `ruamel.yaml` (only in `viewportai.core.yaml`).
+
+## 9. Concurrency, storage, scale
+
+Core is stateless except for the ambient scope (context-local) and the ULID monotonic counter (per generator).
+Compiled matchers are immutable and safe to share across tasks; compile once, match many. Regex is linear time.
+YAML alias expansion is capped (10,000 aliased nodes) against entity-expansion attacks. Nothing does IO.
+
+## 10. Out of scope
+
+LLM judges (Test owns them), pricing tables (Test), policies and approvals (HITL), skills (Context), OTel spans
+(packages, behind optional peers), JSONL trajectory streaming files (Test, using these types), framework adapters.
+
+## Deviations / clarifications to FOUNDATIONS
+
+1. `fields` operator added to matcher/v1, and mixed operator/field objects are a load error. Without it a pattern
+   could never match a field named `type`, `path` or `length`, and a typo like `{ equals: 1, contans: 2 }` silently
+   became a field pattern (a fail-open risk for HITL policy conditions).
+2. `exists: true` treats `null` as present, matching "null is not missing" in 2.5. Use `type: null` for nulls.
+3. String operators (`contains`, `regex`, `starts_with`...) apply to strings only and never stringify other values.
+4. "Integers beyond +/-2^53": enforced for any integral number (so `1e300` is rejected in both languages, since JS
+   cannot tell it from an integer). The YAML loader applies the same rule to every integer it reads.
+5. YAML: keys are always strings (the key's text; `1: a` gives `"1"`), complex keys, custom tags, `.inf`/`.nan`
+   and multiple documents are load errors. Merge keys are rejected when written as a plain `<<` key.
+6. Events are ordered by completion; the `agent`-first ordering in the 2.3 example is illustrative. `model_call`
+   and `agent` events may carry `error` (ErrorInfo), additive to 2.3.
+7. `trajectory/v1` requires only `events`; everything else is optional so hand-written fixtures stay small. Writers
+   always emit `$schema`, `id` and `started_at`.
+8. Canonical JSON offers `strictKeys: false` for hashing user payloads; the default is exactly the receipt rules.
+9. Runtime JSON Schema validation for the `json_schema` operator uses core's own interpreter in both languages, not
+   ajv (which compiles with `new Function`) and not two different libraries (which explain failures differently).
+10. Python `match` / TS `match` are sync; `amatch` / `matchAsync` support judges (section 2).
+
+## Amendments
+
+- 2026-11-25 (core lead, build phase): synced with FOUNDATIONS v2.1/v2.2, which postdate this design's review:
+  operator renames (`is`, `len`, `json_schema`, `jsonpath`), `glob`, tri-state `MatchResult`, the operator
+  allowlist, `jcs`/`jcsDigest`, `stableJson`, `parseDuration`. Schema validation is a subpath in both languages
+  (`@viewportai/core/schema`, `viewportai.core.schema`) so the main TS bundle stays small. The Python quickstart
+  calls `tool_calls()` as a method, as the API table always said. The `json_schema` operator uses core's own
+  interpreter in both languages so messages are identical.
+
+## Review log
+
+(filled in after the api-designer pass)

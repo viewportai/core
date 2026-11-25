@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://getviewport.com/schemas/tool/v1.json",
+  "title": "ToolDescriptor",
+  "description": "The serializable part of a Tool: what a model sees. The execute function is code and is not part of the wire shape.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "name",
+    "input_schema"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unique tool name."
+    },
+    "description": {
+      "type": "string",
+      "description": "What the tool does, written for the model."
+    },
+    "input_schema": {
+      "type": "object",
+      "description": "JSON Schema for the arguments object."
+    },
+    "output_schema": {
+      "type": "object",
+      "description": "JSON Schema for the result, when known."
+    },
+    "attributes": {
+      "type": "object",
+      "description": "Free-form metadata with namespaced keys."
+    },
+    "provider_options": {
+      "type": "object",
+      "description": "Provider-specific hints keyed by provider slug, passed through untouched, e.g. { anthropic: { defer_loading: true } }."
+    }
+  }
+}

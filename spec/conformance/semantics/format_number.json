@@ -1,0 +1,23 @@
+{
+  "fn": "format_number",
+  "description": "ECMAScript Number::toString in both languages (FOUNDATIONS 2.5)",
+  "cases": [
+    { "name": "integer", "args": [42], "result": "42" },
+    { "name": "integral float prints as integer", "args": [1.0], "result": "1" },
+    { "name": "no trailing zeros", "args": [42.5], "result": "42.5" },
+    { "name": "small exponent", "args": [1e-7], "result": "1e-7" },
+    { "name": "smallest non-exponent", "args": [0.000001], "result": "0.000001" },
+    { "name": "large integer below 1e21", "args": [1e20], "result": "100000000000000000000" },
+    { "name": "1e21 switches to exponent", "args": [1e21], "result": "1e+21" },
+    { "name": "shortest round trip", "args": [0.1], "result": "0.1" },
+    { "name": "float sum artifact", "args": [0.30000000000000004], "result": "0.30000000000000004" },
+    { "name": "negative", "args": [-1.5], "result": "-1.5" },
+    { "name": "negative zero prints 0", "args": [{ "$special": "-0" }], "result": "0" },
+    { "name": "NaN", "args": [{ "$special": "NaN" }], "result": "NaN" },
+    { "name": "Infinity", "args": [{ "$special": "Infinity" }], "result": "Infinity" },
+    { "name": "-Infinity", "args": [{ "$special": "-Infinity" }], "result": "-Infinity" },
+    { "name": "max safe integer", "args": [9007199254740991], "result": "9007199254740991" },
+    { "name": "mantissa with exponent", "args": [1.5e-10], "result": "1.5e-10" },
+    { "name": "large with fraction digits", "args": [123456789012.5], "result": "123456789012.5" }
+  ]
+}

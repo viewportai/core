@@ -1,0 +1,697 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://getviewport.com/schemas/trajectory/v1.json",
+  "title": "Trajectory",
+  "description": "The ordered record of one agent run or multi-turn session. A machine record: unknown fields are accepted and preserved.",
+  "type": "object",
+  "required": [
+    "events"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Always https://getviewport.com/schemas/trajectory/v1.json on output."
+    },
+    "id": {
+      "type": "string",
+      "description": "trj_<ulid>."
+    },
+    "started_at": {
+      "$ref": "#/$defs/Timestamp"
+    },
+    "latency_ms": {
+      "$ref": "#/$defs/Duration",
+      "description": "Wall clock. Falls back to the sum of top-level event latencies."
+    },
+    "input": {
+      "description": "Any JSON value: a prompt, messages, or a structured input."
+    },
+    "output": {
+      "description": "Any JSON value."
+    },
+    "error": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "if": {
+        "type": "object"
+      },
+      "then": {
+        "$ref": "#/$defs/ErrorInfo"
+      },
+      "description": "Set when the run failed."
+    },
+    "attributes": {
+      "$ref": "#/$defs/Attributes"
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Event"
+      }
+    }
+  },
+  "$defs": {
+    "Timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+      "description": "RFC 3339 timestamp. Writers emit UTC with millisecond precision."
+    },
+    "Duration": {
+      "type": "number",
+      "minimum": 0,
+      "description": "A duration in milliseconds."
+    },
+    "Attributes": {
+      "type": "object",
+      "description": "Free-form attributes with namespaced keys."
+    },
+    "ErrorInfo": {
+      "type": "object",
+      "title": "ErrorInfo",
+      "description": "Why something failed. type is the error class or code.",
+      "required": [
+        "type",
+        "message"
+      ],
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "Usage": {
+      "type": "object",
+      "title": "Usage",
+      "description": "Token counts and cost. input_tokens includes cache reads and writes (OTel convention).",
+      "properties": {
+        "input_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Input tokens including cache reads and writes."
+        },
+        "output_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Output tokens including reasoning tokens."
+        },
+        "cache_read_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cache_write_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reasoning_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cost_usd": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Cost in US dollars."
+        }
+      }
+    },
+    "ContextSection": {
+      "type": "object",
+      "title": "ContextSection",
+      "description": "One section of an assembled prompt.",
+      "required": [
+        "id",
+        "tokens"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "tokens": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "EventBase": {
+      "type": "object",
+      "title": "EventBase",
+      "description": "Fields every event may carry.",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Event type. Readers keep unknown types on round trip."
+        },
+        "id": {
+          "type": "string"
+        },
+        "parent_id": {
+          "type": "string",
+          "description": "Id of the enclosing event, e.g. the agent span."
+        },
+        "turn": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Zero-based conversation turn."
+        },
+        "step": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Zero-based model round trip index within the turn."
+        },
+        "started_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "latency_ms": {
+          "$ref": "#/$defs/Duration"
+        },
+        "attributes": {
+          "$ref": "#/$defs/Attributes"
+        }
+      }
+    },
+    "Event": {
+      "title": "Event",
+      "description": "One entry in a trajectory, discriminated by type. Unknown types validate as EventBase.",
+      "$ref": "#/$defs/EventBase",
+      "x-discriminator": "type",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "agent"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/AgentEvent"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "model_call"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/ModelCallEvent"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "tool_call"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/ToolCallEvent"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "approval"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/ApprovalEvent"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "skill_load"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/SkillLoadEvent"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "skill_unload"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/SkillUnloadEvent"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "context_assembly"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/ContextAssemblyEvent"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "handoff"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/HandoffEvent"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "message"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/MessageEvent"
+          }
+        }
+      ]
+    },
+    "AgentEvent": {
+      "title": "AgentEvent",
+      "description": "An agent or subagent invocation that parents other events (OTel invoke_agent).",
+      "type": "object",
+      "required": [
+        "type",
+        "name"
+      ],
+      "properties": {
+        "type": {
+          "const": "agent"
+        },
+        "name": {
+          "type": "string",
+          "description": "Agent name."
+        },
+        "input": {
+          "description": "What the agent was invoked with. Any JSON value."
+        },
+        "output": {
+          "description": "What the agent returned. Any JSON value."
+        },
+        "error": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "if": {
+            "type": "object"
+          },
+          "then": {
+            "$ref": "#/$defs/ErrorInfo"
+          },
+          "description": "Set when the agent failed."
+        }
+      },
+      "x-extends": "#/$defs/EventBase"
+    },
+    "ModelCallEvent": {
+      "title": "ModelCallEvent",
+      "description": "One request/response round trip to a model (OTel chat).",
+      "type": "object",
+      "required": [
+        "type",
+        "model"
+      ],
+      "properties": {
+        "type": {
+          "const": "model_call"
+        },
+        "model": {
+          "type": "string",
+          "description": "Model name as reported by the provider."
+        },
+        "provider": {
+          "type": "string",
+          "description": "Provider slug, e.g. anthropic, openai."
+        },
+        "response_id": {
+          "type": "string",
+          "description": "The provider's response id."
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage"
+        },
+        "finish_reason": {
+          "type": "string",
+          "description": "Why the model stopped, as reported by the provider."
+        },
+        "input_messages": {
+          "type": "array",
+          "description": "Optional request messages in the OTel gen_ai.input.messages shape."
+        },
+        "output_messages": {
+          "type": "array",
+          "description": "Optional response messages in the OTel gen_ai.output.messages shape."
+        },
+        "error": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "if": {
+            "type": "object"
+          },
+          "then": {
+            "$ref": "#/$defs/ErrorInfo"
+          },
+          "description": "Set when the call failed."
+        }
+      },
+      "x-extends": "#/$defs/EventBase"
+    },
+    "ToolCallEvent": {
+      "title": "ToolCallEvent",
+      "description": "One tool invocation with args and a result or error (OTel execute_tool).",
+      "type": "object",
+      "required": [
+        "type",
+        "tool_name"
+      ],
+      "properties": {
+        "type": {
+          "const": "tool_call"
+        },
+        "tool_name": {
+          "type": "string",
+          "description": "Tool name."
+        },
+        "call_id": {
+          "type": "string",
+          "description": "The provider's tool call id."
+        },
+        "args": {
+          "description": "Arguments, usually an object. Never transformed."
+        },
+        "result": {
+          "description": "What the tool returned. Any JSON value."
+        },
+        "error": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "if": {
+            "type": "object"
+          },
+          "then": {
+            "$ref": "#/$defs/ErrorInfo"
+          },
+          "description": "Set when the tool failed."
+        }
+      },
+      "x-extends": "#/$defs/EventBase"
+    },
+    "ApprovalEvent": {
+      "title": "ApprovalEvent",
+      "description": "One per gated action at its terminal outcome, including policy-only allow and deny (emitted by Viewport HITL).",
+      "type": "object",
+      "required": [
+        "type",
+        "decision"
+      ],
+      "properties": {
+        "type": {
+          "const": "approval"
+        },
+        "decision": {
+          "type": "string",
+          "enum": [
+            "allow",
+            "deny",
+            "ask"
+          ],
+          "description": "The policy decision."
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "allowed",
+            "approved",
+            "denied",
+            "expired",
+            "cancelled"
+          ],
+          "description": "Terminal or current status. allowed: a policy allowed it without a human."
+        },
+        "approval_id": {
+          "type": "string"
+        },
+        "tool_call_id": {
+          "type": "string",
+          "description": "Id of the tool_call event under review."
+        },
+        "call_id": {
+          "type": "string",
+          "description": "The provider's tool call id of the gated call."
+        },
+        "tool_name": {
+          "type": "string"
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Ids of the policy rules that produced the decision."
+        },
+        "reason": {
+          "type": "string"
+        },
+        "risk": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Risk score 0..100 computed by the policy's scorers."
+        },
+        "decided_by": {
+          "type": "string",
+          "description": "Who decided, e.g. slack:U0123, or policy when no human was asked."
+        },
+        "wait_ms": {
+          "$ref": "#/$defs/Duration",
+          "description": "How long the call waited for a decision."
+        }
+      },
+      "x-extends": "#/$defs/EventBase"
+    },
+    "SkillLoadEvent": {
+      "title": "SkillLoadEvent",
+      "description": "A skill was loaded into context (emitted by Viewport Context).",
+      "type": "object",
+      "required": [
+        "type",
+        "skill"
+      ],
+      "properties": {
+        "type": {
+          "const": "skill_load"
+        },
+        "skill": {
+          "type": "string",
+          "description": "Skill name."
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Tools bound by the skill."
+        },
+        "tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Tokens the skill added to the context."
+        },
+        "via": {
+          "type": "string",
+          "description": "What triggered the load. Known values: always, model, router, trigger, requires, manual, code."
+        },
+        "status": {
+          "type": "string",
+          "description": "Load outcome. Known values: loaded, over_budget, not_found, not_allowed, rejected. Absent means loaded."
+        },
+        "hash": {
+          "type": "string",
+          "description": "Content hash of the loaded skill, e.g. sha256:<hex>."
+        },
+        "evicted": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Skills evicted to make room for this one."
+        }
+      },
+      "x-extends": "#/$defs/EventBase"
+    },
+    "SkillUnloadEvent": {
+      "title": "SkillUnloadEvent",
+      "description": "A skill was removed from context (emitted by Viewport Context).",
+      "type": "object",
+      "required": [
+        "type",
+        "skill"
+      ],
+      "properties": {
+        "type": {
+          "const": "skill_unload"
+        },
+        "skill": {
+          "type": "string",
+          "description": "Skill name."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why it was unloaded, e.g. evicted, expired, manual."
+        }
+      },
+      "x-extends": "#/$defs/EventBase"
+    },
+    "ContextAssemblyEvent": {
+      "title": "ContextAssemblyEvent",
+      "description": "A prompt was assembled within a context budget (emitted by Viewport Context).",
+      "type": "object",
+      "required": [
+        "type",
+        "tokens"
+      ],
+      "properties": {
+        "type": {
+          "const": "context_assembly"
+        },
+        "tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Input tokens of the assembled request."
+        },
+        "budget": {
+          "type": "object",
+          "description": "The ContextBudget that applied, e.g. { input_tokens, sections }."
+        },
+        "sections": {
+          "type": "array",
+          "description": "Per-section token counts.",
+          "items": {
+            "$ref": "#/$defs/ContextSection"
+          }
+        },
+        "dropped": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Ids of sections or skills dropped to fit the budget."
+        },
+        "cache_prefix_hash": {
+          "type": "string",
+          "description": "Hash of the cache-stable prompt prefix, e.g. sha256:<hex>."
+        }
+      },
+      "x-extends": "#/$defs/EventBase"
+    },
+    "HandoffEvent": {
+      "title": "HandoffEvent",
+      "description": "Control passed from one agent to another.",
+      "type": "object",
+      "required": [
+        "type",
+        "to_agent"
+      ],
+      "properties": {
+        "type": {
+          "const": "handoff"
+        },
+        "from_agent": {
+          "type": "string"
+        },
+        "to_agent": {
+          "type": "string"
+        }
+      },
+      "x-extends": "#/$defs/EventBase"
+    },
+    "MessageEvent": {
+      "title": "MessageEvent",
+      "description": "A conversational message.",
+      "type": "object",
+      "required": [
+        "type",
+        "role",
+        "content"
+      ],
+      "properties": {
+        "type": {
+          "const": "message"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "system",
+            "user",
+            "assistant",
+            "tool"
+          ]
+        },
+        "content": {
+          "description": "A string or a list of content parts. Any JSON value."
+        }
+      },
+      "x-extends": "#/$defs/EventBase"
+    }
+  }
+}

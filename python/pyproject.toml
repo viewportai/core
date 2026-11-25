@@ -1,0 +1,96 @@
+[project]
+name = "viewport-core"
+version = "0.1.0"
+description = "The shared runtime under Viewport Evals, HITL and Context: trajectory schemas and types, the Matcher engine, errors, tools and middlewares, and the ambient event sink."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+authors = [{ name = "Viewport" }]
+keywords = ["ai", "agents", "trajectory", "matcher", "tools", "middleware", "llm", "viewport"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Typing :: Typed",
+]
+dependencies = ["pydantic>=2.7", "google-re2>=1.1", "jsonschema>=4.21", "ruamel.yaml>=0.18.6"]
+
+[project.urls]
+Homepage = "https://getviewport.com"
+Documentation = "https://docs.getviewport.com/core"
+Repository = "https://github.com/viewportai/core"
+Issues = "https://github.com/viewportai/core/issues"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/viewportai"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "README.md", "LICENSE"]
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3",
+  "pytest-asyncio>=0.24",
+  "pytest-cov>=6",
+  "ruff>=0.8",
+  "pyright>=1.1.390",
+  "mypy>=1.13",
+  "types-jsonschema>=4.21",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "--cov=viewportai.core --cov-report=term-missing:skip-covered --cov-fail-under=90"
+
+[tool.coverage.run]
+branch = true
+omit = ["*/_generated.py", "*/_schemas.py", "*/_casefold.py"]
+
+[tool.coverage.report]
+exclude_also = ["if TYPE_CHECKING:", "@overload", "raise NotImplementedError", "\\.\\.\\.$"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+src = ["src", "tests"]
+extend-exclude = ["src/viewportai/core/_generated.py", "src/viewportai/core/_schemas.py", "src/viewportai/core/_casefold.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "ANN", "PT", "ASYNC", "S", "TC", "PL"]
+ignore = [
+  "PLR0911",  # matcher and validator dispatch functions return from many branches by design
+  "PLR0912",  # same: one branch per operator or keyword keeps the twin of the TS engine readable
+  "PLR0913",  # option-rich public functions take keyword-only arguments
+  "PLR0915",  # operator dispatch is long by nature
+  "PLR2004",  # magic values (code points, bit widths) are clearer inline
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["ANN", "PLR", "S", "PLC0415"]
+
+[tool.pyright]
+include = ["src", "tests"]
+exclude = ["**/__pycache__", ".venv"]
+typeCheckingMode = "strict"
+pythonVersion = "3.11"
+venvPath = "."
+venv = ".venv"
+
+[tool.mypy]
+strict = true
+python_version = "3.11"
+files = ["src/viewportai/core"]
+namespace_packages = true
+explicit_package_bases = true
+mypy_path = "src"

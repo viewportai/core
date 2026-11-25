@@ -1,0 +1,304 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://getviewport.com/schemas/matcher/v1.json",
+  "title": "Matcher",
+  "description": "The Viewport value-matching language. Literals match by deep equality, arrays element by element, objects of operators apply every operator, other objects are partial field patterns.",
+  "$ref": "#/$defs/Matcher",
+  "$defs": {
+    "Matcher": {
+      "if": {
+        "type": "object"
+      },
+      "then": {
+        "$ref": "#/$defs/MatcherObject"
+      },
+      "else": {
+        "if": {
+          "type": "array"
+        },
+        "then": {
+          "items": {
+            "$ref": "#/$defs/Matcher"
+          }
+        }
+      }
+    },
+    "MatcherObject": {
+      "if": {
+        "anyOf": [
+          {
+            "required": [
+              "equals"
+            ]
+          },
+          {
+            "required": [
+              "fields"
+            ]
+          },
+          {
+            "required": [
+              "contains"
+            ]
+          },
+          {
+            "required": [
+              "not_contains"
+            ]
+          },
+          {
+            "required": [
+              "icontains"
+            ]
+          },
+          {
+            "required": [
+              "starts_with"
+            ]
+          },
+          {
+            "required": [
+              "ends_with"
+            ]
+          },
+          {
+            "required": [
+              "regex"
+            ]
+          },
+          {
+            "required": [
+              "glob"
+            ]
+          },
+          {
+            "required": [
+              "gt"
+            ]
+          },
+          {
+            "required": [
+              "gte"
+            ]
+          },
+          {
+            "required": [
+              "lt"
+            ]
+          },
+          {
+            "required": [
+              "lte"
+            ]
+          },
+          {
+            "required": [
+              "len"
+            ]
+          },
+          {
+            "required": [
+              "is"
+            ]
+          },
+          {
+            "required": [
+              "exists"
+            ]
+          },
+          {
+            "required": [
+              "json_schema"
+            ]
+          },
+          {
+            "required": [
+              "jsonpath"
+            ]
+          },
+          {
+            "required": [
+              "any_of"
+            ]
+          },
+          {
+            "required": [
+              "all_of"
+            ]
+          },
+          {
+            "required": [
+              "not"
+            ]
+          },
+          {
+            "required": [
+              "judge"
+            ]
+          }
+        ]
+      },
+      "then": {
+        "$ref": "#/$defs/Operators"
+      },
+      "else": {
+        "additionalProperties": {
+          "$ref": "#/$defs/Matcher"
+        }
+      }
+    },
+    "Operators": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "equals": {
+          "description": "Deep equality with any JSON value (exact, not partial)."
+        },
+        "fields": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Matcher"
+          },
+          "description": "The value is an object and each listed field matches. Extra fields are allowed."
+        },
+        "contains": {
+          "$ref": "#/$defs/Matcher",
+          "description": "String value: substring (operand must be a string). Array value: some element matches."
+        },
+        "not_contains": {
+          "$ref": "#/$defs/Matcher",
+          "description": "A string or array value that does not satisfy contains."
+        },
+        "icontains": {
+          "type": "string",
+          "description": "Substring under Viewport's simple case folding."
+        },
+        "starts_with": {
+          "type": "string"
+        },
+        "ends_with": {
+          "type": "string"
+        },
+        "regex": {
+          "type": [
+            "string",
+            "object"
+          ],
+          "description": "RE2 pattern searched in a string value. Flags: i, m, s.",
+          "if": {
+            "type": "object"
+          },
+          "then": {
+            "additionalProperties": false,
+            "required": [
+              "pattern"
+            ],
+            "properties": {
+              "pattern": {
+                "type": "string"
+              },
+              "flags": {
+                "type": "string",
+                "pattern": "^[ims]*$"
+              }
+            }
+          }
+        },
+        "glob": {
+          "type": "string",
+          "description": "Anchored glob on a string value: * any run of characters, ? one code point, [abc] [a-z] [!a-z] classes, backslash escapes."
+        },
+        "gt": {
+          "type": "number"
+        },
+        "gte": {
+          "type": "number"
+        },
+        "lt": {
+          "type": "number"
+        },
+        "lte": {
+          "type": "number"
+        },
+        "len": {
+          "$ref": "https://getviewport.com/schemas/range/v1.json",
+          "description": "Code points of a string, items of an array, or keys of an object."
+        },
+        "is": {
+          "type": "string",
+          "enum": [
+            "string",
+            "number",
+            "integer",
+            "boolean",
+            "object",
+            "array",
+            "null"
+          ]
+        },
+        "exists": {
+          "type": "boolean",
+          "description": "true: the value is present (null counts as present). false: it is missing."
+        },
+        "json_schema": {
+          "type": "object",
+          "description": "JSON Schema 2020-12 (supported subset). A string value is parsed as JSON first."
+        },
+        "jsonpath": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Matcher"
+          },
+          "propertyNames": {
+            "pattern": "^\\$"
+          },
+          "description": "JSONPath (RFC 9535 subset) to matcher. Every selected node must match; nothing selected means missing."
+        },
+        "any_of": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/Matcher"
+          }
+        },
+        "all_of": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/Matcher"
+          }
+        },
+        "not": {
+          "$ref": "#/$defs/Matcher"
+        },
+        "judge": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "rubric"
+          ],
+          "description": "Graded by a Judge supplied by the caller.",
+          "properties": {
+            "rubric": {
+              "type": "string",
+              "minLength": 1
+            },
+            "threshold": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "judge": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of the judge to use. Default: default."
+            },
+            "options": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,15 @@
+node_modules/
+dist/
+coverage/
+ts/schemas/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.conformance/
+*.log
+.DS_Store

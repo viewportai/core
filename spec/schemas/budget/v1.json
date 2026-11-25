@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://getviewport.com/schemas/budget/v1.json",
+  "title": "Budget",
+  "description": "Resource limits. Each number means at most N. Counts are not budgets; they are Ranges.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "tokens": { "type": "number", "minimum": 0, "description": "Input plus output tokens across all model calls." },
+    "input_tokens": { "type": "number", "minimum": 0, "description": "Input tokens, including cache reads and writes." },
+    "output_tokens": { "type": "number", "minimum": 0, "description": "Output tokens, including reasoning tokens." },
+    "cost_usd": { "type": "number", "minimum": 0, "description": "Total cost in US dollars." },
+    "latency_ms": { "type": "number", "minimum": 0, "description": "Wall-clock latency of the run in milliseconds." }
+  }
+}

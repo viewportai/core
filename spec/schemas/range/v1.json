@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://getviewport.com/schemas/range/v1.json",
+  "title": "Range",
+  "description": "A count constraint. A number means exactly N; {min, max} gives inclusive bounds. min <= max is checked by parse().",
+  "type": ["integer", "object"],
+  "if": { "type": "object" },
+  "then": {
+    "additionalProperties": false,
+    "minProperties": 1,
+    "properties": {
+      "min": { "type": "integer", "minimum": 0, "description": "Inclusive lower bound." },
+      "max": { "type": "integer", "minimum": 0, "description": "Inclusive upper bound." }
+    }
+  },
+  "else": { "minimum": 0 }
+}

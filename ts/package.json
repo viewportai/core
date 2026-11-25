@@ -1,0 +1,93 @@
+{
+  "name": "@viewportai/core",
+  "version": "0.1.0",
+  "description": "The shared runtime under Viewport Evals, HITL and Context: trajectory schemas and types, the Matcher engine, errors, tools and middlewares, and the ambient event sink.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22"
+  },
+  "homepage": "https://docs.getviewport.com/core",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/viewportai/core.git",
+    "directory": "ts"
+  },
+  "bugs": "https://github.com/viewportai/core/issues",
+  "keywords": [
+    "ai",
+    "agents",
+    "trajectory",
+    "matcher",
+    "tools",
+    "middleware",
+    "llm",
+    "viewport"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "default": "./dist/testing/index.js"
+    },
+    "./schema": {
+      "types": "./dist/schema/index.d.ts",
+      "default": "./dist/schema/index.js"
+    },
+    "./yaml": {
+      "types": "./dist/yaml/index.d.ts",
+      "default": "./dist/yaml/index.js"
+    },
+    "./vitest": {
+      "types": "./dist/vitest/index.d.ts",
+      "default": "./dist/vitest/index.js"
+    },
+    "./schemas/*": "./schemas/*",
+    "./package.json": "./package.json"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "schemas",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsup && node scripts/copy-schemas.mjs",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "vitest run",
+    "coverage": "vitest run --coverage",
+    "lint": "biome check .",
+    "fix": "biome check --write .",
+    "publint": "publint",
+    "attw": "attw --pack . --profile esm-only"
+  },
+  "dependencies": {
+    "re2js": "2.10.0",
+    "yaml": "2.9.1"
+  },
+  "peerDependencies": {
+    "vitest": ">=3"
+  },
+  "peerDependenciesMeta": {
+    "vitest": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
+    "@biomejs/biome": "2.6.9",
+    "@types/node": "^22.20.7",
+    "@vitest/coverage-v8": "5.1.2",
+    "ajv": "8.20.0",
+    "publint": "^0.3.25",
+    "tsup": "9.0.0",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}
