@@ -1,0 +1,11 @@
+{
+  "name": "one charge per booking",
+  "each": {
+    "tool": "charge_card"
+  },
+  "limit": {
+    "max": 1,
+    "by": "$.args.booking_id",
+    "per": "24h"
+  }
+}

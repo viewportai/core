@@ -52,6 +52,8 @@ export interface Trajectory {
   /** Set when the run failed. */
   error?: ErrorInfo | null;
   attributes?: Attributes;
+  /** The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=). */
+  tenant?: string;
   events: Event[];
 }
 
@@ -103,10 +105,14 @@ export interface EventBase {
   started_at?: Timestamp;
   latency_ms?: Duration;
   attributes?: Attributes;
+  /** The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=). */
+  tenant?: string;
+  /** The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching. */
+  episode_id?: string;
 }
 
 /** One entry in a trajectory, discriminated by type. Unknown types validate as EventBase. */
-export type Event = AgentEvent | ModelCallEvent | ToolCallEvent | ApprovalEvent | SkillLoadEvent | SkillUnloadEvent | ContextAssemblyEvent | HandoffEvent | MessageEvent;
+export type Event = AgentEvent | ModelCallEvent | ToolCallEvent | ApprovalEvent | SkillLoadEvent | SkillUnloadEvent | ContextAssemblyEvent | HandoffEvent | MessageEvent | SuspendEvent | ResumeEvent;
 
 /** Every event type this version of core knows. */
 export type EventType = Event["type"];
@@ -239,4 +245,26 @@ export interface MessageEvent extends EventBase {
   role: "system" | "user" | "assistant" | "tool";
   /** A string or a list of content parts. Any JSON value. */
   content: unknown;
+}
+
+/** The run stops to wait (for an approval, a timer, user input); the resume event with the same wait_id ends the wait. A suspend with no resume leaves the trajectory suspended. */
+export interface SuspendEvent extends EventBase {
+  type: "suspend";
+  /** Pairs the suspend with its resume: the approval id, timer id or input request id. */
+  wait_id: string;
+  /** What it waits for: approval, timer, input, or a host-defined kind. */
+  wait_for?: string;
+  /** Why the run waits, for people. */
+  reason?: string;
+  /** When a timer wait ends. */
+  until?: Timestamp;
+}
+
+/** The run continues after the suspend with the same wait_id. */
+export interface ResumeEvent extends EventBase {
+  type: "resume";
+  wait_id: string;
+  reason?: string;
+  /** How long the run waited; readTrajectory computes it when absent. */
+  waited_ms?: number;
 }

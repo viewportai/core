@@ -7,9 +7,9 @@
  * leaves a recorded `tool_call` with an error, and events the gate emits get the call as their parent.
  */
 
-import { SpecError } from "./errors.js";
+import { SpecError, type SpecIssue } from "./errors.js";
 import type { ToolCallEvent, ToolDescriptor } from "./generated/types.js";
-import { isPlainObject } from "./json.js";
+import { isPlainObject, typeName } from "./json.js";
 import { compileJsonSchema } from "./jsonschema.js";
 import { formatPath, type PathSegment } from "./path.js";
 import { _scope, type SinkLike } from "./sink.js";
@@ -110,36 +110,71 @@ export interface DefineToolOptions<S, R> extends Omit<ToolDescriptor, "input_sch
   validate?: boolean;
 }
 
-/** Validate arguments with core's JSON Schema interpreter: the same answers and messages as Python. */
-function jsonSchemaParser(name: string, schema: Record<string, unknown>): ParseArgs {
+const argsError = (name: string, issues: SpecIssue[]) =>
+  new SpecError(issues, { code: "core.tool_args_invalid", subject: `${name} arguments` });
+
+/** Argument objects that already passed a tool's validation, so the tool body does not check them twice. */
+const VALIDATED = new WeakSet<object>();
+const validated = (a: unknown) => typeof a === "object" && a !== null && VALIDATED.has(a);
+
+/**
+ * A frozen deep copy of JSON data. Anything JSON cannot hold (NaN, Infinity, class instances, Maps, Dates,
+ * functions) is an issue, not kept by reference: a gate must check exactly what the tool gets, and a caller must
+ * not be able to change it while the gate awaits an approval.
+ */
+function jsonArgs(name: string, v: unknown): unknown {
+  const issues: SpecIssue[] = [];
+  const copy = (x: unknown, at: PathSegment[]): unknown => {
+    if (x === null || typeof x === "string" || typeof x === "boolean" || (typeof x === "number" && Number.isFinite(x))) return x;
+    if (Array.isArray(x)) return Object.freeze(x.map((y, i) => copy(y, [...at, i])));
+    // fromEntries defines own properties, so a `__proto__` key stays data.
+    if (isPlainObject(x) && [Object.prototype, null].includes(Object.getPrototypeOf(x)))
+      return Object.freeze(
+        Object.fromEntries(
+          Object.entries(x)
+            .filter((e) => e[1] !== undefined)
+            .map(([k, y]) => [k, copy(y, [...at, k])]),
+        ),
+      );
+    issues.push({ path: formatPath(at), code: "tool_args_invalid", message: `${typeof x === "number" ? x : typeName(x)} is not JSON` });
+  };
+  const out = copy(v, []);
+  if (issues.length > 0) throw argsError(name, issues);
+  if (typeof out === "object" && out !== null) VALIDATED.add(out);
+  return out;
+}
+
+/**
+ * Validate arguments with core's JSON Schema interpreter: the same answers and messages as Python. `own` is the
+ * caller's schema (`defineTool`): one core cannot run throws now. A foreign tool's schema core cannot run (an MCP
+ * tool using `unevaluatedProperties`) still gets the JSON check and the copy; its own server validates the rest.
+ */
+function jsonSchemaParser(name: string, schema: Record<string, unknown>, own = true): ParseArgs {
   const compiled = compileJsonSchema(schema);
-  if (Array.isArray(compiled))
+  if (Array.isArray(compiled)) {
+    if (!own) return async (args) => jsonArgs(name, args);
     throw new SpecError(
       compiled.map((p) => ({ path: p.path, code: "schema_invalid", message: p.message })),
       { code: "core.tool_schema_invalid", subject: `${name} input_schema` },
     );
+  }
   return async (args) => {
-    // Copy first, then validate and freeze the copy: a caller mutating its object while a gate awaits an approval
-    // cannot change what the tool runs with or what the trajectory records.
-    const own = frozenCopy(args);
-    const errors = compiled.validate(own);
+    const copy = jsonArgs(name, args);
+    const errors = compiled.validate(copy);
     if (errors.length > 0)
-      throw new SpecError(
+      throw argsError(
+        name,
         errors.map((e) => ({ path: e.path, code: "tool_args_invalid", message: e.message })),
-        { code: "core.tool_args_invalid", subject: `${name} arguments` },
       );
-    return own;
+    return copy;
   };
 }
 
-/** A deep copy of plain data, frozen; anything else (class instances, functions) is kept as is. */
-function frozenCopy(v: unknown): unknown {
-  if (Array.isArray(v)) return Object.freeze(v.map(frozenCopy));
-  // fromEntries defines own properties, so a `__proto__` key stays data.
-  if (isPlainObject(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v)))
-    return Object.freeze(Object.fromEntries(Object.entries(v).map(([k, x]) => [k, frozenCopy(x)])));
-  return v;
-}
+/** The tool body re-checks args a middleware substituted through `next(args)`; validated ones pass straight through. */
+const guarded = (tool: Tool, parse: ParseArgs): Tool => ({
+  ...tool,
+  execute: async (args: unknown, context?: ToolContext) => tool.execute(validated(args) ? args : await parse(args), context),
+});
 
 /** A Standard Schema issue path step as a core path segment: numbers stay indexes, everything else is a key. */
 function segment(p: PropertyKey | { readonly key: PropertyKey }): PathSegment {
@@ -168,41 +203,38 @@ export function defineTool<const S extends JsonSchemaObject | StandardJsonSchema
   options: DefineToolOptions<S, R>,
 ): Tool<InputOf<S>, Awaited<R>> {
   const { execute, input_schema, validate = true, ...descriptor } = options;
+  const name = options.name;
   let schema: Record<string, unknown>;
-  let parseArgs: ParseArgs | undefined;
-  if (!validate) {
-    schema = isStandard(input_schema) ? input_schema["~standard"].jsonSchema.input({ target: "draft-2020-12" }) : { ...input_schema };
-    parseArgs = async (args) => frozenCopy(args);
-  } else if (isStandard(input_schema)) {
+  let parseArgs: ParseArgs = async (args) => jsonArgs(name, args);
+  if (isStandard(input_schema)) {
     const std = input_schema["~standard"];
     schema = std.jsonSchema.input({ target: "draft-2020-12" });
     const validator = std.validate;
-    if (validator) {
+    // The validator sees core's frozen copy, never the caller's object, and its output is what the tool runs with.
+    if (validator && validate)
       parseArgs = async (args) => {
-        const r = await validator(args);
-        if (r.issues) {
-          throw new SpecError(
-            r.issues.map((i) => ({
-              path: formatPath((i.path ?? []).map(segment)),
-              code: "tool_args_invalid",
-              message: i.message,
-            })),
-            { code: "core.tool_args_invalid", subject: `${options.name} arguments` },
+        const r = await validator(jsonArgs(name, args));
+        if (r.issues)
+          throw argsError(
+            name,
+            r.issues.map((i) => ({ path: formatPath((i.path ?? []).map(segment)), code: "tool_args_invalid", message: i.message })),
           );
-        }
+        if (typeof r.value === "object" && r.value !== null) VALIDATED.add(r.value);
         return r.value;
       };
-    }
   } else {
     schema = { ...input_schema };
-    parseArgs = jsonSchemaParser(options.name, schema);
+    if (validate) parseArgs = jsonSchemaParser(name, schema);
   }
   // Arguments reach `execute` already validated: the recording layer runs `parseArgs` before any middleware.
-  const raw: Tool = {
-    ...descriptor,
-    input_schema: schema,
-    execute: async (args: unknown, context?: ToolContext) => execute(args as ArgsOf<S>, context ?? {}),
-  };
+  const raw: Tool = guarded(
+    {
+      ...descriptor,
+      input_schema: schema,
+      execute: async (args: unknown, context?: ToolContext) => execute(args as ArgsOf<S>, context ?? {}),
+    },
+    parseArgs,
+  );
   return recorded(raw, raw, parseArgs) as Tool<InputOf<S>, Awaited<R>>;
 }
 
@@ -218,10 +250,14 @@ export function compose(...middlewares: ToolMiddleware[]): ToolMiddleware {
  */
 export function wrapTool<A, R>(tool: Tool<A, R>, ...middlewares: ToolMiddleware[]): Tool<A, R> {
   const t = tool as Recorded;
-  const raw = t[RAW] ?? t;
-  // A foreign tool (from an adapter) gets the same validation `defineTool` gives: gates must never see unchecked args.
-  const parse = t[PARSE] ?? (t[RAW] === undefined ? jsonSchemaParser(raw.name, raw.input_schema as Record<string, unknown>) : undefined);
-  return recorded(compose(...middlewares)(raw), t[ORIGIN] ?? raw, parse) as Tool<A, R>;
+  let raw = t[RAW] ?? t;
+  let parse = t[PARSE];
+  if (parse === undefined) {
+    // A foreign tool (from an adapter) gets the validation `defineTool` gives: gates never see unchecked args.
+    parse = jsonSchemaParser(raw.name, (raw.input_schema ?? {}) as Record<string, unknown>, false);
+    raw = guarded(raw, parse);
+  }
+  return recorded(compose(...middlewares)(raw), t[ORIGIN] ?? t, parse) as Tool<A, R>;
 }
 
 /** The call a `toolMiddleware` sees. */
@@ -282,6 +318,7 @@ async function record(
   const t0 = clock.now();
   const event: ToolCallEvent = { type: "tool_call", id: ids.next("evt"), started_at: isoTimestamp(t0), tool_name: raw.name };
   if (s?.parentId !== undefined) event.parent_id = s.parentId;
+  if (s?.tenant !== undefined) event.tenant = s.tenant;
   if (context?.callId !== undefined) event.call_id = context.callId;
   const failed = (err: unknown) => {
     _scope.deliverFinal(sinks, { ...event, error: toErrorInfo(err), latency_ms: roundMs(clock.now() - t0) });

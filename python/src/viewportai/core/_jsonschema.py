@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import Final, TypeAlias, cast
 from urllib.parse import unquote
 
+from ._errors import ViewportError
 from ._json import (
     as_number,
     deep_equal,
@@ -395,6 +396,14 @@ def _num(s: Mapping[str, object], key: str) -> float | None:
     return as_number(cast("int | float", x)) if is_number(x) else None
 
 
+def _all_unique(items: Sequence[object]) -> bool:
+    """Every item unique, by canonical text (1 and 1.0 agree); pairwise deep_equal for values JSON cannot hold."""
+    try:
+        return len({stable_json(x) for x in items}) == len(items)
+    except ViewportError:
+        return not any(deep_equal(x, y) for i, x in enumerate(items) for y in items[:i])
+
+
 class _Limit(Exception):
     pass
 
@@ -523,7 +532,7 @@ class _Run:
                 err("maxItems", f"expected at most {_plural(b, 'item')}")
             if (b := _num(s, "minItems")) is not None and len(items) < b:
                 err("minItems", f"expected at least {_plural(b, 'item')}")
-            if s.get("uniqueItems") is True and len({stable_json(x) for x in items}) != len(items):
+            if s.get("uniqueItems") is True and not _all_unique(items):
                 err("uniqueItems", "expected unique items")
 
         if _is_obj(v):

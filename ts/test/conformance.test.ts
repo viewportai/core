@@ -18,6 +18,7 @@ import { formatPath, joinPath, type PathSegment, parsePath, queryPathNodes } fro
 import { formatRange, inRange, type Range, rangeIssues } from "../src/range.js";
 import { tryCompileRegex } from "../src/regex.js";
 import { type SchemaId, validate } from "../src/schema/index.js";
+import { SeededIds } from "../src/store/index.js";
 import { didYouMean, editDistance } from "../src/suggest.js";
 import { isoTimestamp, roundMs, UlidIds } from "../src/time.js";
 import { checkBudget, summarize } from "../src/trajectory.js";
@@ -136,6 +137,10 @@ const FNS: Record<string, Fn> = {
       t = x;
       return ids.next("evt");
     });
+  },
+  seeded_ids: ([seed, prefixes]) => {
+    const ids = new SeededIds(seed as string);
+    return (prefixes as string[]).map((p) => ids.next(p));
   },
   json_schema: ([schema, value]) => {
     const c = compileJsonSchema(schema);
@@ -282,4 +287,52 @@ describe("yaml", () => {
       }
     });
   }
+});
+
+// invariant/v1 documents (spec/conformance/invariants). Core only parses: every replay case's invariants load
+// (their verdicts are for HITL and Evals to reproduce), and every invalid document gives exactly the listed issues.
+describe("invariants", async () => {
+  const { parseInvariants } = await import("../src/invariants/index.js");
+  const dir = join(ROOT, "invariants");
+  const yamlFiles = (d: string): string[] =>
+    readdirSync(d)
+      .sort()
+      .flatMap((n) => (statSync(join(d, n)).isDirectory() ? yamlFiles(join(d, n)) : n.endsWith(".yaml") ? [join(d, n)] : []));
+  for (const file of yamlFiles(dir)) {
+    const doc = loadYaml(readFileSync(file, "utf8")).value as { cases: Array<Record<string, unknown>> };
+    describe(relative(ROOT, file), () => {
+      for (const c of doc.cases) {
+        it(String(c.name), () => {
+          if (!("issues" in c)) {
+            expect(() => parseInvariants(c.invariants, { at: ["invariants"] })).not.toThrow();
+            // The schema and the parser agree on every valid document.
+            for (const inv of c.invariants as unknown[]) expect(validate("invariant/v1", inv)).toEqual([]);
+            return;
+          }
+          let err: unknown;
+          try {
+            parseInvariants(c.invariants, { at: ["invariants"] });
+          } catch (e) {
+            err = e;
+          }
+          expect(err).toBeInstanceOf(SpecError);
+          expect((err as SpecError).code).toBe("core.invariant_invalid");
+          const want = c.issues as Issue[];
+          expect(shapeIssues((err as SpecError).issues, want)).toEqual(want);
+        });
+      }
+    });
+  }
+});
+
+// Durable trajectories (spec/conformance/stitch): records in, the stitched trajectory out, identical in both languages.
+describe("stitch", async () => {
+  const { stitch } = await import("../src/store/index.js");
+  const doc = read("stitch/stitch.json") as { cases: Array<{ name: string; records: unknown[]; expect: Record<string, unknown> }> };
+  for (const c of doc.cases)
+    it(c.name, () => {
+      const t = stitch(c.records as never) as unknown as Record<string, unknown>;
+      const got = Object.fromEntries(Object.keys(c.expect).map((k) => [k, t[k]]));
+      expect(JSON.parse(JSON.stringify(got))).toEqual(c.expect);
+    });
 });

@@ -255,6 +255,108 @@ LLM judges (Test owns them), pricing tables (Test), policies and approvals (HITL
    ajv (which compiles with `new Function`) and not two different libraries (which explain failures differently).
 10. Python `match` / TS `match` are sync; `amatch` / `matchAsync` support judges (section 2).
 
+## Durable trajectories and tenants (FOUNDATIONS 12.1, 12.2; CR-CORE-1/2/3/5, Console K1-K3)
+
+Problem: a run on a durable runtime (DBOS, Temporal, LangGraph checkpoints) is many executions: worker threads,
+replays that skip completed steps, recovery in another process, and episodes over days. An in-memory recorder in
+one ContextVar sees one of them, and a re-executed step emits its events again with new ids. (API review folded
+in: records per segment, tenant-qualified keys, `durableStep`, one ordering rule, run status.)
+
+```ts
+import { durableStep, durableTrace, jsonl, readTrajectory } from "@viewportai/core/store";
+const store = jsonl("./trajectories");
+// in the workflow body; the same code runs on first execution and on recovery
+await durableTrace(() => runEpisode(), { store, trajectoryId: "trj_booking_42", episodeId: "ep_3", tenant: "acme" });
+// in each durable step: seeded ids, and its records are durable before the step returns
+await durableStep(`${workflowId}:${stepId}`, () => sendReminder());
+const whole = await readTrajectory(store, "trj_booking_42", { tenant: "acme" });   // stitched, deduped, with status
+```
+```python
+from viewportai.core.store import durable_step, durable_trace, jsonl, read_trajectory
+store = jsonl("./trajectories")
+async with durable_trace(store=store, trajectory_id="trj_booking_42", episode_id="ep_3", tenant="acme"):
+    async with durable_step(f"{workflow_id}:{step_id}"):
+        await send_reminder()
+whole = read_trajectory(store, "trj_booking_42", tenant="acme")
+```
+
+- **Subpath.** Everything below except `tenant`, the `suspend`/`resume` events, `SeededIds` and `withIds` lives in
+  `@viewportai/core/store` / `viewportai.core.store`, so the main entry stays small and does no IO.
+- **Store.** `TrajectoryStore { append(key, records); read(key, { after? }) -> { records, cursor }; list({ tenant?,
+  before?, limit? }) -> summaries; delete(key) }`, where `key = { tenant?, trajectory_id }` and methods may return
+  promises. `append` is idempotent per `(segment_id, seq)`. Core ships `memory()` and `jsonl(dir)`: one file per
+  segment (`<dir>/<tenant or _>/<trajectory_id>/<segment_id>.records.jsonl`), so every file has one writer by
+  construction; one `write` per record; a torn final line of a segment is ignored, a bad line elsewhere raises;
+  `fsync: true` opts into fsync per record. Postgres: the record schema plus reference DDL in `spec/store/`; the
+  implementation lives in a runtime slug, not in core. `storeContract(makeStore)` in testing checks any store.
+- **Records** (`trajectory-record/v1`, schema in `spec/schemas/`): every record has `trajectory_id`, `segment_id`,
+  `seq` (per segment, from 0), and `kind`: `segment` (opens: `episode_id?`, `tenant?`, `started_at`, `input?`,
+  `attributes?`), `start` (a span opened: `event`), `event` (a finished event: `event`) or `end` (closes:
+  `ended_at`, `output?`, `error?`). A `redact(record)` hook runs before `append` (FOUNDATIONS 8.3).
+- **Writing.** `storeSink(store, { trajectoryId, episodeId?, tenant?, attributes?, redact? })` is a Sink with
+  `flush()` and `close({ output, error })`. `durableTrace(fn, options)` opens one (appending to an existing
+  trajectory by default; `exclusive: true` raises `core.trajectory_exists`), seeds the scope with
+  `SeededIds(tenant:trajectoryId:episodeId)` unless `ids` is given (the body must be deterministic, as durable
+  runtimes already require), runs `fn`, and closes. `durableStep(key, fn)` runs `fn` under `SeededIds(key)` and
+  awaits the sink's `flush()` before returning, the rule that makes records durable before a step checkpoints.
+- **Ordering and dedupe (one rule for the recorder, the reader and Console).** Records order by (segment
+  `started_at`, `seq`). Events dedupe by `id`; the last finish wins at its own position (so completion order holds).
+  The same id with a different `type`, `tool_name` or `call_id` is a conflict: both are kept and the trajectory
+  gets a `core.id_conflict` diagnostic in `attributes.diagnostics`. A `start` with no finish is open while its
+  segment is the newest of its episode and has not ended, else it gets `error: { type: "core.interrupted" }`.
+- **Stitched shape.** `readTrajectory` returns a `trajectory/v1` with `id`, `tenant`, `input` (first segment),
+  `output`/`error` (only from a last segment that ended), `started_at`, `latency_ms` (elapsed) and
+  `attributes.active_ms` (summed segment durations), `status` in `attributes.status` (`running`, `suspended` (a
+  suspend without its resume), `completed`, `failed`, `interrupted`), `episode_id` stamped on every event, and
+  `attributes.episodes: [{ id, started_at, ended_at?, status, active_ms, segments: [{ id, started_at, ended_at?,
+  status: ended | interrupted | open, recovery_of?, attributes? }] }]`, enough for Console's bands and recovery
+  labels. `waited_ms` on `resume` is computed from its `suspend` when absent.
+- **Ids.** `SeededIds(seed)`: `<prefix>_` plus 26 Crockford characters of `sha256(jcs([seed, prefix, n]))`, a
+  counter per prefix (seed with tenant to avoid cross-tenant collisions). Not time-sortable. Known limit: a step
+  that forgets `durableStep` shares the body counter; the conflict diagnostic makes that visible instead of silent.
+  A per-parent counter is planned for v0.2.
+- **Threads.** The ambient scope is a ContextVar / AsyncLocalStorage: a worker thread (a DBOS queue) does not see a
+  caller's `trace()`. Open `durableTrace` inside the workflow; `contextvars.copy_context().run` carries the scope
+  into a thread you start yourself.
+- **Tenant.** Optional `tenant` on the trajectory and every event, filled from scope. A `trace(tenant=X)` nested in a
+  different tenant raises `core.tenant_mismatch`; a store sink refuses (reports, never writes) an event whose
+  tenant differs from its segment's; appending to a trajectory key under another tenant raises.
+- **Suspend and resume.** `suspend { wait_id, wait_for?, reason?, until? }`, `resume { wait_id, reason?,
+  waited_ms? }`. HITL emits only its `approval{status: pending}`; the host (or a runtime slug) emits `suspend` with
+  `wait_id = approval_id` and `parent_id` the pending approval event.
+- **Retries.** A step a durable runtime retries keeps its seeded ids, so the last attempt wins; earlier attempts are
+  kept as `attributes.attempts` on the winning event (count) in v0.1, and an `attempts: "all"` read is planned.
+- **At-least-once.** `append` may see a record twice; `(segment_id, seq)` makes it a no-op. Sections 9 and 10 are
+  amended: the store subpath does IO and owns the record log format; `*.trajectory.jsonl` (FOUNDATIONS 2.3) stays
+  the single-trajectory export format.
+
+## Planned (P1 from the Harrison feedback; additive, not yet built)
+
+- **CR-CORE-4, tool annotations.** `Tool.annotations` aligned with MCP (`read_only`, `destructive`, `idempotent`,
+  `open_world`, all optional booleans) plus `risk` (`low | medium | high`), in `tool/v1` and the `Tool` type,
+  passed through `defineTool` / `@tool(annotations=...)` and recorded on `tool_call` events as
+  `attributes.annotations`. HITL reads it for defaults (`destructive` asks), Evals asserts on it. Adapters map MCP
+  `annotations` (`readOnlyHint` and so on) one to one.
+- **CR-CORE-6, language-neutral artifact (FOUNDATIONS 3.2, M4).** `spec/` already holds the schemas and vectors
+  both runners execute. The artifact is a versioned tarball of `spec/schemas` and `spec/conformance` plus a
+  `MANIFEST.json` (vector files, function names, argument and result conventions, the `$special` encoding) and a
+  one-page runner guide, so Go and PHP implement `jcs`, `canonical_json`, `canonical_digest`, the matcher and
+  receipt verification against the same files. Built by `make artifact`; published with each release once the
+  owner decides whether `protocol` hosts it.
+- **CR-CORE-7, dev releases.** Release automation tags a green `main` as `0.1.0.devN` (PyPI) / `0.1.0-dev.N` (npm
+  `dev` dist-tag) when the owner approves publishing; no editable path dependencies in published metadata (sibling
+  packages pin a dev version in CI, `[tool.uv.sources]` stays dev-only and is not shipped).
+- **Crash conformance (FOUNDATIONS 12.3), proposed home: core.** `spec/conformance/crash/` holds scenarios as data:
+  a workflow of named steps, the durable boundaries of each (`record`, `flush`; for HITL `consume`, `effect`,
+  `settle`), a crash point, and the expected end state after recovery. Core ships the harness that runs a scenario
+  in two processes (crash with exit, recover in a fresh process) for each language, the `TrajectoryStore`
+  contract (`storeContract` / `store_contract`), and the stitching scenarios it already pins. Each package plugs
+  its boundaries into the harness (HITL its consume/settle contract) and runs it in CI.
+- **Durable follow-ups from the API review.** A per-parent id counter in `SeededIds` (a step that forgets
+  `durableStep` then cannot collide with the body), `readTrajectory(..., { attempts: "all" })`, a `sqlite()`
+  store, the `trajectory-record/v1` JSON Schema and reference Postgres DDL in `spec/store/`, and a worked DBOS
+  example in CI (the acceptance test today uses a DBOS-like fixture, not DBOS itself).
+
 ## Amendments
 
 - 2026-11-25 (core lead, build phase): synced with FOUNDATIONS v2.1/v2.2, which postdate this design's review:
@@ -298,6 +400,14 @@ LLM judges (Test owns them), pricing tables (Test), policies and approvals (HITL
   matching, so a value nested past ~1000 levels is `unknown` in Python even where TS (which only walks what a rule
   reads) decides it. Open for the owner: `json_schema` and `jsonpath` read a string value as a JSON document; HITL
   policies may want a non-coercing mode.
+
+- 2026-11-25 (core lead): `invariant/v1` (requested by HITL and Evals, packages lead approved). Core owns the schema,
+  the normative semantics (docs/concepts/invariants.mdx, which is the reference both evaluators follow), the shared
+  vectors in spec/conformance/invariants/ (seeded from HITL's 17 replay and 8 invalid cases) and
+  `parseInvariants` / `parse_invariants` on a subpath (`@viewportai/core/invariants`) so the main bundle stays under
+  budget. No evaluator in core. Issue codes are HITL's, so HITL swaps its local validator without changes; the
+  error code is `core.invariant_invalid`. Types are hand-written (the schema uses unions the codegen does not emit),
+  and both conformance runners check that the schema accepts every invariant the parser accepts.
 
 ## Review log
 

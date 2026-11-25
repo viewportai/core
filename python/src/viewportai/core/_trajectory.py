@@ -84,11 +84,15 @@ def model_calls(trajectory: Trajectory) -> list[ModelCallEvent]:
 def to_error_info(error: object) -> ErrorInfo:
     """Normalize anything raised into ``ErrorInfo(type, message)``. A ``ViewportError`` reports its code as the type,
     any other exception its class name; a non-exception becomes ``type="Error"``."""
-    if isinstance(error, ViewportError):
-        return ErrorInfo(type=error.code, message=error.message)
-    if isinstance(error, BaseException):
-        return ErrorInfo(type=type(error).__name__, message=str(error))
-    return ErrorInfo(type="Error", message=str(error))
+    try:
+        if isinstance(error, ViewportError):
+            return ErrorInfo(type=error.code, message=error.message)
+        if isinstance(error, BaseException):
+            return ErrorInfo(type=type(error).__name__, message=str(error))
+        return ErrorInfo(type="Error", message=str(error))
+    except Exception:
+        # A hostile error (a raising __str__) must never replace the error being recorded.
+        return ErrorInfo(type=type(error).__name__, message="error could not be described")
 
 
 @dataclass(frozen=True, slots=True)

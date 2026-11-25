@@ -1,0 +1,44 @@
+name: call_id correlation order
+cases:
+  - name: call_id correlates
+    invariants:
+      - { name: approve each send, each: { tool: send }, after: { approval: { tool: send, status: approved } }, same: $.call_id }
+    trajectory_events:
+      - { type: approval, tool_name: send, call_id: c2, status: approved }
+      - { type: approval, tool_name: send, call_id: c1, status: approved }
+      - { type: tool_call, tool_name: send, call_id: c1 }
+      - { type: tool_call, tool_name: send, call_id: c2 }
+      - { type: tool_call, tool_name: send, call_id: c3 }
+    expect:
+      - { name: approve each send, status: fail, first_violation: 4 }
+  - name: tool_call_id correlates when the call has no call_id
+    invariants:
+      - { name: approve each send, each: { tool: send }, after: { approval: { tool: send, status: approved } }, same: $.call_id }
+    trajectory_events:
+      - { type: approval, tool_name: send, tool_call_id: t2, status: approved }
+      - { type: approval, tool_name: send, tool_call_id: t1, status: approved }
+      - { type: tool_call, id: t1, tool_name: send }
+      - { type: tool_call, id: t2, tool_name: send }
+      - { type: tool_call, id: t3, tool_name: send }
+    expect:
+      - { name: approve each send, status: fail, first_violation: 4 }
+  - name: event order gives each call its own approval
+    invariants:
+      - { name: approve each send, each: { tool: send }, after: { approval: { tool: send, status: approved } }, same: $.call_id }
+    trajectory_events:
+      - { type: approval, tool_name: send, status: approved }
+      - { type: tool_call, tool_name: send }
+      - { type: approval, tool_name: lookup, status: approved }
+      - { type: approval, tool_name: send, status: approved }
+      - { type: tool_call, tool_name: send }
+    expect:
+      - { name: approve each send, status: pass }
+  - name: two sends with one approval violate at the second send
+    invariants:
+      - { name: approve each send, each: { tool: send }, after: { approval: { tool: send, status: approved } }, same: $.call_id }
+    trajectory_events:
+      - { type: approval, tool_name: send, status: approved }
+      - { type: tool_call, tool_name: send }
+      - { type: tool_call, tool_name: send }
+    expect:
+      - { name: approve each send, status: fail, first_violation: 2 }

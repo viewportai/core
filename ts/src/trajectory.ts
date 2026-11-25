@@ -25,6 +25,15 @@ export const modelCalls = (trajectory: Pick<Trajectory, "events">): ModelCallEve
 
 /** Normalize anything thrown into `{ type, message }`. A `ViewportError` reports its code as the type. */
 export function toErrorInfo(err: unknown): ErrorInfo {
+  try {
+    return errorInfo(err);
+  } catch {
+    // A hostile error (a throwing `message` getter) must never replace the error being recorded.
+    return { type: "Error", message: "error could not be described" };
+  }
+}
+
+function errorInfo(err: unknown): ErrorInfo {
   if (err instanceof ViewportError) return { type: err.code, message: err.message };
   if (err instanceof Error) {
     const ctor = (err as { constructor?: { name?: string } }).constructor?.name;

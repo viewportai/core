@@ -624,12 +624,8 @@ function* evalOps(ops: Op[], v: Value, at: PathSegment[], out: Failures): Eval {
   const bad = (operator: string, s: "fail" | "unknown", message: string) => add(record(out, at, operator, s, message));
   let reportedMissing = false;
   for (const o of ops) {
-    // NaN and Infinity are not JSON and compare false against everything, so `not: { lte: 100 }` would pass:
-    // every operator but `exists` is undecidable on them (and `not` of undecidable stays undecidable).
-    const nonFinite = typeof v === "number" && !Number.isFinite(v) && o.op !== "exists";
-    if ((v === MISSING || nonFinite) && !LOGICAL.has(o.op)) {
-      if (!reportedMissing)
-        v === MISSING ? bad("exists", "fail", "missing") : bad(o.op, "unknown", `${formatNumber(v as number)} is not a JSON number`);
+    if (v === MISSING && !LOGICAL.has(o.op)) {
+      if (!reportedMissing) bad("exists", "fail", "missing");
       reportedMissing = true;
       continue;
     }
@@ -811,6 +807,31 @@ function jsonDocument(v: Value): { ok: true; value: unknown } | { ok: false } {
 
 // ---------------------------------------------------------------- public API
 
+/**
+ * NaN and Infinity are not JSON and compare false against everything, so `not: 100` or `not: { lte: 100 }` would
+ * pass on them. A value holding one anywhere is undecidable as a whole. Iterative and cycle-safe.
+ */
+function nonFinite(value: unknown): MatchResult | undefined {
+  // Parent links, not copied paths, so a deep value stays linear; the path is built only for a hit.
+  type Item = { v: unknown; k?: PathSegment; up?: Item };
+  const seen = new Set<unknown>();
+  const stack: Item[] = [{ v: value }];
+  while (stack.length > 0) {
+    const item = stack.pop() as Item;
+    const v = item.v;
+    if (typeof v === "number" && !Number.isFinite(v)) {
+      const at: PathSegment[] = [];
+      for (let i: Item | undefined = item; i?.up; i = i.up) at.unshift(i.k as PathSegment);
+      return result("unknown", [
+        { path: formatPath(at), operator: "is", status: "unknown", message: `${formatNumber(v)} is not a JSON number` },
+      ]);
+    }
+    if (typeof v !== "object" || v === null || seen.has(v)) continue;
+    seen.add(v);
+    for (const [k, x] of Array.isArray(v) ? v.entries() : Object.entries(v)) stack.push({ v: x, k, up: item });
+  }
+}
+
 /** A value nested past the stack is undecidable, never a crash and never a pass. Anything else is rethrown. */
 function tooDeep(err: unknown): MatchResult {
   if (!(err instanceof RangeError)) throw err;
@@ -838,6 +859,8 @@ class Compiled implements CompiledMatcher {
   match(value: unknown): MatchResult {
     if (this.usesJudge) throw new ViewportError("core.matcher_async", NEEDS_ASYNC);
     const out: Failures = [];
+    const undecidable = nonFinite(value);
+    if (undecidable) return undecidable;
     let step: IteratorResult<{ request: Omit<JudgeRequest, "signal"> }, MatchStatus>;
     try {
       step = evalNode(this.root, value === undefined ? MISSING : value, [], out).next();
@@ -850,6 +873,8 @@ class Compiled implements CompiledMatcher {
 
   async matchAsync(value: unknown, options: MatchOptions = {}): Promise<MatchResult> {
     const out: Failures = [];
+    const undecidable = nonFinite(value);
+    if (undecidable) return undecidable;
     const gen = evalNode(this.root, value === undefined ? MISSING : value, [], out);
     let step: IteratorResult<{ request: Omit<JudgeRequest, "signal"> }, MatchStatus>;
     try {

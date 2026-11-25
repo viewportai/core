@@ -43,6 +43,14 @@
       "types": "./dist/yaml/index.d.ts",
       "default": "./dist/yaml/index.js"
     },
+    "./store": {
+      "types": "./dist/store/index.d.ts",
+      "default": "./dist/store/index.js"
+    },
+    "./invariants": {
+      "types": "./dist/invariants/index.d.ts",
+      "default": "./dist/invariants/index.js"
+    },
     "./vitest": {
       "types": "./dist/vitest/index.d.ts",
       "default": "./dist/vitest/index.js"

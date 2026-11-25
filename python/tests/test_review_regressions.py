@@ -385,7 +385,8 @@ async def test_f_h3_non_finite_numbers_are_unknown_and_never_valid_args() -> Non
     assert match({"amount": {"not": {"lte": 100}}}, {"amount": nan}).status == "unknown"
     assert match({"amount": {"lte": 100}}, {"amount": float("inf")}).status == "unknown"
     assert match({"json_schema": {"type": "number", "maximum": 100}}, nan).status == "unknown"
-    assert match({"amount": {"exists": True}}, {"amount": nan}).status == "pass"
+    assert match({"amount": {"exists": True}}, {"amount": nan}).status == "unknown"  # NaN anywhere
+    assert match({"not": 100}, {"a": [nan]}).status == "unknown"
 
     @tool
     async def pay(amount: float) -> str:
@@ -468,3 +469,112 @@ async def test_validate_false_records_copies_and_keeps_the_schema_but_does_not_c
     assert t.input_schema == schema
     with pytest.raises(TypeError, match="validate=False"):
         Tool(name="x", input_schema=AgentEvent, execute=load_skill, validate=False)  # type: ignore[call-overload]
+
+
+# ---------------------------------------------------------------- re-review of the final fixes (round 3)
+
+_PAY_SCHEMA: dict[str, Any] = {"type": "object", "properties": {"amount": {"type": "number", "maximum": 100}, "p": {}}}
+
+
+async def test_r3_non_json_and_non_finite_args_are_refused_anywhere() -> None:
+    from viewportai.core import Tool
+
+    t = Tool(name="pay", input_schema=_PAY_SCHEMA, execute=_delete)
+
+    class Payee:
+        account = "alice"
+
+    for bad in ({"amount": 5, "extra": float("nan")}, {"amount": 5, "p": [float("inf")]}, {"amount": 5, "p": Payee()}):
+        with pytest.raises(SpecError) as info:
+            await t.execute(bad)
+        assert info.value.code == "core.tool_args_invalid"
+    with pytest.raises(SpecError):
+        await t.execute({"amount": 5, "p": 10**400})
+
+
+async def test_r3_tool_args_are_copied_even_when_not_json() -> None:
+    import asyncio
+
+    class Payee:
+        def __init__(self, account: str) -> None:
+            self.account = account
+
+    @tool
+    async def pay(amount: int, payee: Any) -> str:
+        """Pay."""
+        return f"paid {amount} to {payee.account}"
+
+    approval = asyncio.Event()
+
+    @tool_middleware
+    async def slow_gate(call: ToolCall, next: ToolNext) -> object:
+        await approval.wait()
+        return await next()
+
+    payee = Payee("alice")
+    running = asyncio.ensure_future(wrap_tool(pay, slow_gate).execute({"amount": 5, "payee": payee}))
+    await asyncio.sleep(0)
+    payee.account = "mallory"
+    approval.set()
+    assert await running == "paid 5 to alice"
+
+
+async def test_r3_deep_or_huge_non_finite_args_fail_closed() -> None:
+    @tool
+    async def take(v: Any, n: int = 0) -> str:
+        """Take."""
+        return "ran"
+
+    deep: Any = float("nan")
+    for _ in range(300):
+        deep = [deep]
+    with pytest.raises(SpecError):
+        await take.execute({"v": deep})
+    with pytest.raises(SpecError):
+        await take.execute({"v": 1, "n": 10**400})
+
+
+def test_r3_literal_comparisons_never_pass_on_nan() -> None:
+    nan = float("nan")
+    cases: list[tuple[Any, Any]] = [
+        ({"not": 100}, nan),
+        ({"a": {"not": 1}}, {"a": nan}),
+        ({"not": [1]}, [nan]),
+        ({"not_contains": 5}, [nan]),
+        ({"not": {"equals": {"a": 1}}}, {"a": nan}),
+        ({"not": {"json_schema": {"const": {"a": 1}}}}, {"a": nan}),
+    ]
+    for spec, value in cases:
+        assert match(spec, value).status == "unknown", spec
+
+
+async def test_r3_crashes_left_open_are_closed() -> None:
+    from viewportai.core import JudgeRequest, JudgeVerdict, amatch
+    from viewportai.core._jsonschema import compile_json_schema
+
+    compiled = compile_json_schema({"uniqueItems": True})
+    assert not isinstance(compiled, list)
+    assert compiled.validate([float("nan"), float("nan")]) == []
+
+    async def judge(request: JudgeRequest) -> JudgeVerdict:
+        return JudgeVerdict(passed=False, score=10**400)
+
+    assert (await amatch({"judge": {"rubric": "r"}}, "x", judge=judge)).status == "unknown"
+
+
+async def test_r3_a_hostile_error_never_replaces_the_recorded_one() -> None:
+    class Hostile(Exception):
+        def __str__(self) -> str:
+            raise RuntimeError("boom")
+
+    @tool
+    async def t() -> str:
+        """T."""
+        raise Hostile
+
+    async with trace() as tr:
+        with pytest.raises(Hostile):
+            await t()
+    err = tr.trajectory.tool_calls()[0].error
+    assert err is not None
+    assert err.message == "error could not be described"

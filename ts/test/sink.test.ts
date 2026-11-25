@@ -372,3 +372,30 @@ describe("currentSpanId", () => {
     expect(seen).toEqual([undefined, agent?.id, call?.id, agent?.id]);
   });
 });
+
+describe("tenant and withIds", () => {
+  it("trace(tenant) marks the trajectory and fills every event that has none", async () => {
+    const { withIds } = await import("../src/sink.js");
+    const { SeededIds } = await import("../src/store/index.js");
+    const { defineTool } = await import("../src/tool.js");
+    const probe = defineTool({ name: "probe", input_schema: { type: "object" }, execute: async () => "ok" });
+    const { trajectory } = await trace(
+      async () => {
+        emit({ type: "message", role: "user", content: "hi" } as Event);
+        emit({ type: "message", role: "user", content: "other", tenant: "globex" } as Event);
+        await span({ type: "agent", name: "a" }, () => probe.execute({}));
+        await trace(() => emit({ type: "message", role: "assistant", content: "nested" } as Event));
+        withIds(new SeededIds("step"), () => emit({ type: "message", role: "assistant", content: "seeded" } as Event));
+      },
+      { tenant: "acme", ids: new SequentialIds() },
+    );
+    expect(trajectory.tenant).toBe("acme");
+    expect(trajectory.events.map((e) => e.tenant)).toEqual(["acme", "globex", "acme", "acme", "acme", "acme"]);
+    expect(trajectory.events.at(-1)?.id).toBe(new SeededIds("step").next("evt"));
+  });
+});
+
+it("a trace for another tenant inside a tenant is refused", async () => {
+  await expect(trace(() => trace(() => 1, { tenant: "globex" }), { tenant: "acme" })).rejects.toThrow(/tenant/);
+  await expect(trace(() => trace(() => 1, { tenant: "acme" }), { tenant: "acme" })).resolves.toBeDefined();
+});

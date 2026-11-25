@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal, Self, cast
 
+from ._errors import ViewportError
 from ._generated import ErrorInfo, Event, Trajectory
 from ._json import MISSING, Missing
 from ._sink import InScope, coerce_event, current_scope, resolve_sink
@@ -30,7 +31,7 @@ class TrajectoryRecorder:
         trajectory = recorder.finish(output=answer)
     """
 
-    __slots__ = ("_attributes", "_clock", "_events", "_ids", "_input", "id", "started_at")
+    __slots__ = ("_attributes", "_clock", "_events", "_ids", "_input", "_seen", "id", "started_at", "tenant")
 
     def __init__(
         self,
@@ -39,21 +40,34 @@ class TrajectoryRecorder:
         attributes: Mapping[str, Any] | None = None,
         clock: Clock | None = None,
         ids: IdGenerator | None = None,
+        tenant: str | None = None,
+        id: str | None = None,
     ) -> None:
+        self.tenant = tenant
+        """The tenant this run belongs to (FOUNDATIONS 12.2)."""
         self._clock: Clock = clock if clock is not None else SYSTEM_CLOCK
         self._ids: IdGenerator = ids if ids is not None else UlidIds(clock=self._clock)
-        self.id: str = self._ids.next("trj")
+        self.id: str = id if id is not None else self._ids.next("trj")
         """The trajectory id, ``trj_<ulid>``."""
         self.started_at: float = self._clock.now()
         """Epoch milliseconds when recording started."""
         self._input = input
         self._attributes = dict(attributes) if attributes is not None else None
         self._events: list[Event] = []
+        self._seen: set[str] = set()
 
     def emit(self, event: Event | Mapping[str, Any], /) -> None:
-        """Record a finished event, giving it an ``evt_`` id when it has none."""
+        """Record a finished event, giving it an ``evt_`` id (from the ids in scope) when it has none. A repeated id
+        (a step that re-executed with seeded ids) replaces the earlier event, which moves to the new position: the
+        last finish wins at its own place in completion order, the rule ``read_trajectory`` uses too."""
         e = coerce_event(event)
-        self._events.append(e if e.id is not None else e.model_copy(update={"id": self._ids.next("evt")}))
+        if e.id is None:
+            e = e.model_copy(update={"id": (current_scope().ids or self._ids).next("evt")})
+        key = cast("str", e.id)
+        if key in self._seen:
+            self._events[:] = [x for x in self._events if x.id != key]
+        self._seen.add(key)
+        self._events.append(e)
 
     @property
     def events(self) -> Sequence[Event]:
@@ -77,6 +91,8 @@ class TrajectoryRecorder:
             data["error"] = _error_info(error)
         if self._attributes is not None:
             data["attributes"] = self._attributes
+        if self.tenant is not None:
+            data["tenant"] = self.tenant
         data["events"] = list(self._events)
         return Trajectory.model_validate(data)
 
@@ -101,7 +117,18 @@ class Trace:
     exception propagates unchanged). The scope carries ``clock`` and ``ids``, so spans and tools inside use them.
     """
 
-    __slots__ = ("_attributes", "_clock", "_ids", "_input", "_recorder", "_scope", "_trajectory", "output")
+    __slots__ = (
+        "_attributes",
+        "_clock",
+        "_id",
+        "_ids",
+        "_input",
+        "_recorder",
+        "_scope",
+        "_tenant",
+        "_trajectory",
+        "output",
+    )
 
     def __init__(
         self,
@@ -110,7 +137,11 @@ class Trace:
         attributes: Mapping[str, Any] | None = None,
         clock: Clock | None = None,
         ids: IdGenerator | None = None,
+        tenant: str | None = None,
+        id: str | None = None,
     ) -> None:
+        self._tenant = tenant
+        self._id = id
         self._input = input
         self._attributes = attributes
         self._clock = clock
@@ -146,10 +177,17 @@ class Trace:
         outer = current_scope()
         clock = self._clock if self._clock is not None else outer.clock
         ids = self._ids if self._ids is not None else outer.ids
-        self._recorder = TrajectoryRecorder(input=self._input, attributes=self._attributes, clock=clock, ids=ids)
+        if self._tenant is not None and outer.tenant is not None and self._tenant != outer.tenant:
+            raise ViewportError(
+                "core.tenant_mismatch", f'a trace for tenant "{self._tenant}" inside tenant "{outer.tenant}"'
+            )
+        tenant = self._tenant if self._tenant is not None else outer.tenant
+        self._recorder = TrajectoryRecorder(
+            input=self._input, attributes=self._attributes, clock=clock, ids=ids, tenant=tenant, id=self._id
+        )
         # Like trace.ts: a new recording scope with the recorder innermost; the enclosing span is not a parent.
         scope = replace(outer, sinks=(resolve_sink(self._recorder), *outer.sinks), parent_id=None, recording=None)
-        self._scope = InScope(replace(scope, clock=clock, ids=ids))
+        self._scope = InScope(replace(scope, clock=clock, ids=ids, tenant=tenant))
         self._scope.__enter__()
         return self
 
@@ -177,6 +215,8 @@ def trace(
     attributes: Mapping[str, Any] | None = None,
     clock: Clock | None = None,
     ids: IdGenerator | None = None,
+    tenant: str | None = None,
+    id: str | None = None,
 ) -> Trace:
     """Record everything emitted inside a block into a trajectory::
 
@@ -184,6 +224,8 @@ def trace(
             t.output = await agent.run("refund A-1001")
         assert t.trajectory.tool_calls("issue_refund")
 
+    ``id`` fixes the trajectory id (default ``trj_<ulid>``); durable runs pass theirs.
+
     Pass ``FakeClock`` and ``SequentialIds`` (``viewportai.core.testing``) for deterministic snapshots.
     """
-    return Trace(input=input, attributes=attributes, clock=clock, ids=ids)
+    return Trace(input=input, attributes=attributes, clock=clock, ids=ids, tenant=tenant, id=id)

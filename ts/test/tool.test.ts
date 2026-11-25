@@ -223,10 +223,12 @@ describe("argument validation and middlewares", () => {
     await expect(tool.execute({})).rejects.toMatchObject({ code: "core.tool_args_invalid" });
   });
 
-  it("does not re-validate args a middleware passes to next()", async () => {
+  it("validates args a middleware substitutes through next(), so the tool never runs unchecked args", async () => {
     const tool = defineTool({ name: "refund", input_schema: upper, execute: (args) => args });
     const rewrite = toolMiddleware((_, next) => next({ order_id: "rewritten" }));
-    await expect(wrapTool(tool, rewrite).execute({ order_id: "a" })).resolves.toEqual({ order_id: "rewritten" });
+    await expect(wrapTool(tool, rewrite).execute({ order_id: "a" })).resolves.toEqual({ order_id: "REWRITTEN" });
+    const smuggle = toolMiddleware((_, next) => next({ order_id: Number.NaN }));
+    await expect(wrapTool(tool, smuggle).execute({ order_id: "a" })).rejects.toThrow(SpecError);
   });
 
   it("validates once without a sink, even with a plain middleware between two recorded layers", async () => {

@@ -46,7 +46,7 @@ __all__ = [
     "validate",
 ]
 
-SchemaId: TypeAlias = Literal["budget/v1", "matcher/v1", "range/v1", "tool/v1", "trajectory/v1"]
+SchemaId: TypeAlias = Literal["budget/v1", "invariant/v1", "matcher/v1", "range/v1", "tool/v1", "trajectory/v1"]
 """A core schema id."""
 
 T = TypeVar("T")
@@ -335,6 +335,8 @@ def _core(id: SchemaId, convert: Callable[[object], T], refine: Refine | None = 
 
 VALIDATORS: Final[Mapping[str, Validator[Any]]] = {
     "budget/v1": _core("budget/v1", Budget.model_validate),
+    # Structure only; viewportai.core.invariants.parse_invariants adds names, paths, globs and durations.
+    "invariant/v1": _core("invariant/v1", lambda v: v),
     "matcher/v1": Validator("matcher/v1", SCHEMAS["matcher/v1"], _matcher_check, lambda v: v),
     "range/v1": _core("range/v1", lambda v: v, _range_refine),
     "tool/v1": _core("tool/v1", ToolDescriptor.model_validate),

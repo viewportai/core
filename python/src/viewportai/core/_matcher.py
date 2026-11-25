@@ -752,14 +752,6 @@ def _eval_ops(ops: tuple[_Op, ...], v: object, at: list[PathSegment], out: list[
                 bad("exists", "fail", "missing")
             reported_missing = True
             continue
-        # NaN and Infinity are not JSON and compare false against everything, so `not: {lte: 100}` would pass:
-        # every operator but `exists` is undecidable on them (and `not` of undecidable stays undecidable).
-        non_finite = is_number(v) and not math.isfinite(as_number(cast("int | float", v)))
-        if non_finite and o.op not in _LOGICAL and o.op != "exists":
-            if not reported_missing:
-                bad(o.op, "unknown", f"{format_number(cast('int | float', v))} is not a JSON number")
-            reported_missing = True
-            continue
         name = o.op
         if name == "equals":
             if not deep_equal(v, o.arg):
@@ -905,7 +897,7 @@ def _eval_ops(ops: tuple[_Op, ...], v: object, at: list[PathSegment], out: list[
             if (
                 not isinstance(verdict, JudgeVerdict)  # pyright: ignore[reportUnnecessaryIsInstance]
                 or not isinstance(verdict.passed, bool)  # pyright: ignore[reportUnnecessaryIsInstance]
-                or (verdict.score is not None and not (is_number(verdict.score) and math.isfinite(verdict.score)))
+                or (verdict.score is not None and not _finite(verdict.score))
             ):
                 bad(
                     "judge",
@@ -947,7 +939,11 @@ class CompiledMatcher:
             raise ViewportError("core.matcher_async", "this matcher uses `judge`; call amatch() with a judge")
         out: list[MatchFailure] = []
         try:
-            gen = _eval_node(self._root, to_json_value(value), [], out)
+            doc = to_json_value(value)
+            undecidable = _non_finite(doc)
+            if undecidable is not None:
+                return undecidable
+            gen = _eval_node(self._root, doc, [], out)
             next(gen)
         except StopIteration as done:
             return MatchResult(cast("MatchStatus", done.value), tuple(out))
@@ -961,7 +957,11 @@ class CompiledMatcher:
         """Match, awaiting the judge for every ``judge`` operator (in evaluation order)."""
         out: list[MatchFailure] = []
         try:
-            gen = _eval_node(self._root, to_json_value(value), [], out)
+            doc = to_json_value(value)
+            undecidable = _non_finite(doc)
+            if undecidable is not None:
+                return undecidable
+            gen = _eval_node(self._root, doc, [], out)
             request = next(gen)
             while True:
                 chosen = _pick_judge(judge, request.judge)
@@ -976,6 +976,42 @@ class CompiledMatcher:
             return MatchResult(cast("MatchStatus", done.value), tuple(out))
         except RecursionError:
             return _TOO_DEEP
+
+
+def _finite(n: object) -> bool:
+    return is_number(n) and math.isfinite(as_number(cast("int | float", n)))
+
+
+def _non_finite(value: object) -> MatchResult | None:
+    """NaN and Infinity are not JSON and compare false against everything, so ``not: 100`` or ``not: {lte: 100}``
+    would pass on them. A value holding one anywhere (or an int past the double range) is undecidable as a whole.
+    Iterative and cycle-safe, with parent links so a deep value stays linear; the path is built only for a hit."""
+    seen: set[int] = set()
+    stack: list[tuple[object, PathSegment | None, int]] = [(value, None, -1)]
+    nodes: list[tuple[PathSegment | None, int]] = []
+    while stack:
+        v, key, up = stack.pop()
+        nodes.append((key, up))
+        if is_number(v) and not _finite(v):
+            at: list[PathSegment] = []
+            i = len(nodes) - 1
+            while nodes[i][1] >= 0:
+                at.insert(0, cast("PathSegment", nodes[i][0]))
+                i = nodes[i][1]
+            message = f"{format_number(cast('int | float', v))} is not a JSON number"
+            failure = MatchFailure(path=format_path(at), status="unknown", operator="is", message=message)
+            return MatchResult("unknown", (failure,))
+        container: object = v
+        cid = id(v)
+        if isinstance(container, (dict, list)) and cid not in seen:
+            seen.add(cid)
+            here = len(nodes) - 1
+            if isinstance(container, dict):
+                pairs = list(cast("dict[PathSegment, object]", container).items())
+            else:
+                pairs = list(enumerate(cast("list[object]", container)))
+            stack.extend((x, k, here) for k, x in pairs)
+    return None
 
 
 _TOO_DEEP: Final = MatchResult(

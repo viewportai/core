@@ -106,6 +106,10 @@ class AgentEvent(EventMethods, WireModel):
     """A duration in milliseconds."""
     attributes: dict[str, Any] | None = None
     """Free-form attributes with namespaced keys."""
+    tenant: str | None = None
+    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
+    episode_id: str | None = None
+    """The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching."""
     name: str
     """Agent name."""
     input: Any = None
@@ -135,6 +139,10 @@ class ModelCallEvent(EventMethods, WireModel):
     """A duration in milliseconds."""
     attributes: dict[str, Any] | None = None
     """Free-form attributes with namespaced keys."""
+    tenant: str | None = None
+    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
+    episode_id: str | None = None
+    """The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching."""
     model: str
     """Model name as reported by the provider."""
     provider: str | None = None
@@ -171,6 +179,10 @@ class ToolCallEvent(EventMethods, WireModel):
     """A duration in milliseconds."""
     attributes: dict[str, Any] | None = None
     """Free-form attributes with namespaced keys."""
+    tenant: str | None = None
+    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
+    episode_id: str | None = None
+    """The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching."""
     tool_name: str
     """Tool name."""
     call_id: str | None = None
@@ -202,6 +214,10 @@ class ApprovalEvent(EventMethods, WireModel):
     """A duration in milliseconds."""
     attributes: dict[str, Any] | None = None
     """Free-form attributes with namespaced keys."""
+    tenant: str | None = None
+    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
+    episode_id: str | None = None
+    """The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching."""
     decision: Literal["allow", "deny", "ask"]
     """The policy decision."""
     status: Literal["pending", "allowed", "approved", "denied", "expired", "cancelled"] | None = None
@@ -242,6 +258,10 @@ class SkillLoadEvent(EventMethods, WireModel):
     """A duration in milliseconds."""
     attributes: dict[str, Any] | None = None
     """Free-form attributes with namespaced keys."""
+    tenant: str | None = None
+    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
+    episode_id: str | None = None
+    """The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching."""
     skill: str
     """Skill name."""
     tools: list[str] | None = None
@@ -277,6 +297,10 @@ class SkillUnloadEvent(EventMethods, WireModel):
     """A duration in milliseconds."""
     attributes: dict[str, Any] | None = None
     """Free-form attributes with namespaced keys."""
+    tenant: str | None = None
+    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
+    episode_id: str | None = None
+    """The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching."""
     skill: str
     """Skill name."""
     reason: str | None = None
@@ -302,6 +326,10 @@ class ContextAssemblyEvent(EventMethods, WireModel):
     """A duration in milliseconds."""
     attributes: dict[str, Any] | None = None
     """Free-form attributes with namespaced keys."""
+    tenant: str | None = None
+    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
+    episode_id: str | None = None
+    """The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching."""
     tokens: int
     """Input tokens of the assembled request."""
     budget: dict[str, Any] | None = None
@@ -333,6 +361,10 @@ class HandoffEvent(EventMethods, WireModel):
     """A duration in milliseconds."""
     attributes: dict[str, Any] | None = None
     """Free-form attributes with namespaced keys."""
+    tenant: str | None = None
+    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
+    episode_id: str | None = None
+    """The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching."""
     from_agent: str | None = None
     to_agent: str
 
@@ -356,9 +388,75 @@ class MessageEvent(EventMethods, WireModel):
     """A duration in milliseconds."""
     attributes: dict[str, Any] | None = None
     """Free-form attributes with namespaced keys."""
+    tenant: str | None = None
+    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
+    episode_id: str | None = None
+    """The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching."""
     role: Literal["system", "user", "assistant", "tool"]
     content: Any
     """A string or a list of content parts. Any JSON value."""
+
+
+class SuspendEvent(EventMethods, WireModel):
+    """The run stops to wait (for an approval, a timer, user input); the resume event with the same wait_id ends the wait. A suspend with no resume leaves the trajectory suspended."""
+
+    model_config = ConfigDict(extra="allow")
+
+    type: Literal["suspend"] = "suspend"
+    id: str | None = None
+    parent_id: str | None = None
+    """Id of the enclosing event, e.g. the agent span."""
+    turn: int | None = None
+    """Zero-based conversation turn."""
+    step: int | None = None
+    """Zero-based model round trip index within the turn."""
+    started_at: str | None = None
+    """RFC 3339 timestamp. Writers emit UTC with millisecond precision."""
+    latency_ms: int | float | None = None
+    """A duration in milliseconds."""
+    attributes: dict[str, Any] | None = None
+    """Free-form attributes with namespaced keys."""
+    tenant: str | None = None
+    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
+    episode_id: str | None = None
+    """The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching."""
+    wait_id: str
+    """Pairs the suspend with its resume: the approval id, timer id or input request id."""
+    wait_for: str | None = None
+    """What it waits for: approval, timer, input, or a host-defined kind."""
+    reason: str | None = None
+    """Why the run waits, for people."""
+    until: str | None = None
+    """When a timer wait ends."""
+
+
+class ResumeEvent(EventMethods, WireModel):
+    """The run continues after the suspend with the same wait_id."""
+
+    model_config = ConfigDict(extra="allow")
+
+    type: Literal["resume"] = "resume"
+    id: str | None = None
+    parent_id: str | None = None
+    """Id of the enclosing event, e.g. the agent span."""
+    turn: int | None = None
+    """Zero-based conversation turn."""
+    step: int | None = None
+    """Zero-based model round trip index within the turn."""
+    started_at: str | None = None
+    """RFC 3339 timestamp. Writers emit UTC with millisecond precision."""
+    latency_ms: int | float | None = None
+    """A duration in milliseconds."""
+    attributes: dict[str, Any] | None = None
+    """Free-form attributes with namespaced keys."""
+    tenant: str | None = None
+    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
+    episode_id: str | None = None
+    """The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching."""
+    wait_id: str
+    reason: str | None = None
+    waited_ms: int | float | None = None
+    """How long the run waited; readTrajectory computes it when absent."""
 
 
 class UnknownEvent(EventMethods, WireModel):
@@ -381,9 +479,13 @@ class UnknownEvent(EventMethods, WireModel):
     """A duration in milliseconds."""
     attributes: dict[str, Any] | None = None
     """Free-form attributes with namespaced keys."""
+    tenant: str | None = None
+    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
+    episode_id: str | None = None
+    """The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching."""
 
 
-_KNOWN_EVENT_TYPES = frozenset({"agent", "model_call", "tool_call", "approval", "skill_load", "skill_unload", "context_assembly", "handoff", "message"})
+_KNOWN_EVENT_TYPES = frozenset({"agent", "model_call", "tool_call", "approval", "skill_load", "skill_unload", "context_assembly", "handoff", "message", "suspend", "resume"})
 
 
 def _event_tag(value: Any) -> str:
@@ -401,6 +503,8 @@ Event = Annotated[
     |     Annotated[ContextAssemblyEvent, Tag("context_assembly")]
     |     Annotated[HandoffEvent, Tag("handoff")]
     |     Annotated[MessageEvent, Tag("message")]
+    |     Annotated[SuspendEvent, Tag("suspend")]
+    |     Annotated[ResumeEvent, Tag("resume")]
     | Annotated[UnknownEvent, Tag("unknown")],
     Discriminator(_event_tag),
 ]
@@ -428,6 +532,8 @@ class Trajectory(TrajectoryMethods, WireModel):
     """Set when the run failed."""
     attributes: dict[str, Any] | None = None
     """Free-form attributes with namespaced keys."""
+    tenant: str | None = None
+    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
     events: list[Event]
 
 
@@ -442,8 +548,10 @@ __all__ = [
     "HandoffEvent",
     "MessageEvent",
     "ModelCallEvent",
+    "ResumeEvent",
     "SkillLoadEvent",
     "SkillUnloadEvent",
+    "SuspendEvent",
     "ToolCallEvent",
     "ToolDescriptor",
     "Trajectory",

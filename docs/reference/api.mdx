@@ -32,6 +32,7 @@ Wire keys (event fields, schema fields, matcher operators) are snake_case in bot
 |---|---|---|
 | `viewportai.core.schema` | `@viewportai/core/schema` | `validate(id, value, at=, source=, file=)`, `parse(...)`, `define_validator` / `defineValidator`, `VALIDATORS` / `validators`, `SCHEMAS` / `schemas`, `finish`, `SpecSource` |
 | `viewportai.core.yaml` | `@viewportai/core/yaml` | `load_yaml(text, file=)` / `loadYaml(text, { file })` -> `YamlDocument(value, file, locate(path, part))`, `SourcePosition`, `MAX_ALIAS_NODES` |
+| `viewportai.core.invariants` | `@viewportai/core/invariants` | `parse_invariants` / `parseInvariants`, `ParsedInvariant`, `APPROVAL_STATUSES`, `INVARIANT_SCOPES`, `INVARIANT_KINDS`; schema `invariant/v1` |
 | `viewportai.core.testing` | `@viewportai/core/testing` | `FakeClock` (`advance`, `set`, `sleep`, `pending`), `SequentialIds`, `FAKE_EPOCH`, `collect`, `trajectory` builder, `normalize`, `fake_tool` / `fakeTool` |
 | (pytest: plain `assert`) | `@viewportai/core/vitest` | `matchers` with `toMatchSpec` |
 

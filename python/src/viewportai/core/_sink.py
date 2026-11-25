@@ -36,6 +36,7 @@ __all__ = [
     "emit",
     "has_sink",
     "span",
+    "with_ids",
     "with_sink",
 ]
 
@@ -63,6 +64,8 @@ class SinkTarget:
 
     emit: Callable[[Event], object]
     start: Callable[[Event], object] | None
+    owner: object | None = None
+    """The sink object this target was resolved from, so ``durable_step`` can reach its ``flush``."""
 
 
 def resolve_sink(sink: SinkLike) -> SinkTarget:
@@ -70,9 +73,9 @@ def resolve_sink(sink: SinkLike) -> SinkTarget:
     emit_fn = getattr(sink, "emit", None)
     if callable(emit_fn):
         start_fn = getattr(sink, "start", None)
-        return SinkTarget(emit=emit_fn, start=start_fn if callable(start_fn) else None)
+        return SinkTarget(emit=emit_fn, start=start_fn if callable(start_fn) else None, owner=sink)
     if callable(sink):
-        return SinkTarget(emit=sink, start=None)
+        return SinkTarget(emit=sink, start=None, owner=sink)
     raise TypeError(f"a sink needs an emit(event) method or must be callable, got {type(sink).__name__}")
 
 
@@ -84,6 +87,8 @@ class Scope:
     parent_id: str | None = None
     clock: Clock | None = None
     ids: IdGenerator | None = None
+    tenant: str | None = None
+    """Filled into events that have no ``tenant`` (FOUNDATIONS 12.2)."""
     recording: object | None = None
     """Identity of the tool whose call is being recorded, so one call is never recorded twice."""
 
@@ -203,7 +208,16 @@ def emit(event: Event | Mapping[str, Any], *, sink: SinkLike | None = None) -> N
         update["id"] = (scope.ids or DEFAULT_IDS).next("evt")
     if scope.parent_id is not None and missing_parent(e):
         update["parent_id"] = scope.parent_id
+    if scope.tenant is not None and e.tenant is None:
+        update["tenant"] = scope.tenant
     deliver(sinks, e.model_copy(update=update) if update else e)
+
+
+def with_ids(ids: IdGenerator) -> InScope:
+    """Make every id in a ``with`` / ``async with`` block with ``ids``. A durable host seeds each step with its
+    execution identity, ``with with_ids(SeededIds(f"{workflow_id}:{step_id}")):``, so a step that re-executes emits
+    the same ids and readers dedupe it (FOUNDATIONS 12.1)."""
+    return InScope(replace(current_scope(), ids=ids))
 
 
 def with_sink(sink: SinkLike) -> InScope:
@@ -277,6 +291,8 @@ class Span:
         update: dict[str, Any] = {"id": span_id, "started_at": iso_timestamp(self._t0)}
         if outer.parent_id is not None and missing_parent(self._event):
             update["parent_id"] = outer.parent_id
+        if outer.tenant is not None and self._event.tenant is None:
+            update["tenant"] = outer.tenant
         self._opened = self._event.model_copy(update=update)
         self._handle = SpanHandle(span_id, live=True)
         deliver(self._sinks, self._opened, start=True)

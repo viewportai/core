@@ -45,6 +45,11 @@
     "attributes": {
       "$ref": "#/$defs/Attributes"
     },
+    "tenant": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."
+    },
     "events": {
       "type": "array",
       "items": {
@@ -174,6 +179,16 @@
         },
         "attributes": {
           "$ref": "#/$defs/Attributes"
+        },
+        "tenant": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."
+        },
+        "episode_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching."
         }
       }
     },
@@ -316,6 +331,36 @@
           },
           "then": {
             "$ref": "#/$defs/MessageEvent"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "suspend"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/SuspendEvent"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "resume"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "#/$defs/ResumeEvent"
           }
         }
       ]
@@ -689,6 +734,68 @@
         },
         "content": {
           "description": "A string or a list of content parts. Any JSON value."
+        }
+      },
+      "x-extends": "#/$defs/EventBase"
+    },
+    "SuspendEvent": {
+      "title": "SuspendEvent",
+      "description": "The run stops to wait (for an approval, a timer, user input); the resume event with the same wait_id ends the wait. A suspend with no resume leaves the trajectory suspended.",
+      "type": "object",
+      "required": [
+        "type",
+        "wait_id"
+      ],
+      "properties": {
+        "type": {
+          "const": "suspend"
+        },
+        "wait_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Pairs the suspend with its resume: the approval id, timer id or input request id."
+        },
+        "wait_for": {
+          "type": "string",
+          "minLength": 1,
+          "description": "What it waits for: approval, timer, input, or a host-defined kind."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Why the run waits, for people."
+        },
+        "until": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When a timer wait ends."
+        }
+      },
+      "x-extends": "#/$defs/EventBase"
+    },
+    "ResumeEvent": {
+      "title": "ResumeEvent",
+      "description": "The run continues after the suspend with the same wait_id.",
+      "type": "object",
+      "required": [
+        "type",
+        "wait_id"
+      ],
+      "properties": {
+        "type": {
+          "const": "resume"
+        },
+        "wait_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "waited_ms": {
+          "type": "number",
+          "minimum": 0,
+          "description": "How long the run waited; readTrajectory computes it when absent."
         }
       },
       "x-extends": "#/$defs/EventBase"

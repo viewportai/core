@@ -186,6 +186,7 @@ FNS: dict[str, Callable[[list[Any], dict[str, Any]], Any]] = {
     "iso_timestamp": lambda a, _: _fn("_time", "iso_timestamp")(a[0]),
     "round_ms": lambda a, _: _fn("_time", "round_ms")(a[0]),
     "ulid_sequence": lambda a, _: _ulid_sequence(a[0], a[1]),
+    "seeded_ids": lambda a, _: [g.next(p) for g in [_fn("store", "SeededIds")(a[0])] for p in a[1]],
     "json_schema": lambda a, _: _json_schema(a[0], a[1]),
     "validate": lambda a, _: _fn("schema", "validate")(a[0], a[1]),
 }
@@ -306,3 +307,51 @@ def test_yaml(case: dict[str, Any]) -> None:
         pos = doc.locate(tuple(loc["path"]), loc.get("part", "value"))
         assert pos is not None, loc
         assert (pos.line, pos.column) == (loc["line"], loc["column"])
+
+
+# ---------------------------------------------------------------- invariant/v1 documents
+
+
+def _invariant_cases() -> Iterator[Any]:
+    from viewportai.core.yaml import load_yaml
+
+    for f in sorted((ROOT / "invariants").rglob("*.yaml")):
+        doc = cast("dict[str, Any]", load_yaml(f.read_text("utf-8")).value)
+        for c in doc["cases"]:
+            yield pytest.param(c, id=f"{f.relative_to(ROOT)}::{c['name']}")
+
+
+@pytest.mark.parametrize("case", list(_invariant_cases()))
+def test_invariants(case: dict[str, Any]) -> None:
+    """Core only parses: replay cases load (their verdicts are for HITL and Evals), invalid ones list exact issues."""
+    from viewportai.core.invariants import parse_invariants
+
+    if "issues" not in case:
+        parse_invariants(case["invariants"], at=["invariants"])
+        validate = _fn("schema", "validate")
+        for inv in case["invariants"]:  # the schema and the parser agree on every valid document
+            assert validate("invariant/v1", inv) == []
+        return
+    with pytest.raises(SpecError) as info:
+        parse_invariants(case["invariants"], at=["invariants"])
+    assert info.value.code == "core.invariant_invalid"
+    assert _shape(info.value.issues, case["issues"]) == case["issues"]
+
+
+# ---------------------------------------------------------------- durable trajectories (stitch/)
+
+
+def _stitch_cases() -> Iterator[Any]:
+    for c in _read(ROOT / "stitch" / "stitch.json")["cases"]:
+        yield pytest.param(c, id=c["name"])
+
+
+@pytest.mark.parametrize("case", list(_stitch_cases()))
+def test_stitch(case: dict[str, Any]) -> None:
+    """Records in, the stitched trajectory out: every key of `expect` equals the same key of the trajectory's JSON."""
+    from viewportai.core._json import stable_json
+    from viewportai.core.store import stitch
+
+    got = stitch(case["records"]).to_dict()
+    picked = {k: got.get(k) for k in case["expect"]}
+    assert stable_json(picked) == stable_json(case["expect"])

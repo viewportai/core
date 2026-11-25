@@ -1,0 +1,481 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://getviewport.com/schemas/invariant/v1.json",
+  "title": "Invariant",
+  "description": "A rule over a trajectory's events, enforced before each action by HITL and asserted over a finished trajectory by Evals. Exactly one operator (anyOf plus the allOf exclusions): after, not_after, followed_by, limit or never. parseInvariants / parse_invariants add the checks a schema cannot express (unique names, valid JSONPath, globs, matchers and durations).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "name"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unique within a document; verdicts are reported by name."
+    },
+    "each": {
+      "$ref": "#/$defs/Selector",
+      "description": "The guarded events. Required by every operator but never."
+    },
+    "after": {
+      "$ref": "#/$defs/Selector",
+      "description": "Each guarded event has an earlier matching event."
+    },
+    "not_after": {
+      "$ref": "#/$defs/Selector",
+      "description": "Each guarded event has no earlier matching event."
+    },
+    "followed_by": {
+      "$ref": "#/$defs/FollowedBy",
+      "description": "Each guarded event has a later matching event (Evals only)."
+    },
+    "limit": {
+      "$ref": "#/$defs/Limit"
+    },
+    "never": {
+      "$ref": "#/$defs/Selector",
+      "description": "No event matches."
+    },
+    "same": {
+      "$ref": "#/$defs/Same"
+    },
+    "scope": {
+      "enum": [
+        "thread",
+        "session",
+        "actor",
+        "tenant"
+      ],
+      "description": "HITL history scope. Default thread. Evals ignores it."
+    },
+    "effect": {
+      "enum": [
+        "deny",
+        "ask"
+      ],
+      "description": "What HITL does on a violation. Default deny. Evals ignores it."
+    }
+  },
+  "anyOf": [
+    {
+      "required": [
+        "after"
+      ]
+    },
+    {
+      "required": [
+        "not_after"
+      ]
+    },
+    {
+      "required": [
+        "followed_by"
+      ]
+    },
+    {
+      "required": [
+        "limit"
+      ]
+    },
+    {
+      "required": [
+        "never"
+      ]
+    }
+  ],
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "after"
+        ]
+      },
+      "then": {
+        "properties": {
+          "not_after": false,
+          "followed_by": false,
+          "limit": false,
+          "never": false
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "not_after"
+        ]
+      },
+      "then": {
+        "properties": {
+          "after": false,
+          "followed_by": false,
+          "limit": false,
+          "never": false
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "followed_by"
+        ]
+      },
+      "then": {
+        "properties": {
+          "after": false,
+          "not_after": false,
+          "limit": false,
+          "never": false
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "limit"
+        ]
+      },
+      "then": {
+        "properties": {
+          "after": false,
+          "not_after": false,
+          "followed_by": false,
+          "never": false
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "never"
+        ]
+      },
+      "then": {
+        "properties": {
+          "after": false,
+          "not_after": false,
+          "followed_by": false,
+          "limit": false
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "after"
+        ]
+      },
+      "then": {
+        "required": [
+          "each"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "not_after"
+        ]
+      },
+      "then": {
+        "required": [
+          "each"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "followed_by"
+        ]
+      },
+      "then": {
+        "required": [
+          "each"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "limit"
+        ]
+      },
+      "then": {
+        "required": [
+          "each"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "never"
+        ]
+      },
+      "then": {
+        "properties": {
+          "each": false,
+          "same": false
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "limit"
+        ]
+      },
+      "then": {
+        "properties": {
+          "same": false
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "Names": {
+      "description": "A tool name or core glob, or a list of them.",
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      ]
+    },
+    "Path": {
+      "type": "string",
+      "pattern": "^\\$",
+      "description": "Core JSONPath, resolved against the event."
+    },
+    "Duration": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)(ms|s|m|h|d)$"
+    },
+    "Status": {
+      "enum": [
+        "allowed",
+        "approved",
+        "denied",
+        "expired",
+        "cancelled"
+      ]
+    },
+    "ToolSelector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tool"
+      ],
+      "properties": {
+        "tool": {
+          "$ref": "#/$defs/Names"
+        },
+        "args": {
+          "$ref": "https://getviewport.com/schemas/matcher/v1.json",
+          "description": "Matched against the event's args (no judge)."
+        },
+        "ok": {
+          "type": "boolean",
+          "description": "true: calls without an error; false: failed calls."
+        }
+      }
+    },
+    "ApprovalSelector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "approval"
+      ],
+      "properties": {
+        "approval": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "tool": {
+              "$ref": "#/$defs/Names"
+            },
+            "status": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Status"
+                },
+                {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "$ref": "#/$defs/Status"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "EventSelector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event"
+      ],
+      "properties": {
+        "event": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The event type."
+        },
+        "where": {
+          "$ref": "https://getviewport.com/schemas/matcher/v1.json",
+          "description": "Matched against the whole event (no judge)."
+        }
+      }
+    },
+    "Selector": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ToolSelector"
+        },
+        {
+          "$ref": "#/$defs/ApprovalSelector"
+        },
+        {
+          "$ref": "#/$defs/EventSelector"
+        }
+      ]
+    },
+    "FollowedBy": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tool"
+          ],
+          "properties": {
+            "tool": {
+              "$ref": "#/$defs/Names"
+            },
+            "args": {
+              "$ref": "https://getviewport.com/schemas/matcher/v1.json"
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "within": {
+              "$ref": "#/$defs/Duration"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "approval"
+          ],
+          "properties": {
+            "approval": {
+              "$ref": "#/$defs/ApprovalSelector/properties/approval"
+            },
+            "within": {
+              "$ref": "#/$defs/Duration"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event"
+          ],
+          "properties": {
+            "event": {
+              "type": "string",
+              "minLength": 1
+            },
+            "where": {
+              "$ref": "https://getviewport.com/schemas/matcher/v1.json"
+            },
+            "within": {
+              "$ref": "#/$defs/Duration"
+            }
+          }
+        }
+      ]
+    },
+    "Limit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max"
+      ],
+      "properties": {
+        "max": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Most guarded events (an integer) or the largest sum."
+        },
+        "by": {
+          "$ref": "#/$defs/Path",
+          "description": "Partition key; resolving nothing on the guarded event is a violation."
+        },
+        "per": {
+          "$ref": "#/$defs/Duration",
+          "description": "Window: earlier events with now - per <= at <= now count."
+        },
+        "sum": {
+          "$ref": "#/$defs/Path",
+          "description": "Sum this numeric path instead of counting; a non-number is a violation."
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "sum"
+          ]
+        },
+        {
+          "properties": {
+            "max": {
+              "type": "integer"
+            }
+          }
+        }
+      ]
+    },
+    "Same": {
+      "description": "Correlation: one path for both events, a list, or { guarded path: other event path }. Missing on either side is a violation.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Path"
+        },
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/Path"
+          }
+        },
+        {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^\\$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/Path"
+          }
+        }
+      ]
+    }
+  }
+}

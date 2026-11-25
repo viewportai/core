@@ -1,0 +1,12 @@
+{
+  "name": "refund budget",
+  "each": {
+    "tool": "refund",
+    "ok": true
+  },
+  "limit": {
+    "max": 100.5,
+    "sum": "$.args.amount",
+    "by": "$.args.customer"
+  }
+}

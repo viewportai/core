@@ -172,3 +172,18 @@ class TestTrace:
         traces = await asyncio.gather(*(run(n) for n in "abc"))
         for name, t in zip("abc", traces, strict=True):
             assert [e.to_dict()["reason"] for e in t.trajectory.events] == [name] * 3
+
+
+async def test_reexecuted_step_with_seeded_ids_records_each_event_once() -> None:
+    from viewportai.core import MessageEvent, emit, with_ids
+    from viewportai.core.store import SeededIds
+
+    def step(content: str) -> None:
+        with with_ids(SeededIds("wf_1:step_2")):
+            emit(MessageEvent(role="assistant", content=content))
+
+    with trace() as t:
+        step("first try")
+        emit(MessageEvent(role="user", content="between"))
+        step("retried")
+    assert [getattr(e, "content", None) for e in t.trajectory.events] == ["between", "retried"]

@@ -10,6 +10,7 @@ import { SpecError, type SpecIssue } from "../errors.js";
 import { type SchemaId, schemas } from "../generated/schemas.js";
 import type { Budget, ToolDescriptor, Trajectory } from "../generated/types.js";
 import * as compiled from "../generated/validators.js";
+import type { Invariant } from "../invariants/index.js";
 import { compareCodePoints, formatNumber, formatValue, isPlainObject, jsonType } from "../json.js";
 import { compileMatcher, type Matcher } from "../matcher.js";
 import { formatPath, type PathSegment } from "../path.js";
@@ -241,6 +242,7 @@ const matcherValidator: Validator<Matcher> = {
 /** The value type of each core schema. */
 export interface SchemaTypes {
   "trajectory/v1": Trajectory;
+  "invariant/v1": Invariant;
   "matcher/v1": Matcher;
   "range/v1": Range;
   "budget/v1": Budget;
@@ -250,6 +252,8 @@ export interface SchemaTypes {
 /** Core's validators by schema id. */
 export const validators: { readonly [K in SchemaId]: Validator<SchemaTypes[K]> } = {
   "budget/v1": defineValidator<Budget>({ id: "budget/v1", schema: schemas["budget/v1"], check: compiled.budget_v1 }),
+  // Structure only; parseInvariants (@viewportai/core/invariants) adds names, paths, globs and durations.
+  "invariant/v1": defineValidator<Invariant>({ id: "invariant/v1", schema: schemas["invariant/v1"], check: compiled.invariant_v1 }),
   "matcher/v1": matcherValidator,
   "range/v1": defineValidator<Range>({ id: "range/v1", schema: schemas["range/v1"], check: compiled.range_v1, refine: rangeRefine }),
   "tool/v1": defineValidator<ToolDescriptor>({ id: "tool/v1", schema: schemas["tool/v1"], check: compiled.tool_v1 }),

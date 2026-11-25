@@ -31,6 +31,8 @@ interface Scope {
   readonly parentId?: string;
   readonly clock?: Clock;
   readonly ids?: IdGenerator;
+  /** Filled into events that have no `tenant` (FOUNDATIONS 12.2). */
+  readonly tenant?: string;
   /** Identity of the tool whose call is being recorded, so stacked layers of one tool record a call once. */
   readonly recording?: object;
 }
@@ -144,6 +146,19 @@ function deliverFinal(sinks: readonly Sink[], event: Event): void {
  * `evt_` id when it has none (one id, so every sink and every nested trace agrees on it), and fills `parent_id`
  * from the innermost open span when the event has none.
  */
+/** The scope's tenant on an event that has none. */
+const inScope = <E extends { tenant?: string }>(event: E, s: Scope | undefined): E =>
+  s?.tenant !== undefined && event.tenant === undefined ? { ...event, tenant: s.tenant } : event;
+
+/**
+ * Run `fn` with `ids` making every id in the scope. A durable host seeds each step with its execution identity,
+ * `withIds(seededIds(`${workflowId}:${stepId}`), step)`, so a step that re-executes emits the same ids and readers
+ * dedupe it (FOUNDATIONS 12.1).
+ */
+export function withIds<T>(ids: IdGenerator, fn: () => T): T {
+  return runIn({ sinks: [], ...scope(), ids }, fn);
+}
+
 export function emit(event: Event, options: EmitOptions = {}): void {
   const s = scope();
   const sinks = options.sink ? [toSink(options.sink)] : s?.sinks;
@@ -151,7 +166,7 @@ export function emit(event: Event, options: EmitOptions = {}): void {
   const id = event.id ?? (s?.ids ?? shared().ids).next("evt");
   // An explicit `parent_id: null` is kept (null is not missing).
   const parent = event.parent_id !== undefined ? event.parent_id : s?.parentId;
-  deliver(sinks, { ...event, id, ...(parent !== undefined ? { parent_id: parent } : {}) }, "emit");
+  deliver(sinks, { ...inScope(event, s), id, ...(parent !== undefined ? { parent_id: parent } : {}) }, "emit");
 }
 
 /** Run `fn` with `sink` added to the ambient scope. Events still reach enclosing sinks too. */
@@ -184,7 +199,12 @@ export async function span<T>(event: EventInput, fn: (span: SpanHandle) => T | P
   const t0 = clock.now();
   const extra: Record<string, unknown> = {};
   const parent = event.parent_id !== undefined ? event.parent_id : s?.parentId;
-  const opened = { ...event, id, started_at: isoTimestamp(t0), ...(parent !== undefined ? { parent_id: parent } : {}) } as Event;
+  const opened = {
+    ...inScope(event, s),
+    id,
+    started_at: isoTimestamp(t0),
+    ...(parent !== undefined ? { parent_id: parent } : {}),
+  } as Event;
   deliver(sinks, opened, "start");
   const finish = (error?: unknown) => {
     const done = { ...opened, ...extra, latency_ms: roundMs(clock.now() - t0) } as Event & { error?: unknown };

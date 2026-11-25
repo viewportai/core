@@ -39,8 +39,9 @@ from pydantic.json_schema import GenerateJsonSchema, JsonSchemaMode, JsonSchemaV
 
 from ._errors import SpecError, SpecIssue
 from ._generated import ToolCallEvent, ToolDescriptor
-from ._json import to_json_value
+from ._json import format_number, to_json_value
 from ._jsonschema import compile_json_schema
+from ._path import PathSegment, format_path
 from ._sink import InScope, SinkLike, current_scope, deliver, deliver_final, resolve_sink
 from ._time import DEFAULT_IDS, SYSTEM_CLOCK, iso_timestamp, round_ms
 from ._trajectory import to_error_info
@@ -363,6 +364,8 @@ async def _record(tool: Tool[Any], args: object, context: ToolContext | None) ->
     data: dict[str, Any] = {"id": ids.next("evt"), "started_at": iso_timestamp(t0), "tool_name": tool.name}
     if scope.parent_id is not None:
         data["parent_id"] = scope.parent_id
+    if scope.tenant is not None:
+        data["tenant"] = scope.tenant
     if context is not None and context.call_id is not None:
         data["call_id"] = context.call_id
     data["args"] = args
@@ -426,10 +429,56 @@ def _args_error(name: str, err: ValidationError) -> SpecError:
     return SpecError(issues, code="core.tool_args_invalid", subject=f"{name} arguments")
 
 
+_MAX_DOUBLE: Final = 1.7976931348623157e308
+
+
+def _json_args(name: str, args: object) -> object:
+    """A deep copy of JSON data. Anything JSON cannot hold (NaN, Infinity, ints past the double range, objects that
+    are not dicts or lists) is an issue, never kept by reference: a gate must check exactly what the tool gets, and a
+    caller must not be able to change it while the gate awaits an approval."""
+    issues: list[SpecIssue] = []
+
+    def bad(at: list[PathSegment], message: str) -> None:
+        issues.append(SpecIssue(path=format_path(at), code="tool_args_invalid", message=message))
+
+    def own(v: object, at: list[PathSegment]) -> object:
+        if v is None or isinstance(v, (str, bool)):
+            return v
+        if isinstance(v, int):
+            if abs(v) > _MAX_DOUBLE:
+                bad(at, "integer too large for a double is not JSON")
+            return v
+        if isinstance(v, float):
+            if not math.isfinite(v):
+                bad(at, f"{format_number(v)} is not JSON")
+            return v
+        if isinstance(v, dict):
+            out: dict[str, object] = {}
+            for k, x in cast("dict[object, object]", v).items():
+                if not isinstance(k, str):
+                    bad(at, f"key {k!r} is not a string")
+                    continue
+                out[k] = own(x, [*at, k])
+            return out
+        if isinstance(v, list):
+            return [own(x, [*at, i]) for i, x in enumerate(cast("list[object]", v))]
+        bad(at, f"{type(v).__name__} is not JSON")
+        return None
+
+    try:
+        copied = own(to_json_value(args), [])
+    except RecursionError:
+        bad([], "arguments are nested too deeply")
+        copied = None
+    if issues:
+        raise SpecError(issues, code="core.tool_args_invalid", subject=f"{name} arguments")
+    return copied
+
+
 def _copy_args(args: object) -> object:
-    """``validate=False``: no schema check, but still a copy, so a caller cannot change the args after a gate saw
-    them."""
-    return copy.deepcopy(to_json_value(args))
+    """``validate=False``: no schema check, but still the JSON check and a copy, so a caller cannot change the args
+    after a gate saw them."""
+    return _json_args("tool", args)
 
 
 def _json_schema_parser(name: str, schema: Mapping[str, Any]) -> Callable[[object], object]:
@@ -446,7 +495,7 @@ def _json_schema_parser(name: str, schema: Mapping[str, Any]) -> Callable[[objec
     def parse(args: object) -> object:
         # Copy first, then validate the copy: a caller mutating its dict while a gate awaits an approval cannot
         # change what the tool runs with.
-        args = copy.deepcopy(to_json_value(args))
+        args = _json_args(name, args)
         errors = compiled.validate(args)
         if errors:
             raise SpecError(
@@ -460,10 +509,13 @@ def _json_schema_parser(name: str, schema: Mapping[str, Any]) -> Callable[[objec
 
 
 def _has_non_finite(v: object, depth: int = 0) -> bool:
+    """NaN, Infinity or an int past the double range anywhere. Too deep to tell counts as found (fail closed)."""
     if isinstance(v, float):
         return not math.isfinite(v)
+    if isinstance(v, int) and not isinstance(v, bool):
+        return abs(v) > _MAX_DOUBLE
     if depth > 256:
-        return False
+        return True
     if isinstance(v, Mapping):
         return any(_has_non_finite(x, depth + 1) for x in cast("Mapping[object, object]", v).values())
     if isinstance(v, (list, tuple)):
@@ -488,7 +540,17 @@ def _model_parser(name: str, model: type[BaseModel]) -> Callable[[object], objec
             try:
                 text = json.dumps(to_json_value(args), allow_nan=False)
             except (TypeError, ValueError):
-                return model.model_validate(args, strict=True)
+                # Not JSON (a datetime from a direct Python call): validate a deep copy, so nothing the caller still
+                # holds can change after a gate saw it. An uncopyable value is refused.
+                try:
+                    own = copy.deepcopy(args)
+                except Exception as err:
+                    raise SpecError(
+                        [SpecIssue(path="", code="tool_args_invalid", message=f"arguments cannot be copied: {err}")],
+                        code="core.tool_args_invalid",
+                        subject=f"{name} arguments",
+                    ) from err
+                return model.model_validate(own, strict=True)
             return model.model_validate_json(text, strict=True)
         except ValidationError as err:
             raise _args_error(name, err) from err

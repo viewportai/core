@@ -1,0 +1,9 @@
+{
+  "name": "never delete",
+  "never": {
+    "tool": "delete_account",
+    "args": {
+      "hard": true
+    }
+  }
+}

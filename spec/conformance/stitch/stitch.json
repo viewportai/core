@@ -1,0 +1,895 @@
+{
+  "description": "Stitching vectors: records in, the stitched trajectory out. Both languages produce exactly this (attributes and events compared in full).",
+  "cases": [
+    {
+      "name": "one segment, completed",
+      "records": [
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 0,
+          "kind": "segment",
+          "started_at": "2026-01-01T00:00:00.000Z",
+          "input": "hi",
+          "tenant": "acme"
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 1,
+          "kind": "event",
+          "event": {
+            "type": "message",
+            "id": "e1",
+            "role": "assistant",
+            "content": "hello",
+            "started_at": "2026-01-01T00:00:01.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 2,
+          "kind": "end",
+          "ended_at": "2026-01-01T00:00:02.000Z",
+          "output": "bye"
+        }
+      ],
+      "expect": {
+        "id": "trj_1",
+        "tenant": "acme",
+        "started_at": "2026-01-01T00:00:00.000Z",
+        "latency_ms": 2000,
+        "input": "hi",
+        "output": "bye",
+        "attributes": {
+          "status": "completed",
+          "active_ms": 2000,
+          "last_at": "2026-01-01T00:00:02.000Z",
+          "episodes": [
+            {
+              "id": "seg_a",
+              "started_at": "2026-01-01T00:00:00.000Z",
+              "segments": [
+                {
+                  "id": "seg_a",
+                  "started_at": "2026-01-01T00:00:00.000Z",
+                  "ended_at": "2026-01-01T00:00:02.000Z",
+                  "status": "ended"
+                }
+              ],
+              "ended_at": "2026-01-01T00:00:02.000Z",
+              "active_ms": 2000,
+              "status": "completed"
+            }
+          ]
+        },
+        "events": [
+          {
+            "type": "message",
+            "id": "e1",
+            "role": "assistant",
+            "content": "hello",
+            "started_at": "2026-01-01T00:00:01.000Z",
+            "episode_id": "seg_a"
+          }
+        ]
+      }
+    },
+    {
+      "name": "records out of order are put in log order (segment started_at, seq)",
+      "records": [
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_b",
+          "seq": 1,
+          "kind": "event",
+          "event": {
+            "type": "message",
+            "id": "e2",
+            "role": "assistant",
+            "content": "second",
+            "started_at": "2026-01-01T00:00:11.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_b",
+          "seq": 0,
+          "kind": "segment",
+          "started_at": "2026-01-01T00:00:10.000Z",
+          "episode_id": "ep_2"
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 2,
+          "kind": "end",
+          "ended_at": "2026-01-01T00:00:05.000Z"
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 1,
+          "kind": "event",
+          "event": {
+            "type": "message",
+            "id": "e1",
+            "role": "assistant",
+            "content": "first",
+            "started_at": "2026-01-01T00:00:01.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 0,
+          "kind": "segment",
+          "started_at": "2026-01-01T00:00:00.000Z",
+          "episode_id": "ep_1"
+        }
+      ],
+      "expect": {
+        "id": "trj_1",
+        "started_at": "2026-01-01T00:00:00.000Z",
+        "latency_ms": 11000,
+        "attributes": {
+          "status": "running",
+          "active_ms": 6000,
+          "last_at": "2026-01-01T00:00:11.000Z",
+          "episodes": [
+            {
+              "id": "ep_1",
+              "started_at": "2026-01-01T00:00:00.000Z",
+              "segments": [
+                {
+                  "id": "seg_a",
+                  "started_at": "2026-01-01T00:00:00.000Z",
+                  "ended_at": "2026-01-01T00:00:05.000Z",
+                  "status": "ended"
+                }
+              ],
+              "ended_at": "2026-01-01T00:00:05.000Z",
+              "active_ms": 5000,
+              "status": "completed"
+            },
+            {
+              "id": "ep_2",
+              "started_at": "2026-01-01T00:00:10.000Z",
+              "segments": [
+                {
+                  "id": "seg_b",
+                  "started_at": "2026-01-01T00:00:10.000Z",
+                  "status": "open"
+                }
+              ],
+              "active_ms": 1000,
+              "status": "running"
+            }
+          ]
+        },
+        "events": [
+          {
+            "type": "message",
+            "id": "e1",
+            "role": "assistant",
+            "content": "first",
+            "started_at": "2026-01-01T00:00:01.000Z",
+            "episode_id": "ep_1"
+          },
+          {
+            "type": "message",
+            "id": "e2",
+            "role": "assistant",
+            "content": "second",
+            "started_at": "2026-01-01T00:00:11.000Z",
+            "episode_id": "ep_2"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a crash mid-step: the open span is interrupted once a recovery segment exists; the identical re-run keeps its first place",
+      "records": [
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 0,
+          "kind": "segment",
+          "started_at": "2026-01-01T00:00:00.000Z",
+          "episode_id": "ep_1"
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 1,
+          "kind": "event",
+          "event": {
+            "type": "message",
+            "id": "e_hello",
+            "role": "assistant",
+            "content": "hello",
+            "started_at": "2026-01-01T00:00:00.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 2,
+          "kind": "event",
+          "event": {
+            "type": "tool_call",
+            "id": "e_lookup",
+            "tool_name": "lookup",
+            "started_at": "2026-01-01T00:00:01.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 3,
+          "kind": "start",
+          "event": {
+            "type": "tool_call",
+            "id": "e_charge",
+            "tool_name": "charge",
+            "started_at": "2026-01-01T00:00:02.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_b",
+          "seq": 0,
+          "kind": "segment",
+          "started_at": "2026-01-01T00:00:10.000Z",
+          "episode_id": "ep_1"
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_b",
+          "seq": 1,
+          "kind": "event",
+          "event": {
+            "type": "message",
+            "id": "e_hello",
+            "role": "assistant",
+            "content": "hello",
+            "started_at": "2026-01-01T00:00:10.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_b",
+          "seq": 2,
+          "kind": "event",
+          "event": {
+            "type": "tool_call",
+            "id": "e_charge2",
+            "tool_name": "charge",
+            "started_at": "2026-01-01T00:00:11.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_b",
+          "seq": 3,
+          "kind": "end",
+          "ended_at": "2026-01-01T00:00:12.000Z",
+          "output": "booked"
+        }
+      ],
+      "expect": {
+        "id": "trj_1",
+        "started_at": "2026-01-01T00:00:00.000Z",
+        "latency_ms": 12000,
+        "output": "booked",
+        "attributes": {
+          "status": "completed",
+          "active_ms": 4000,
+          "last_at": "2026-01-01T00:00:12.000Z",
+          "episodes": [
+            {
+              "id": "ep_1",
+              "started_at": "2026-01-01T00:00:00.000Z",
+              "segments": [
+                {
+                  "id": "seg_a",
+                  "started_at": "2026-01-01T00:00:00.000Z",
+                  "status": "interrupted"
+                },
+                {
+                  "id": "seg_b",
+                  "started_at": "2026-01-01T00:00:10.000Z",
+                  "ended_at": "2026-01-01T00:00:12.000Z",
+                  "status": "ended",
+                  "recovery_of": "seg_a"
+                }
+              ],
+              "ended_at": "2026-01-01T00:00:12.000Z",
+              "active_ms": 4000,
+              "status": "completed"
+            }
+          ]
+        },
+        "events": [
+          {
+            "type": "message",
+            "id": "e_hello",
+            "role": "assistant",
+            "content": "hello",
+            "started_at": "2026-01-01T00:00:00.000Z",
+            "episode_id": "ep_1"
+          },
+          {
+            "type": "tool_call",
+            "id": "e_lookup",
+            "tool_name": "lookup",
+            "started_at": "2026-01-01T00:00:01.000Z",
+            "episode_id": "ep_1"
+          },
+          {
+            "type": "tool_call",
+            "id": "e_charge2",
+            "tool_name": "charge",
+            "started_at": "2026-01-01T00:00:11.000Z",
+            "episode_id": "ep_1"
+          },
+          {
+            "type": "tool_call",
+            "id": "e_charge",
+            "tool_name": "charge",
+            "started_at": "2026-01-01T00:00:02.000Z",
+            "episode_id": "ep_1",
+            "error": {
+              "type": "core.interrupted",
+              "message": "the process stopped before this span finished"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "an unfinished span in the newest, unended segment is still open (the run is running)",
+      "records": [
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 0,
+          "kind": "segment",
+          "started_at": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 1,
+          "kind": "start",
+          "event": {
+            "type": "tool_call",
+            "id": "e1",
+            "tool_name": "charge",
+            "started_at": "2026-01-01T00:00:01.000Z"
+          }
+        }
+      ],
+      "expect": {
+        "id": "trj_1",
+        "started_at": "2026-01-01T00:00:00.000Z",
+        "latency_ms": 1000,
+        "attributes": {
+          "status": "running",
+          "active_ms": 1000,
+          "last_at": "2026-01-01T00:00:01.000Z",
+          "episodes": [
+            {
+              "id": "seg_a",
+              "started_at": "2026-01-01T00:00:00.000Z",
+              "segments": [
+                {
+                  "id": "seg_a",
+                  "started_at": "2026-01-01T00:00:00.000Z",
+                  "status": "open"
+                }
+              ],
+              "active_ms": 1000,
+              "status": "running"
+            }
+          ]
+        },
+        "events": [
+          {
+            "type": "tool_call",
+            "id": "e1",
+            "tool_name": "charge",
+            "started_at": "2026-01-01T00:00:01.000Z",
+            "episode_id": "seg_a"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a retried step with a different outcome: the last finish wins at its own place and counts attempts",
+      "records": [
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 0,
+          "kind": "segment",
+          "started_at": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 1,
+          "kind": "event",
+          "event": {
+            "type": "tool_call",
+            "id": "e1",
+            "tool_name": "charge",
+            "started_at": "2026-01-01T00:00:01.000Z",
+            "error": {
+              "type": "payments.timeout",
+              "message": "timeout"
+            }
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 2,
+          "kind": "event",
+          "event": {
+            "type": "message",
+            "id": "e2",
+            "role": "assistant",
+            "content": "retrying",
+            "started_at": "2026-01-01T00:00:02.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 3,
+          "kind": "event",
+          "event": {
+            "type": "tool_call",
+            "id": "e1",
+            "tool_name": "charge",
+            "started_at": "2026-01-01T00:00:03.000Z",
+            "result": "ok"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 4,
+          "kind": "end",
+          "ended_at": "2026-01-01T00:00:04.000Z"
+        }
+      ],
+      "expect": {
+        "id": "trj_1",
+        "started_at": "2026-01-01T00:00:00.000Z",
+        "latency_ms": 4000,
+        "attributes": {
+          "status": "completed",
+          "active_ms": 4000,
+          "last_at": "2026-01-01T00:00:04.000Z",
+          "episodes": [
+            {
+              "id": "seg_a",
+              "started_at": "2026-01-01T00:00:00.000Z",
+              "segments": [
+                {
+                  "id": "seg_a",
+                  "started_at": "2026-01-01T00:00:00.000Z",
+                  "ended_at": "2026-01-01T00:00:04.000Z",
+                  "status": "ended"
+                }
+              ],
+              "ended_at": "2026-01-01T00:00:04.000Z",
+              "active_ms": 4000,
+              "status": "completed"
+            }
+          ]
+        },
+        "events": [
+          {
+            "type": "message",
+            "id": "e2",
+            "role": "assistant",
+            "content": "retrying",
+            "started_at": "2026-01-01T00:00:02.000Z",
+            "episode_id": "seg_a"
+          },
+          {
+            "type": "tool_call",
+            "id": "e1",
+            "tool_name": "charge",
+            "started_at": "2026-01-01T00:00:03.000Z",
+            "result": "ok",
+            "episode_id": "seg_a",
+            "attributes": {
+              "attempts": 2
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "the same id with another type is a conflict, both kept",
+      "records": [
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 0,
+          "kind": "segment",
+          "started_at": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 1,
+          "kind": "event",
+          "event": {
+            "type": "tool_call",
+            "id": "e1",
+            "tool_name": "charge",
+            "started_at": "2026-01-01T00:00:01.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 2,
+          "kind": "event",
+          "event": {
+            "type": "message",
+            "id": "e1",
+            "role": "assistant",
+            "content": "oops",
+            "started_at": "2026-01-01T00:00:02.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 3,
+          "kind": "end",
+          "ended_at": "2026-01-01T00:00:03.000Z"
+        }
+      ],
+      "expect": {
+        "id": "trj_1",
+        "started_at": "2026-01-01T00:00:00.000Z",
+        "latency_ms": 3000,
+        "attributes": {
+          "status": "completed",
+          "active_ms": 3000,
+          "last_at": "2026-01-01T00:00:03.000Z",
+          "episodes": [
+            {
+              "id": "seg_a",
+              "started_at": "2026-01-01T00:00:00.000Z",
+              "segments": [
+                {
+                  "id": "seg_a",
+                  "started_at": "2026-01-01T00:00:00.000Z",
+                  "ended_at": "2026-01-01T00:00:03.000Z",
+                  "status": "ended"
+                }
+              ],
+              "ended_at": "2026-01-01T00:00:03.000Z",
+              "active_ms": 3000,
+              "status": "completed"
+            }
+          ],
+          "diagnostics": [
+            {
+              "code": "core.id_conflict",
+              "id": "e1"
+            }
+          ]
+        },
+        "events": [
+          {
+            "type": "tool_call",
+            "id": "e1",
+            "tool_name": "charge",
+            "started_at": "2026-01-01T00:00:01.000Z",
+            "episode_id": "seg_a"
+          },
+          {
+            "type": "message",
+            "id": "e1",
+            "role": "assistant",
+            "content": "oops",
+            "started_at": "2026-01-01T00:00:02.000Z",
+            "episode_id": "seg_a"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a suspend without its resume leaves the run suspended",
+      "records": [
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 0,
+          "kind": "segment",
+          "started_at": "2026-01-01T00:00:00.000Z",
+          "episode_id": "ep_1"
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 1,
+          "kind": "event",
+          "event": {
+            "type": "suspend",
+            "id": "s1",
+            "wait_id": "apr_1",
+            "wait_for": "approval",
+            "started_at": "2026-01-01T00:00:01.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 2,
+          "kind": "end",
+          "ended_at": "2026-01-01T00:00:02.000Z"
+        }
+      ],
+      "expect": {
+        "id": "trj_1",
+        "started_at": "2026-01-01T00:00:00.000Z",
+        "latency_ms": 2000,
+        "attributes": {
+          "status": "suspended",
+          "active_ms": 2000,
+          "last_at": "2026-01-01T00:00:02.000Z",
+          "episodes": [
+            {
+              "id": "ep_1",
+              "started_at": "2026-01-01T00:00:00.000Z",
+              "segments": [
+                {
+                  "id": "seg_a",
+                  "started_at": "2026-01-01T00:00:00.000Z",
+                  "ended_at": "2026-01-01T00:00:02.000Z",
+                  "status": "ended"
+                }
+              ],
+              "ended_at": "2026-01-01T00:00:02.000Z",
+              "active_ms": 2000,
+              "status": "completed"
+            }
+          ]
+        },
+        "events": [
+          {
+            "type": "suspend",
+            "id": "s1",
+            "wait_id": "apr_1",
+            "wait_for": "approval",
+            "started_at": "2026-01-01T00:00:01.000Z",
+            "episode_id": "ep_1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "episodes over days: the resume gets waited_ms, active time excludes the wait",
+      "records": [
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 0,
+          "kind": "segment",
+          "started_at": "2026-01-01T00:00:00.000Z",
+          "episode_id": "ep_1",
+          "input": "book"
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 1,
+          "kind": "event",
+          "event": {
+            "type": "suspend",
+            "id": "s1",
+            "wait_id": "apr_1",
+            "started_at": "2026-01-01T00:00:05.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 2,
+          "kind": "end",
+          "ended_at": "2026-01-01T00:00:05.000Z"
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_b",
+          "seq": 0,
+          "kind": "segment",
+          "started_at": "2026-01-02T00:00:00.000Z",
+          "episode_id": "ep_2"
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_b",
+          "seq": 1,
+          "kind": "event",
+          "event": {
+            "type": "resume",
+            "id": "r1",
+            "wait_id": "apr_1",
+            "started_at": "2026-01-02T00:00:00.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_b",
+          "seq": 2,
+          "kind": "end",
+          "ended_at": "2026-01-02T00:00:10.000Z",
+          "error": {
+            "type": "payments.declined",
+            "message": "declined"
+          }
+        }
+      ],
+      "expect": {
+        "id": "trj_1",
+        "started_at": "2026-01-01T00:00:00.000Z",
+        "latency_ms": 86410000,
+        "input": "book",
+        "error": {
+          "type": "payments.declined",
+          "message": "declined"
+        },
+        "attributes": {
+          "status": "failed",
+          "active_ms": 15000,
+          "last_at": "2026-01-02T00:00:10.000Z",
+          "episodes": [
+            {
+              "id": "ep_1",
+              "started_at": "2026-01-01T00:00:00.000Z",
+              "segments": [
+                {
+                  "id": "seg_a",
+                  "started_at": "2026-01-01T00:00:00.000Z",
+                  "ended_at": "2026-01-01T00:00:05.000Z",
+                  "status": "ended"
+                }
+              ],
+              "ended_at": "2026-01-01T00:00:05.000Z",
+              "active_ms": 5000,
+              "status": "completed"
+            },
+            {
+              "id": "ep_2",
+              "started_at": "2026-01-02T00:00:00.000Z",
+              "segments": [
+                {
+                  "id": "seg_b",
+                  "started_at": "2026-01-02T00:00:00.000Z",
+                  "ended_at": "2026-01-02T00:00:10.000Z",
+                  "status": "ended"
+                }
+              ],
+              "ended_at": "2026-01-02T00:00:10.000Z",
+              "active_ms": 10000,
+              "status": "failed"
+            }
+          ]
+        },
+        "events": [
+          {
+            "type": "suspend",
+            "id": "s1",
+            "wait_id": "apr_1",
+            "started_at": "2026-01-01T00:00:05.000Z",
+            "episode_id": "ep_1"
+          },
+          {
+            "type": "resume",
+            "id": "r1",
+            "wait_id": "apr_1",
+            "started_at": "2026-01-02T00:00:00.000Z",
+            "episode_id": "ep_2",
+            "waited_ms": 86395000
+          }
+        ]
+      }
+    },
+    {
+      "name": "a dead segment that never ended, with no recovery, is interrupted",
+      "records": [
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 0,
+          "kind": "segment",
+          "started_at": "2026-01-01T00:00:00.000Z",
+          "episode_id": "ep_1"
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_a",
+          "seq": 1,
+          "kind": "end",
+          "ended_at": "2026-01-01T00:00:01.000Z"
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_b",
+          "seq": 0,
+          "kind": "segment",
+          "started_at": "2026-01-01T00:00:05.000Z",
+          "episode_id": "ep_1"
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_c",
+          "seq": 0,
+          "kind": "segment",
+          "started_at": "2026-01-01T00:00:09.000Z",
+          "episode_id": "ep_1"
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "seg_c",
+          "seq": 1,
+          "kind": "end",
+          "ended_at": "2026-01-01T00:00:10.000Z"
+        }
+      ],
+      "expect": {
+        "id": "trj_1",
+        "started_at": "2026-01-01T00:00:00.000Z",
+        "latency_ms": 10000,
+        "attributes": {
+          "status": "completed",
+          "active_ms": 2000,
+          "last_at": "2026-01-01T00:00:10.000Z",
+          "episodes": [
+            {
+              "id": "ep_1",
+              "started_at": "2026-01-01T00:00:00.000Z",
+              "segments": [
+                {
+                  "id": "seg_a",
+                  "started_at": "2026-01-01T00:00:00.000Z",
+                  "ended_at": "2026-01-01T00:00:01.000Z",
+                  "status": "ended"
+                },
+                {
+                  "id": "seg_b",
+                  "started_at": "2026-01-01T00:00:05.000Z",
+                  "status": "interrupted",
+                  "recovery_of": "seg_a"
+                },
+                {
+                  "id": "seg_c",
+                  "started_at": "2026-01-01T00:00:09.000Z",
+                  "ended_at": "2026-01-01T00:00:10.000Z",
+                  "status": "ended",
+                  "recovery_of": "seg_b"
+                }
+              ],
+              "ended_at": "2026-01-01T00:00:10.000Z",
+              "active_ms": 2000,
+              "status": "completed"
+            }
+          ]
+        },
+        "events": []
+      }
+    }
+  ]
+}

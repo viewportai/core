@@ -280,7 +280,8 @@ describe("round 2 (final review)", () => {
     expect(match({ amount: { not: { lte: 100 } } }, { amount: Number.NaN }).status).toBe("unknown");
     expect(match({ amount: { lte: 100 } }, { amount: Number.POSITIVE_INFINITY }).status).toBe("unknown");
     expect(match({ json_schema: { type: "number", maximum: 100 } }, Number.NaN).status).toBe("unknown");
-    expect(match({ amount: { exists: true } }, { amount: Number.NaN }).status).toBe("pass");
+    expect(match({ amount: { exists: true } }, { amount: Number.NaN }).status).toBe("unknown"); // NaN anywhere: undecidable
+    expect(match({ not: 100 }, { a: [Number.NaN] }).status).toBe("unknown");
     const pay = defineTool({
       name: "pay",
       input_schema: { type: "object", properties: { amount: { type: "number", maximum: 100 } } },
@@ -297,7 +298,11 @@ describe("round 2 (final review)", () => {
     };
     const err = await specError(wrapTool(foreign).execute({ amount: "5000" }));
     expect(err.code).toBe("core.tool_args_invalid");
-    expect(() => wrapTool({ ...foreign, input_schema: { type: "object", maximun: 1 } })).toThrow(SpecError);
+    // A foreign schema core cannot run (an MCP tool using unevaluatedProperties) still wraps: its args get the JSON
+    // check and the frozen copy, and its own server validates the rest.
+    const mcp = wrapTool({ ...foreign, input_schema: { type: "object", unevaluatedProperties: false } });
+    await expect(mcp.execute({ amount: 5 })).resolves.toEqual({ amount: 5 });
+    await specError(mcp.execute({ amount: Number.NaN }));
   });
 
   it("M5: a value nested past the stack is unknown, not a crash", () => {
@@ -346,5 +351,87 @@ describe("validate: false (context built-ins)", () => {
     expect(Object.isFrozen(seen[0])).toBe(true);
     expect(toolCalls(trajectory)[0]?.args).toEqual({ name: 7 });
     expect(loadSkill.input_schema).toEqual(schema);
+  });
+});
+
+describe("round 3 (re-review of the final fixes)", () => {
+  const schema = { type: "object", properties: { amount: { type: "number", maximum: 100 } } } as const;
+
+  it("non-JSON args (class instances, Maps, Dates) are refused, never kept by reference", async () => {
+    class Args {
+      amount = 5;
+    }
+    const pay = defineTool({ name: "pay", input_schema: schema, execute: async (a) => a });
+    for (const bad of [new Args(), { amount: 5, meta: new Map() }, { amount: 5, at: new Date(0) }])
+      expect((await specError(pay.execute(bad as never))).code).toBe("core.tool_args_invalid");
+  });
+
+  it("NaN anywhere in the args is refused, even where the schema never looks", async () => {
+    const pay = defineTool({
+      name: "pay",
+      input_schema: { type: "object", properties: { amount: { maximum: 100 }, p: {} } },
+      execute: async (a) => a,
+    });
+    await specError(pay.execute({ amount: 5, extra: Number.NaN } as never));
+    await specError(pay.execute({ amount: 5, p: [Number.POSITIVE_INFINITY] } as never));
+  });
+
+  it("a Standard Schema tool runs on core's copy: no validator, or one returning its input, cannot leak the caller's object", async () => {
+    const sameRef = {
+      "~standard": {
+        version: 1,
+        vendor: "test",
+        validate: (v: unknown) => ({ value: v }),
+        jsonSchema: { input: () => ({ type: "object" }), output: () => ({ type: "object" }) },
+      },
+    } as const;
+    const noValidate = { "~standard": { version: 1, vendor: "test", jsonSchema: sameRef["~standard"].jsonSchema } } as const;
+    for (const input_schema of [sameRef, noValidate]) {
+      let release: () => void = () => {};
+      const waiting = new Promise<void>((r) => {
+        release = r;
+      });
+      const gate = toolMiddleware(async (_c, next) => {
+        await waiting;
+        return next();
+      });
+      const tool = wrapTool(defineTool({ name: "pay", input_schema: input_schema as never, execute: async (a: unknown) => a }), gate);
+      const args = { amount: 5 };
+      const running = tool.execute(args as never);
+      args.amount = 1e9;
+      release();
+      expect(await running).toEqual({ amount: 5 });
+    }
+  });
+
+  it("literal and container comparisons never pass on NaN", () => {
+    for (const [spec, value] of [
+      [{ not: 100 }, Number.NaN],
+      [{ a: { not: 1 } }, { a: Number.NaN }],
+      [{ not: [1] }, [Number.NaN]],
+      [{ not_contains: 5 }, [Number.NaN]],
+      [{ not: { equals: { a: 1 } } }, { a: Number.NaN }],
+      [{ not: { json_schema: { const: { a: 1 } } } }, { a: Number.NaN }],
+    ] as const)
+      expect(match(spec as never, value).status, JSON.stringify(spec)).toBe("unknown");
+  });
+
+  it("a hostile error never replaces the error being recorded", async () => {
+    const hostile = Object.defineProperty(new Error("x"), "message", {
+      get() {
+        throw new Error("boom");
+      },
+    });
+    const t = defineTool({
+      name: "t",
+      input_schema: { type: "object" },
+      execute: async () => {
+        throw hostile;
+      },
+    });
+    const { trajectory } = await trace(async () => {
+      await t.execute({}).catch((e) => expect(e).toBe(hostile));
+    });
+    expect(toolCalls(trajectory)[0]?.error?.message).toBe("error could not be described");
   });
 });

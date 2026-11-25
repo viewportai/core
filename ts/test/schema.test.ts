@@ -30,7 +30,7 @@ function specError(f: () => unknown): SpecError {
 
 describe("core validators", () => {
   it("cover every core schema", () => {
-    expect(Object.keys(validators).sort()).toEqual(["budget/v1", "matcher/v1", "range/v1", "tool/v1", "trajectory/v1"]);
+    expect(Object.keys(validators).sort()).toEqual(["budget/v1", "invariant/v1", "matcher/v1", "range/v1", "tool/v1", "trajectory/v1"]);
     expect(Object.keys(schemas).sort()).toEqual(Object.keys(validators).sort());
     for (const [id, v] of Object.entries(validators)) {
       expect(v.id).toBe(id);

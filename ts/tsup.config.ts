@@ -7,6 +7,8 @@ export default defineConfig({
     "yaml/index": "src/yaml/index.ts",
     "schema/index": "src/schema/index.ts",
     "vitest/index": "src/vitest/index.ts",
+    "invariants/index": "src/invariants/index.ts",
+    "store/index": "src/store/index.ts",
   },
   format: ["esm"],
   target: "es2022",

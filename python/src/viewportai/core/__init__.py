@@ -37,8 +37,10 @@ from ._generated import (
     HandoffEvent,
     MessageEvent,
     ModelCallEvent,
+    ResumeEvent,
     SkillLoadEvent,
     SkillUnloadEvent,
+    SuspendEvent,
     ToolCallEvent,
     ToolDescriptor,
     Trajectory,
@@ -107,6 +109,7 @@ from ._sink import (
     emit,
     has_sink,
     span,
+    with_ids,
     with_sink,
 )
 from ._suggest import (
@@ -186,6 +189,7 @@ __all__ = [
     "PathNode",
     "PathSegment",
     "Range",
+    "ResumeEvent",
     "Sink",
     "SinkLike",
     "SkillLoadEvent",
@@ -194,6 +198,7 @@ __all__ = [
     "SpanHandle",
     "SpecError",
     "SpecIssue",
+    "SuspendEvent",
     "Tool",
     "ToolCall",
     "ToolCallEvent",
@@ -260,6 +265,7 @@ __all__ = [
     "tool_calls",
     "tool_middleware",
     "trace",
+    "with_ids",
     "with_sink",
     "wrap_tool",
 ]

@@ -92,7 +92,7 @@ function lint(node, where) {
 
 // ---------------------------------------------------------------- shared helpers
 
-const HAND_WRITTEN = new Set(["range/v1", "matcher/v1"]);
+const HAND_WRITTEN = new Set(["range/v1", "matcher/v1", "invariant/v1"]); // unions: hand-written types
 const SKIP_DEFS = new Set(["EventBase"]); // folded into each event in Python, extended in TS
 
 const refName = (ref) => {

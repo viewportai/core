@@ -293,3 +293,36 @@ class TestConcurrency:
         async with with_sink(got.append):
             await asyncio.to_thread(emit, approval())
         assert len(got) == 1
+
+
+async def test_trace_tenant_marks_the_trajectory_and_fills_events() -> None:
+    from viewportai.core import MessageEvent, tool, trace, with_ids
+    from viewportai.core.store import SeededIds
+    from viewportai.core.testing import SequentialIds
+
+    @tool
+    async def probe() -> str:
+        """Probe."""
+        return "ok"
+
+    async with trace(tenant="acme", ids=SequentialIds()) as t:
+        emit(MessageEvent(role="user", content="hi"))
+        emit(MessageEvent(role="user", content="other", tenant="globex"))
+        async with span(AgentEvent(name="a")):
+            await probe()
+        async with trace():
+            emit(MessageEvent(role="assistant", content="nested"))
+        with with_ids(SeededIds("step")):
+            emit(MessageEvent(role="assistant", content="seeded"))
+    assert t.trajectory.tenant == "acme"
+    assert [e.tenant for e in t.trajectory.events] == ["acme", "globex", "acme", "acme", "acme", "acme"]
+    assert t.trajectory.events[-1].id == SeededIds("step").next("evt")
+
+
+def test_a_trace_for_another_tenant_inside_a_tenant_is_refused() -> None:
+    from viewportai.core import ViewportError, trace
+
+    with trace(tenant="acme"), pytest.raises(ViewportError, match="tenant"), trace(tenant="globex"):
+        pass
+    with trace(tenant="acme"), trace(tenant="acme"):
+        pass

@@ -1,0 +1,13 @@
+{
+  "name": "every charge gets a receipt",
+  "each": {
+    "tool": "charge_card"
+  },
+  "followed_by": {
+    "tool": "send_receipt",
+    "within": "5m"
+  },
+  "same": {
+    "$.args.booking_id": "$.args.booking"
+  }
+}

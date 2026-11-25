@@ -1,0 +1,54 @@
+---
+title: Durable runs
+description: One trajectory for a run that a durable runtime executes many times, across threads, processes and episodes over days.
+---
+
+On a durable runtime (DBOS, Temporal, LangGraph checkpoints) one logical run is many executions: a worker thread, a
+replay that skips completed steps, a recovery in another process after a crash, and episodes days apart. A plain
+`trace()` sees one of them. `@viewportai/core/store` / `viewportai.core.store` records every execution as a
+segment of one trajectory in a store, and stitches them back into one trajectory with no duplicates.
+
+<include lang="ts" meta='title="main.ts" tab="TypeScript" tab-group="lang"'>../../examples/ts/durable-run/main.ts#episodes</include>
+
+<include lang="python" meta='title="main.py" tab="Python" tab-group="lang"'>../../examples/python/durable_run/main.py#episodes</include>
+
+## The three rules
+
+- **Open `durableTrace` / `durable_trace` inside the workflow body.** The same code runs on first execution and on
+  recovery; each execution appends a segment. The body is seeded from tenant, trajectory and episode, so a
+  deterministic body (which durable runtimes already require) emits the same ids every time.
+- **Wrap each durable step in `durableStep(key)` / `durable_step(key)`**, with the runtime's execution identity as
+  the key (`workflow_id:step_id`). A step that re-executes emits the same ids, and its records are flushed to the
+  store before the step returns, so they are durable before the runtime checkpoints it.
+- **Read with `readTrajectory` / `read_trajectory`.** It dedupes by id: an identical re-run keeps its first place, a
+  retry with a different outcome wins at its own place (`attributes.attempts`), and the same id for a different
+  event is kept twice and reported as `core.id_conflict`.
+
+<include lang="ts" meta='title="main.ts" tab="TypeScript" tab-group="lang"'>../../examples/ts/durable-run/main.ts#read</include>
+
+<include lang="python" meta='title="main.py" tab="Python" tab-group="lang"'>../../examples/python/durable_run/main.py#read</include>
+
+## The stitched trajectory
+
+`attributes.status` is `running`, `suspended` (a `suspend` without its `resume`), `completed`, `failed` or
+`interrupted`. `attributes.episodes` lists each episode with its segments (`ended`, `interrupted` or `open`, with
+`recovery_of` for a recovery), and every event carries `episode_id`, so a viewer can draw episodes as bands and the
+waits between them as gaps. `latency_ms` is wall time from the first record to the last; `attributes.active_ms`
+sums the time segments actually ran. A span that started and never finished is `open` while its segment is the
+newest of its episode, else it gets `error.type: core.interrupted`.
+
+## Stores
+
+`memory()` for tests and `jsonl(dir)` for one machine: one append-only file per segment
+(`<dir>/<tenant>/<trajectory_id>/<segment_id>.records.jsonl`), so every file has one writer, even when a recovery
+overlaps a slow old process. A crash mid-write leaves a torn last line, which readers ignore. Any database can
+implement `TrajectoryStore` (`append`, `read` with a cursor, `list`, `delete`); `append` must be idempotent per
+`(segment_id, seq)`, which makes at-least-once writes harmless. `redact` on the sink runs before every write.
+
+## Threads and tenants
+
+The ambient scope is a `ContextVar` / `AsyncLocalStorage`: a worker thread (a DBOS queue) does not see a caller's
+`trace()`. Open the durable trace inside the workflow, or carry the scope into a thread you start with
+`contextvars.copy_context().run`. Every trajectory and event can carry a `tenant`; a trace for another tenant inside
+a tenant raises `core.tenant_mismatch`, a store sink never writes another tenant's event, and store keys are
+tenant-qualified so two tenants' trajectories never stitch together.

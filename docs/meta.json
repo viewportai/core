@@ -8,6 +8,7 @@
     "concepts/matcher",
     "concepts/tools-and-middleware",
     "concepts/events-and-sink",
+    "concepts/invariants",
     "---Guides---",
     "guides/writing-an-adapter",
     "guides/testing",

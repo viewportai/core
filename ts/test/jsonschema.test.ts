@@ -361,11 +361,11 @@ describe("validate: $ref", () => {
   });
 
   it("reports one limit error past the evaluation budget instead of hanging", () => {
-    // 2^17 evaluations of the inner schemas: each anyOf branch fails late, so all are tried.
-    let s: Record<string, unknown> = { type: "string" };
-    for (let i = 0; i < 17; i++) s = { items: { anyOf: [s, s] } };
+    // 2^17 evaluations through a $ref chain: each anyOf branch fails late, so all are tried.
+    const $defs: Record<string, unknown> = { l0: { type: "string" } };
+    for (let i = 1; i <= 17; i++) $defs[`l${i}`] = { items: { anyOf: [{ $ref: `#/$defs/l${i - 1}` }, { $ref: `#/$defs/l${i - 1}` }] } };
     const deep = (n: number): unknown => (n === 0 ? 1 : [deep(n - 1)]);
-    expect(errors(s, deep(17))).toEqual(["(root) limit: schema evaluation exceeded 100000 steps"]);
+    expect(errors({ $defs, $ref: "#/$defs/l17" }, deep(17))).toEqual(["(root) limit: schema evaluation exceeded 100000 steps"]);
   });
 
   it("reports one limit error past 256 levels", () => {

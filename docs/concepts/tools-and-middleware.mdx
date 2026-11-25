@@ -26,12 +26,16 @@ Notes:
   Schema such as zod (arguments are validated, and transformed, by it).
 - Arguments are validated once, before any middleware runs, on a copy the caller can no longer change (frozen in
   TypeScript), so a gate that awaits a human approval approves exactly what the tool then runs with and what the
-  trajectory records. A middleware can still pass different args to `next(args)` on purpose; the ones inside it
-  see those. Python's trajectory keeps its own copy, so a tool that mutates its args does not rewrite the record.
+  trajectory records. The copy accepts JSON only: NaN, Infinity, class instances, Maps and Dates are
+  `core.tool_args_invalid` (a Python `@tool` called directly with non-JSON values such as a `datetime` validates a
+  deep copy instead). Args a middleware substitutes through `next(args)` are validated again before the tool body
+  runs; the trajectory records the args the call arrived with. Python's trajectory keeps its own copy, so a tool
+  that mutates its args does not rewrite the record.
 - A JSON Schema `input_schema` (either language) is checked by core's own interpreter, the one behind the
-  `json_schema` operator: it is compiled when the tool is defined (or, for a foreign tool, when `wrapTool` wraps
-  it), and a schema it cannot run (an unknown keyword, a bad `$ref`) raises `core.tool_schema_invalid` right there
-  instead of on the first call. NaN and Infinity are never valid arguments.
+  `json_schema` operator. Your own schema is compiled when the tool is defined, and one core cannot run (an unknown
+  keyword, a bad `$ref`) raises `core.tool_schema_invalid` right there. A foreign tool's schema that core cannot
+  run (an MCP tool using `unevaluatedProperties`) still wraps: its args get the JSON check and the copy, and its own
+  server validates the rest.
 - A tool that turns bad arguments into a readable result itself (Context's `load_skill` answers `not_found` with a
   hint) opts out with `validate: false` (TS `defineTool`) / `validate=False` (Python `Tool(...)`, JSON Schema only).
   Its arguments are still copied and recorded, and later `wrapTool` calls keep the opt-out.

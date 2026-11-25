@@ -1,0 +1,86 @@
+{
+  "fn": "seeded_ids",
+  "description": "Deterministic ids for durable runs: prefix_ + 26 Crockford chars of sha256(jcs([seed, prefix, n])), a counter per prefix.",
+  "cases": [
+    {
+      "name": "counters per prefix",
+      "args": [
+        "wf_42:step_2",
+        [
+          "evt",
+          "evt",
+          "trj",
+          "evt"
+        ]
+      ],
+      "result": [
+        "evt_ADHECZBJF91QRDMRFHV8CPF8ZJ",
+        "evt_VR062SVAXRDXP7E0QYEJPV3HDS",
+        "trj_PP2AWS9Y9F0MZVK2T3W3GJZTJ1",
+        "evt_0YCEESQF2EJYMGF4N0SCDTPZD2"
+      ]
+    },
+    {
+      "name": "the same seed gives the same ids",
+      "args": [
+        "wf_42:step_2",
+        [
+          "evt",
+          "evt"
+        ]
+      ],
+      "result": [
+        "evt_ADHECZBJF91QRDMRFHV8CPF8ZJ",
+        "evt_VR062SVAXRDXP7E0QYEJPV3HDS"
+      ]
+    },
+    {
+      "name": "another step, other ids",
+      "args": [
+        "wf_42:step_3",
+        [
+          "evt"
+        ]
+      ],
+      "result": [
+        "evt_M2JEKAEKS4GX5CG6P4ZB8VDV0G"
+      ]
+    },
+    {
+      "name": "unicode seed",
+      "args": [
+        "\u5de5\u4f5c\u6d41:1",
+        [
+          "evt"
+        ]
+      ],
+      "result": [
+        "evt_KS98PR2WGTP6Z0GYYBB7PEJ9NG"
+      ]
+    },
+    {
+      "name": "empty seed",
+      "args": [
+        "",
+        [
+          "apr"
+        ]
+      ],
+      "result": [
+        "apr_FPS8R3VF0V145V05C0DV2VKVEG"
+      ]
+    },
+    {
+      "name": "a seed with a newline cannot collide with another split",
+      "args": [
+        "a\nevt",
+        [
+          "0"
+        ]
+      ],
+      "result": [
+        "0_NAZFM7V6E6ZHB94ZJ42NEQTK3C"
+      ]
+    }
+  ]
+}

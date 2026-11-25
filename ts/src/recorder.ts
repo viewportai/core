@@ -1,16 +1,22 @@
 /** Building trajectories: the recorder sink adapters use, and the `trace()` scope that most code uses. */
 
+import { ViewportError } from "./errors.js";
 import type { ErrorInfo, Event, Trajectory } from "./generated/types.js";
+import { stableJson } from "./json.js";
 import { _scope, type Sink } from "./sink.js";
 import { type Clock, type IdGenerator, isoTimestamp, roundMs, systemClock, UlidIds } from "./time.js";
 import { TRAJECTORY_SCHEMA_URL, toErrorInfo } from "./trajectory.js";
 
 export interface RecorderOptions {
+  /** The trajectory id. Default: a new `trj_` id. A durable run passes its own, stable across executions. */
+  id?: string;
   /** What the run was invoked with. Any JSON value. */
   input?: unknown;
   attributes?: Record<string, unknown>;
   clock?: Clock;
   ids?: IdGenerator;
+  /** The tenant this run belongs to: on the trajectory, and on every event emitted in a `trace` (FOUNDATIONS 12.2). */
+  tenant?: string;
 }
 
 export interface FinishOptions {
@@ -26,24 +32,37 @@ export interface FinishOptions {
 export class TrajectoryRecorder implements Sink {
   readonly id: string;
   readonly startedAt: number;
-  private readonly list: Event[] = [];
+  private list: Event[] = [];
+  private readonly seen = new Set<string>();
   private readonly clock: Clock;
   private readonly ids: IdGenerator;
   private readonly input: unknown;
   private readonly attributes?: Record<string, unknown>;
+  private readonly tenant?: string;
 
   constructor(options: RecorderOptions = {}) {
     this.clock = options.clock ?? systemClock;
     this.ids = options.ids ?? new UlidIds({ clock: this.clock });
-    this.id = this.ids.next("trj");
+    this.id = options.id ?? this.ids.next("trj");
     this.startedAt = this.clock.now();
     this.input = options.input;
     if (options.attributes !== undefined) this.attributes = options.attributes;
+    if (options.tenant !== undefined) this.tenant = options.tenant;
     this.emit = this.emit.bind(this);
   }
 
+  /**
+   * Record a finished event, giving it an `evt_` id (from the ids in scope) when it has none. A repeated id (a step
+   * that re-executed with seeded ids) is recorded once: an identical re-run (only timing differs) keeps its first
+   * place; a different outcome (a retry) replaces it at the new place. `readTrajectory` uses the same rule.
+   */
   emit(event: Event): void {
-    this.list.push(event.id === undefined ? { ...event, id: this.ids.next("evt") } : event);
+    const e = event.id === undefined ? { ...event, id: (_scope.get()?.ids ?? this.ids).next("evt") } : event;
+    const id = e.id as string;
+    if (this.seen.has(id) && this.list.some((x) => x.id === id && replay(x, e))) return; // identical re-run keeps its place
+    if (this.seen.has(id)) this.list = this.list.filter((x) => x.id !== id);
+    this.seen.add(id);
+    this.list.push(e);
   }
 
   /** Events so far, in completion order. */
@@ -63,10 +82,17 @@ export class TrajectoryRecorder implements Sink {
     if (options.output !== undefined) t.output = options.output;
     if (options.error !== undefined) t.error = isErrorInfo(options.error) ? options.error : toErrorInfo(options.error);
     if (this.attributes !== undefined) t.attributes = this.attributes;
+    if (this.tenant !== undefined) t.tenant = this.tenant;
     t.events = [...this.list];
     return t;
   }
 }
+
+/** The same event emitted again by a re-run (only timing differs). */
+const replay = (a: Event, b: Event) => {
+  const strip = ({ started_at: _s, latency_ms: _l, ...rest }: Event) => rest;
+  return stableJson(strip(a)) === stableJson(strip(b));
+};
 
 const isErrorInfo = (e: unknown): e is ErrorInfo =>
   typeof e === "object" &&
@@ -121,9 +147,22 @@ export async function traceSettled<T>(fn: () => T | Promise<T>, options: TraceOp
   // The recorder uses the effective clock and ids, so a trace nested in a deterministic one stays deterministic.
   const clock = options.clock ?? outer?.clock;
   const ids = options.ids ?? outer?.ids;
-  const recorder = new TrajectoryRecorder({ ...options, ...(clock ? { clock } : {}), ...(ids ? { ids } : {}) });
+  if (options.tenant !== undefined && outer?.tenant !== undefined && options.tenant !== outer.tenant)
+    throw new ViewportError("core.tenant_mismatch", `a trace for tenant "${options.tenant}" inside tenant "${outer.tenant}"`);
+  const tenant = options.tenant ?? outer?.tenant;
+  const recorder = new TrajectoryRecorder({
+    ...options,
+    ...(clock ? { clock } : {}),
+    ...(ids ? { ids } : {}),
+    ...(tenant !== undefined ? { tenant } : {}),
+  });
   // A new recording scope with the recorder innermost; an enclosing span is not a parent of what happens inside.
-  const scope = { sinks: [recorder, ...(outer?.sinks ?? [])], ...(clock ? { clock } : {}), ...(ids ? { ids } : {}) };
+  const scope = {
+    sinks: [recorder, ...(outer?.sinks ?? [])],
+    ...(clock ? { clock } : {}),
+    ...(ids ? { ids } : {}),
+    ...(tenant !== undefined ? { tenant } : {}),
+  };
   let result: T;
   try {
     result = await _scope.run(scope, fn);
