@@ -124,10 +124,10 @@ def _jcs(v: object, path: str) -> str:
     if isinstance(v, (int, float)):
         if isinstance(v, float) and not math.isfinite(v):
             raise _invalid(_JCS, path, f"{format_number(v)} is not JSON")
-        try:
-            return format_number(v)
-        except OverflowError:
-            raise _invalid(_JCS, path, "integer too large for a double") from None
+        text = format_number(v)
+        if text in ("Infinity", "-Infinity"):  # an int past the double range (JavaScript reads it as Infinity)
+            raise _invalid(_JCS, path, "integer too large for a double")
+        return text
     if isinstance(v, str):
         if _SURROGATE.search(v):
             raise _invalid(_JCS, path, "string contains a lone surrogate")

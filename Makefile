@@ -14,12 +14,14 @@ setup-py:
 fix:
 	cd ts && $(PNPM) exec biome check --write ..
 	cd python && $(UV) run ruff format . && $(UV) run ruff check --fix .
+	cd python && $(UV) run ruff format --config pyproject.toml ../examples/python && $(UV) run ruff check --config pyproject.toml --fix ../examples/python
 
 lint: lint-ts lint-py
 lint-ts:
 	cd ts && $(PNPM) exec biome check ..
 lint-py:
 	cd python && $(UV) run ruff check . && $(UV) run ruff format --check .
+	cd python && $(UV) run ruff check --config pyproject.toml ../examples/python && $(UV) run ruff format --config pyproject.toml --check ../examples/python
 
 types: types-ts types-py
 types-ts:

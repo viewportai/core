@@ -188,9 +188,9 @@ def _keyword_problem(key: str, v: object) -> str | None:
             None if is_array(v) and all(isinstance(x, str) for x in _seq(v)) else "required must be an array of strings"
         )
     if key == "multipleOf":
-        return None if is_number(v) and cast("float", v) > 0 else "multipleOf must be a number greater than 0"
+        return None if _is_finite_number(v) and cast("float", v) > 0 else "multipleOf must be a number greater than 0"
     if key in _NUMBERS:
-        return None if is_number(v) else f"{key} must be a number"
+        return None if _is_finite_number(v) else f"{key} must be a number"
     if key in _COUNTS:
         return None if is_integer(v) and cast("float", v) >= 0 else f"{key} must be a non-negative integer"
     if key == "uniqueItems":
@@ -401,6 +401,13 @@ class _Limit(Exception):
 
 LIMIT_MESSAGE: Final = f"schema evaluation exceeded {_MAX_STEPS} steps"
 _DEPTH_MESSAGE: Final = f"schema evaluation exceeded {_MAX_DEPTH} levels"
+# RE2 cannot search text that is not well-formed Unicode, so a pattern over it is undecidable, never a pass or fail.
+_SURROGATE_MESSAGE: Final = "a pattern cannot test a string with a lone surrogate"
+_SURROGATE: Final = re.compile("[\ud800-\udfff]")
+
+
+def _is_finite_number(v: object) -> bool:
+    return is_number(v) and math.isfinite(as_number(cast("int | float", v)))
 
 
 class _Run:
@@ -438,6 +445,11 @@ class _Run:
         if schema is False:
             err("false", "not allowed")
             return
+        # NaN and Infinity compare false against every bound, which would pass `not`/`maximum` checks: undecidable.
+        if is_number(v) and not math.isfinite(as_number(cast("int | float", v))):
+            raise _Limit(f"{format_number(cast('int | float', v))} is not a JSON number")
+        if isinstance(v, str) and "pattern" in schema and _SURROGATE.search(v):
+            raise _Limit(_SURROGATE_MESSAGE)
         s = _obj(schema)
 
         def sub(key: str) -> _Schema:
@@ -538,6 +550,8 @@ class _Run:
             patterns = sorted(pattern_props)
             additional = s.get("additionalProperties")
             for k in keys:
+                if patterns and _SURROGATE.search(k):
+                    raise _Limit(_SURROGATE_MESSAGE)
                 covered = False
                 if k in props:
                     covered = True

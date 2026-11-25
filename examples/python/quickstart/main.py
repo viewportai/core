@@ -1,6 +1,9 @@
+"""Record a tool call into a trajectory and assert on it."""
+
+# region record-and-match
 import asyncio
 
-from viewportai.core import match, tool, trace
+from viewportai.core import match, stable_json, tool, trace
 
 
 @tool
@@ -13,8 +16,10 @@ async def main() -> None:
     async with trace() as t:
         await issue_refund("A-1001", 42.5)
 
-    result = match({"tool_name": "issue_refund", "args": {"amount": {"lte": 100}}}, t.trajectory.tool_calls()[0])
-    print(result.passed)  # True
+    call = t.trajectory.tool_calls()[0]
+    print(stable_json(call.result))  # {"refund_id":"R-1001"}
+    print(match({"tool_name": "issue_refund", "args": {"amount": {"lte": 100}}}, call).passed)  # True
 
 
 asyncio.run(main())
+# endregion record-and-match

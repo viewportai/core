@@ -11,10 +11,12 @@ still leaves a recorded ``tool_call`` with an error, and events the gate emits g
 
 from __future__ import annotations
 
+import copy
 import functools
 import inspect
 import json
-from collections.abc import Awaitable, Callable, Coroutine, Mapping
+import math
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from types import MappingProxyType
@@ -93,9 +95,10 @@ _UNSET: Final = _Unset.UNSET
 class Tool(Generic[R_co]):
     """A tool: the descriptor a model sees plus ``execute``.
 
-    Construct one directly with a JSON Schema (arguments are passed through as given) or a pydantic model class
-    (arguments are validated and ``execute`` receives the model instance; invalid arguments raise ``SpecError`` with
-    code ``core.tool_args_invalid``)::
+    Construct one directly with a JSON Schema (arguments are validated by core's interpreter and ``execute`` gets a
+    dict) or a pydantic model class (``execute`` receives the model instance). Invalid arguments raise ``SpecError``
+    with code ``core.tool_args_invalid``. ``validate=False`` (JSON Schema only) records and copies the arguments but
+    does not check them, for a tool that turns bad arguments into a readable result itself::
 
         refund = Tool(
             name="issue_refund",
@@ -133,6 +136,7 @@ class Tool(Generic[R_co]):
         output_schema: Mapping[str, Any] | None = None,
         attributes: Mapping[str, Any] | None = None,
         provider_options: Mapping[str, Any] | None = None,
+        validate: bool = True,
     ) -> None: ...
     @overload
     def __init__(
@@ -145,6 +149,7 @@ class Tool(Generic[R_co]):
         output_schema: Mapping[str, Any] | None = None,
         attributes: Mapping[str, Any] | None = None,
         provider_options: Mapping[str, Any] | None = None,
+        validate: bool = True,
     ) -> None: ...
     @overload
     def __init__(
@@ -157,6 +162,7 @@ class Tool(Generic[R_co]):
         output_schema: Mapping[str, Any] | None = None,
         attributes: Mapping[str, Any] | None = None,
         provider_options: Mapping[str, Any] | None = None,
+        validate: bool = True,
     ) -> None: ...
     @overload
     def __init__(
@@ -169,6 +175,7 @@ class Tool(Generic[R_co]):
         output_schema: Mapping[str, Any] | None = None,
         attributes: Mapping[str, Any] | None = None,
         provider_options: Mapping[str, Any] | None = None,
+        validate: bool = True,
     ) -> None: ...
     def __init__(
         self,
@@ -180,15 +187,18 @@ class Tool(Generic[R_co]):
         output_schema: Mapping[str, Any] | None = None,
         attributes: Mapping[str, Any] | None = None,
         provider_options: Mapping[str, Any] | None = None,
+        validate: bool = True,
     ) -> None:
         if not isinstance(name, str) or not name:  # pyright: ignore[reportUnnecessaryIsInstance]
             raise TypeError("a tool needs a non-empty name")
+        if not validate and not isinstance(input_schema, Mapping):
+            raise TypeError("validate=False needs a JSON Schema input_schema; a pydantic model always validates")
         if isinstance(input_schema, type) and issubclass(input_schema, BaseModel):  # pyright: ignore[reportUnnecessaryIsInstance]  # untyped callers
             schema = _model_schema(input_schema, keep_title=True)
             parse: Callable[[object], object] | None = _model_parser(name, input_schema)
         elif isinstance(input_schema, Mapping):  # pyright: ignore[reportUnnecessaryIsInstance]  # untyped callers
             schema = dict(input_schema)
-            parse = _json_schema_parser(name, schema)
+            parse = _json_schema_parser(name, schema) if validate else _copy_args
         else:
             raise TypeError(
                 f"input_schema must be a JSON Schema mapping or a pydantic model class, got {input_schema!r}"
@@ -300,7 +310,8 @@ class Tool(Generic[R_co]):
             provider_options=self.provider_options if isinstance(provider_options, _Unset) else provider_options,
             run=execute if execute is not None else self.execute,
             recorded=False,
-            validate=self._validate if input_schema is None else None,
+            # A new schema (a middleware rewording a description) never drops validation: the tool still checks.
+            validate=self._validate,
             identity=self._identity,
         )
         return out
@@ -358,13 +369,14 @@ async def _record(tool: Tool[Any], args: object, context: ToolContext | None) ->
     event = ToolCallEvent.model_validate(data)
     deliver(sinks, event, start=True)
     try:
-        # Arguments are validated before any middleware runs, so a gate sees exactly what the tool will get.
+        # Arguments are validated before any middleware runs, so a gate sees exactly what the tool will get. The
+        # trajectory keeps its own copy, so nothing the tool does to its arguments rewrites the audit trail.
         args = _validated(tool, args)
-        event = event.model_copy(update={"args": args})
+        event = event.model_copy(update={"args": copy.deepcopy(args)})
         with InScope(replace(scope, sinks=sinks, parent_id=event.id, recording=tool._identity)):
             result = await tool._run(args, context)
     except BaseException as err:
-        deliver(sinks, event.model_copy(update={"error": to_error_info(err), "latency_ms": _since(clock, t0)}))
+        deliver_final(sinks, event.model_copy(update={"error": to_error_info(err), "latency_ms": _since(clock, t0)}))
         raise
     deliver_final(sinks, event.model_copy(update={"result": result, "latency_ms": _since(clock, t0)}))
     return result
@@ -414,6 +426,12 @@ def _args_error(name: str, err: ValidationError) -> SpecError:
     return SpecError(issues, code="core.tool_args_invalid", subject=f"{name} arguments")
 
 
+def _copy_args(args: object) -> object:
+    """``validate=False``: no schema check, but still a copy, so a caller cannot change the args after a gate saw
+    them."""
+    return copy.deepcopy(to_json_value(args))
+
+
 def _json_schema_parser(name: str, schema: Mapping[str, Any]) -> Callable[[object], object]:
     """Validate arguments with core's JSON Schema interpreter: the same answers and messages as TypeScript. The
     schema is compiled now, so an invalid one fails when the tool is defined, not on its first call."""
@@ -426,6 +444,9 @@ def _json_schema_parser(name: str, schema: Mapping[str, Any]) -> Callable[[objec
         )
 
     def parse(args: object) -> object:
+        # Copy first, then validate the copy: a caller mutating its dict while a gate awaits an approval cannot
+        # change what the tool runs with.
+        args = copy.deepcopy(to_json_value(args))
         errors = compiled.validate(args)
         if errors:
             raise SpecError(
@@ -438,6 +459,18 @@ def _json_schema_parser(name: str, schema: Mapping[str, Any]) -> Callable[[objec
     return parse
 
 
+def _has_non_finite(v: object, depth: int = 0) -> bool:
+    if isinstance(v, float):
+        return not math.isfinite(v)
+    if depth > 256:
+        return False
+    if isinstance(v, Mapping):
+        return any(_has_non_finite(x, depth + 1) for x in cast("Mapping[object, object]", v).values())
+    if isinstance(v, (list, tuple)):
+        return any(_has_non_finite(x, depth + 1) for x in cast("Sequence[object]", v))
+    return False
+
+
 def _model_parser(name: str, model: type[BaseModel]) -> Callable[[object], object]:
     def parse(args: object) -> object:
         if isinstance(args, model):
@@ -446,6 +479,12 @@ def _model_parser(name: str, model: type[BaseModel]) -> Callable[[object], objec
             # Strict JSON semantics: "false" is not a boolean and "42" is not a number, exactly as a JSON Schema
             # validator sees them, so what a policy matched is what the tool runs with. Values that are not JSON
             # (direct Python calls passing a datetime) are validated strictly as Python objects.
+            if _has_non_finite(args):
+                raise SpecError(
+                    [SpecIssue(path="", code="tool_args_invalid", message="NaN and Infinity are not JSON numbers")],
+                    code="core.tool_args_invalid",
+                    subject=f"{name} arguments",
+                )
             try:
                 text = json.dumps(to_json_value(args), allow_nan=False)
             except (TypeError, ValueError):

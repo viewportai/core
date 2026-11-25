@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -335,3 +335,136 @@ def test_r2_missing_is_one_public_sentinel() -> None:
     assert match({"equals": 1}, MISSING).message == "missing"
     assert match({"equals": 1}, None).message != "missing"
     assert TrajectoryRecorder(input=MISSING).finish(output=MISSING).input is None
+
+
+# ---------------------------------------------------------------- final review (round 2)
+
+
+def test_f_h1_pattern_on_a_lone_surrogate_is_unknown() -> None:
+    import json
+
+    rule = {"args": {"json_schema": {"properties": {"cmd": {"pattern": "rm\\s+-rf"}}, "required": ["cmd"]}}}
+    assert match(rule, {"args": json.loads(r'{"cmd": "rm -rf / \ud800"}')}).status == "unknown"
+    assert match({"json_schema": {"patternProperties": {"^admin": False}}}, {"admin\ud800": 1}).status == "unknown"
+
+
+async def test_f_h2_the_gate_approves_what_the_tool_runs_and_the_trajectory_records() -> None:
+    import asyncio
+
+    from viewportai.core import Tool
+
+    async def pay(args: dict[str, Any]) -> object:
+        return args["amount"]
+
+    approval = asyncio.Event()
+    seen: list[object] = []
+
+    @tool_middleware
+    async def slow_gate(call: ToolCall, next: ToolNext) -> object:
+        seen.append(cast("dict[str, object]", call.args)["amount"])
+        await approval.wait()  # a human is deciding
+        return await next()
+
+    schema = {"type": "object", "properties": {"amount": {"type": "number"}}, "required": ["amount"]}
+    guarded = wrap_tool(Tool(name="pay", input_schema=schema, execute=pay), slow_gate)
+    args = {"amount": 5}
+    async with trace() as t:
+        running = asyncio.ensure_future(guarded.execute(args))
+        await asyncio.sleep(0)
+        args["amount"] = 1_000_000  # the caller changes its dict while the gate waits
+        approval.set()
+        result = await running
+    assert seen == [5]
+    assert result == 5
+    assert t.trajectory.tool_calls()[0].args == {"amount": 5}
+
+
+async def test_f_h3_non_finite_numbers_are_unknown_and_never_valid_args() -> None:
+    nan = float("nan")
+    assert match({"amount": {"gt": 1000}}, {"amount": nan}).status == "unknown"
+    assert match({"amount": {"not": {"lte": 100}}}, {"amount": nan}).status == "unknown"
+    assert match({"amount": {"lte": 100}}, {"amount": float("inf")}).status == "unknown"
+    assert match({"json_schema": {"type": "number", "maximum": 100}}, nan).status == "unknown"
+    assert match({"amount": {"exists": True}}, {"amount": nan}).status == "pass"
+
+    @tool
+    async def pay(amount: float) -> str:
+        """Pay."""
+        return "paid"
+
+    with pytest.raises(SpecError):
+        await pay.execute({"amount": nan})
+
+
+async def test_f_m4_replacing_the_schema_keeps_validation() -> None:
+    from viewportai.core import Tool
+
+    schema = {"type": "object", "properties": {"amount": {"type": "number"}}, "required": ["amount"]}
+    t = Tool(name="pay", input_schema=schema, execute=_delete)
+    reworded = wrap_tool(t.replace(input_schema={**schema, "description": "Pay an invoice."}))
+    with pytest.raises(SpecError):
+        await reworded.execute({"amount": "5000"})
+
+
+def test_f_m5_huge_and_deep_values_are_unknown_not_crashes() -> None:
+    import json
+
+    assert match({"amount": {"lte": 100}}, {"amount": 10**400}).status == "unknown"
+    deep = json.loads('{"amount": 5, "junk": ' + "[" * 1500 + "]" * 1500 + "}")
+    assert match({"amount": {"gt": 100}}, deep).status == "unknown"
+
+
+async def test_f_m6_a_failing_sink_never_masks_the_tools_own_error() -> None:
+    class Denied(Exception):
+        pass
+
+    @tool
+    async def refuse() -> str:
+        """Refuse."""
+        raise Denied("hitl denied")
+
+    def flaky(event: Event) -> None:
+        if getattr(event, "error", None) is not None:
+            raise RuntimeError("sink down")
+
+    with with_sink(flaky), pytest.raises(Denied):
+        await refuse()
+
+
+def test_f_l13_huge_integer_text_is_a_spec_error() -> None:
+    from viewportai.core import parse_duration
+
+    with pytest.raises(SpecError):
+        load_yaml("a: " + "1" * 5000 + "\n")
+    with pytest.raises(SpecError):
+        parse_duration("1" * 5000 + "ms")
+
+
+async def test_f_l18_a_malformed_judge_verdict_is_unknown() -> None:
+    from viewportai.core import JudgeRequest, JudgeVerdict, amatch
+
+    async def judge(request: JudgeRequest) -> JudgeVerdict:
+        return JudgeVerdict(passed="false")  # type: ignore[arg-type]
+
+    r = await amatch({"judge": {"rubric": "polite"}}, "hi", judge=judge)
+    assert r.status == "unknown"
+
+
+async def test_validate_false_records_copies_and_keeps_the_schema_but_does_not_check() -> None:
+    from viewportai.core import Tool
+
+    seen: list[object] = []
+
+    async def load_skill(args: dict[str, Any]) -> str:
+        seen.append(args)
+        return "not_found: did you mean 'refunds'?"
+
+    schema = {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}
+    t = wrap_tool(Tool(name="load_skill", input_schema=schema, execute=load_skill, validate=False))
+    async with trace() as tr:
+        assert await t.execute({"name": 7}) == "not_found: did you mean 'refunds'?"
+    assert seen == [{"name": 7}]
+    assert tr.trajectory.tool_calls()[0].args == {"name": 7}
+    assert t.input_schema == schema
+    with pytest.raises(TypeError, match="validate=False"):
+        Tool(name="x", input_schema=AgentEvent, execute=load_skill, validate=False)  # type: ignore[call-overload]

@@ -12,50 +12,9 @@ npm install @viewportai/core
 
 Define a tool, call it inside `trace()`, and match the recorded call:
 
-```python tab="Python" tab-group="lang"
-import asyncio
+<include lang="python" meta='title="main.py" tab="Python" tab-group="lang"'>../examples/python/quickstart/main.py#record-and-match</include>
 
-from viewportai.core import match, tool, trace
-
-
-@tool
-async def issue_refund(order_id: str, amount: float) -> dict[str, str]:
-    """Refund an order."""
-    return {"refund_id": f"R-{order_id[2:]}"}
-
-
-async def main() -> None:
-    async with trace() as t:
-        await issue_refund("A-1001", 42.5)
-
-    call = t.trajectory.tool_calls()[0]
-    assert call.result == {"refund_id": "R-1001"}
-    assert match({"tool_name": "issue_refund", "args": {"amount": {"lte": 100}}}, call)
-
-
-asyncio.run(main())
-```
-
-```ts tab="TypeScript"
-import { defineTool, match, toolCalls, trace } from "@viewportai/core";
-
-const issueRefund = defineTool({
-  name: "issue_refund",
-  description: "Refund an order.",
-  input_schema: {
-    type: "object",
-    properties: { order_id: { type: "string" }, amount: { type: "number" } },
-    required: ["order_id", "amount"],
-  },
-  execute: async ({ order_id }) => ({ refund_id: `R-${order_id.slice(2)}` }),
-});
-
-const { trajectory } = await trace(() => issueRefund.execute({ order_id: "A-1001", amount: 42.5 }));
-
-const call = toolCalls(trajectory)[0];
-console.log(call?.result); // { refund_id: "R-1001" }
-console.log(match({ tool_name: "issue_refund", args: { amount: { lte: 100 } } }, call).passed); // true
-```
+<include lang="ts" meta='title="main.ts" tab="TypeScript" tab-group="lang"'>../examples/ts/quickstart/main.ts#record-and-match</include>
 
 What happened:
 

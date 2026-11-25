@@ -7,7 +7,7 @@ them, so behavior changes are deliberate and land in both languages at once, wit
 
 ## Setup
 
-Requirements: Node 22+, pnpm through corepack, Python 3.11+, uv.
+Requirements: Node 22.3+ (async scoping needs `process.getBuiltinModule`), pnpm through corepack, Python 3.11+, uv.
 
 ```sh
 make setup     # installs both languages

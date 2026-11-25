@@ -318,6 +318,8 @@ def _scalar(node: _Node, where: str, at: SourcePosition) -> object:
 
     def as_int() -> int | float | None:
         if _INT10.fullmatch(text):
+            if len(text.lstrip("+-").lstrip("0")) > 20:
+                raise unsafe()  # past 2^53 anyway; int() would hit Python's 4300-digit limit on huge inputs
             n = int(text)
             if abs(n) > MAX_SAFE_INTEGER:
                 raise unsafe()

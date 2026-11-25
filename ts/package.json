@@ -6,7 +6,7 @@
   "type": "module",
   "sideEffects": false,
   "engines": {
-    "node": ">=22"
+    "node": ">=22.3"
   },
   "homepage": "https://docs.getviewport.com/core",
   "repository": {
@@ -15,6 +15,7 @@
     "directory": "ts"
   },
   "bugs": "https://github.com/viewportai/core/issues",
+  "author": "Viewport <hello@getviewport.com>",
   "keywords": [
     "ai",
     "agents",

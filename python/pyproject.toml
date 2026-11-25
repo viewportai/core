@@ -5,7 +5,7 @@ description = "The shared runtime under Viewport Evals, HITL and Context: trajec
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.11"
-authors = [{ name = "Viewport" }]
+authors = [{ name = "Viewport", email = "hello@getviewport.com" }]
 keywords = ["ai", "agents", "trajectory", "matcher", "tools", "middleware", "llm", "viewport"]
 classifiers = [
   "Development Status :: 3 - Alpha",

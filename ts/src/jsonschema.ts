@@ -19,6 +19,7 @@ import {
   deepEqual,
   formatNumber,
   formatValue,
+  hasLoneSurrogate,
   isInteger,
   isPlainObject,
   jsonType,
@@ -41,83 +42,46 @@ export interface CompiledJsonSchema {
   validate(value: unknown): JsonSchemaError[];
 }
 
-const UNSUPPORTED = ["unevaluatedProperties", "unevaluatedItems", "$dynamicRef", "$dynamicAnchor", "$recursiveRef", "$recursiveAnchor"];
-const SCHEMA_MAPS = ["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"];
-const SCHEMA_LISTS = ["allOf", "anyOf", "oneOf", "prefixItems"];
-const SCHEMA_ONE = ["not", "if", "then", "else", "items", "contains", "additionalProperties", "propertyNames"];
+// Keyword tables are space-separated strings: they are the bulk of this module and the main bundle has a budget.
+const UNSUPPORTED = "unevaluatedProperties unevaluatedItems $dynamicRef $dynamicAnchor $recursiveRef $recursiveAnchor".split(" ");
+const SCHEMA_MAPS = "properties patternProperties $defs definitions dependentSchemas".split(" ");
+const SCHEMA_LISTS = "allOf anyOf oneOf prefixItems".split(" ");
+const SCHEMA_ONE = "not if then else items contains additionalProperties propertyNames".split(" ");
 const MAX_DEPTH = 256;
 /** Evaluation budget per value. Beyond it the result is undecidable, never a silent pass or fail. */
 const MAX_STEPS = 100_000;
 export const LIMIT_MESSAGE = `schema evaluation exceeded ${MAX_STEPS} steps`;
 const DEPTH_MESSAGE = `schema evaluation exceeded ${MAX_DEPTH} levels`;
+/** RE2 cannot search text that is not well-formed Unicode, so a pattern over it is undecidable, never a pass or fail. */
+const SURROGATE_MESSAGE = "a pattern cannot test a string with a lone surrogate";
+const nonFinite = (n: number) => `${formatNumber(n)} is not a JSON number`;
 
-const EVALUATED = [
-  "$ref",
-  "type",
-  "enum",
-  "const",
-  "multipleOf",
-  "maximum",
-  "exclusiveMaximum",
-  "minimum",
-  "exclusiveMinimum",
-  "maxLength",
-  "minLength",
-  "pattern",
-  "prefixItems",
-  "items",
-  "contains",
-  "minContains",
-  "maxContains",
-  "maxItems",
-  "minItems",
-  "uniqueItems",
-  "required",
-  "dependentRequired",
-  "properties",
-  "patternProperties",
-  "additionalProperties",
-  "propertyNames",
-  "dependentSchemas",
-  "maxProperties",
-  "minProperties",
-  "allOf",
-  "anyOf",
-  "oneOf",
-  "not",
-  "if",
-  "then",
-  "else",
-];
-const ANNOTATIONS = [
-  "$schema",
-  "$id",
-  "$anchor",
-  "$comment",
-  "$defs",
-  "definitions",
-  "title",
-  "description",
-  "default",
-  "examples",
-  "deprecated",
-  "readOnly",
-  "writeOnly",
-  "format",
-  "contentEncoding",
-  "contentMediaType",
-  "contentSchema",
-];
-const KNOWN: ReadonlySet<string> = new Set([...EVALUATED, ...ANNOTATIONS, ...UNSUPPORTED]);
-const TYPE_NAMES: ReadonlySet<unknown> = new Set(["null", "boolean", "object", "array", "number", "string", "integer"]);
-const NUMBERS = ["maximum", "minimum", "exclusiveMaximum", "exclusiveMinimum"];
-const COUNTS = ["maxLength", "minLength", "maxItems", "minItems", "maxProperties", "minProperties", "minContains", "maxContains"];
+const NUMBERS = "maximum minimum exclusiveMaximum exclusiveMinimum".split(" ");
+const COUNTS = "maxLength minLength maxItems minItems maxProperties minProperties minContains maxContains".split(" ");
+/** Keywords the evaluator reads (with SCHEMA_MAPS, SCHEMA_LISTS, SCHEMA_ONE, NUMBERS and COUNTS). */
+const EVALUATED = "$ref type enum const multipleOf pattern uniqueItems required dependentRequired".split(" ");
+const ANNOTATIONS =
+  "$schema $id $anchor $comment title description default examples deprecated readOnly writeOnly format contentEncoding contentMediaType contentSchema".split(
+    " ",
+  );
+const KNOWN: ReadonlySet<string> = new Set([
+  ...EVALUATED,
+  ...ANNOTATIONS,
+  ...UNSUPPORTED,
+  ...SCHEMA_MAPS,
+  ...SCHEMA_LISTS,
+  ...SCHEMA_ONE,
+  ...NUMBERS,
+  ...COUNTS,
+]);
+const TYPE_NAMES: ReadonlySet<unknown> = new Set("null boolean object array number string integer".split(" "));
 /** Applicators that evaluate the same instance (consume no input): a loop through them never terminates. */
 const IN_PLACE: ReadonlySet<string> = new Set(["allOf", "anyOf", "oneOf", "not", "if", "then", "else", "dependentSchemas"]);
 
 type Schema = boolean | Record<string, unknown>;
 type Problem = { path: string; message: string };
 
+const isFiniteNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const isStringArray = (v: unknown): boolean => Array.isArray(v) && v.every((x) => typeof x === "string");
 
 /** Why a keyword's value is malformed, or undefined. Schemas inside keywords are checked separately. */
@@ -128,8 +92,8 @@ function keywordProblem(key: string, v: unknown): string | undefined {
   }
   if (key === "enum") return Array.isArray(v) ? undefined : "enum must be an array";
   if (key === "required") return isStringArray(v) ? undefined : "required must be an array of strings";
-  if (key === "multipleOf") return typeof v === "number" && v > 0 ? undefined : "multipleOf must be a number greater than 0";
-  if (NUMBERS.includes(key)) return typeof v === "number" ? undefined : `${key} must be a number`;
+  if (key === "multipleOf") return isFiniteNumber(v) && v > 0 ? undefined : "multipleOf must be a number greater than 0";
+  if (NUMBERS.includes(key)) return isFiniteNumber(v) ? undefined : `${key} must be a number`;
   if (COUNTS.includes(key)) return isInteger(v) && v >= 0 ? undefined : `${key} must be a non-negative integer`;
   if (key === "uniqueItems") return typeof v === "boolean" ? undefined : "uniqueItems must be a boolean";
   if (key === "dependentRequired")
@@ -188,13 +152,14 @@ export function compileJsonSchema(schema: unknown): CompiledJsonSchema | Problem
     let targetAt: PathSegment[] | undefined;
     if ("$ref" in node) {
       const ref = node.$ref;
-      if (typeof ref !== "string" || resolvePointer(schema, ref) === undefined)
+      const target = typeof ref === "string" ? resolveRef(schema, ref) : undefined;
+      if (target === undefined)
         problems.push({
           path: formatPath([...at, "$ref"]),
           message: `unresolvable $ref ${formatValue(ref)} (only local refs are supported)`,
         });
       else {
-        targetAt = segments(schema, ref);
+        targetAt = target.at;
         out.push([pointer(targetAt), ["$ref"]]);
       }
     }
@@ -231,23 +196,6 @@ export function compileJsonSchema(schema: unknown): CompiledJsonSchema | Problem
   return { validate: (value) => new Run(schema as Schema, regexes).run(value) };
 }
 
-/** The path of a resolvable local `$ref` target, as segments (array indexes as numbers). */
-function segments(root: unknown, ref: string): PathSegment[] {
-  const out: PathSegment[] = [];
-  let node: unknown = root;
-  for (const raw of ref === "#" ? [] : ref.slice(2).split("/")) {
-    const token = decodeURIComponent(raw).replace(/~1/g, "/").replace(/~0/g, "~");
-    if (Array.isArray(node)) {
-      out.push(Number(token));
-      node = node[Number(token)];
-    } else {
-      out.push(token);
-      node = (node as Record<string, unknown>)[token];
-    }
-  }
-  return out;
-}
-
 /**
  * A loop of in-place applicators and `$ref` never consumes input, so it never terminates. Depth-first from the
  * root, edges in insertion order; the edge that closes a loop is reported.
@@ -268,23 +216,27 @@ function refCycles(edges: Map<string, Array<[string, PathSegment[]]>>, paths: Ma
   return found;
 }
 
-function resolvePointer(root: unknown, ref: string): Schema | undefined {
-  if (ref === "#") return root as Schema;
-  if (!ref.startsWith("#/")) return undefined;
+/** The schema a local `$ref` points at, with its path (array indexes as numbers), or undefined. */
+function resolveRef(root: unknown, ref: string): { node: Schema; at: PathSegment[] } | undefined {
+  if (ref !== "#" && !ref.startsWith("#/")) return undefined;
   let node: unknown = root;
-  for (const raw of ref.slice(2).split("/")) {
+  const at: PathSegment[] = [];
+  for (const raw of ref === "#" ? [] : ref.slice(2).split("/")) {
     let token: string;
     try {
       token = decodeURIComponent(raw).replace(/~1/g, "/").replace(/~0/g, "~");
     } catch {
       return undefined;
     }
-    if (Array.isArray(node)) node = /^(0|[1-9][0-9]*)$/.test(token) ? node[Number(token)] : undefined;
-    else if (isPlainObject(node)) node = Object.hasOwn(node, token) ? node[token] : undefined;
+    if (Array.isArray(node) && /^(0|[1-9][0-9]*)$/.test(token)) at.push(Number(token));
+    else if (isPlainObject(node) && Object.hasOwn(node, token)) at.push(token);
     else return undefined;
+    node = (node as Record<string, unknown>)[token];
   }
-  return typeof node === "boolean" || isPlainObject(node) ? node : undefined;
+  return typeof node === "boolean" || isPlainObject(node) ? { node, at } : undefined;
 }
+
+const resolvePointer = (root: unknown, ref: string): Schema | undefined => resolveRef(root, ref)?.node;
 
 const plural = (n: number, word: string) => `${formatNumber(n)} ${word}${n === 1 ? "" : "s"}`;
 
@@ -344,6 +296,9 @@ class Run {
     if (depth > MAX_DEPTH) throw new Limit(DEPTH_MESSAGE);
     if (s === true) return;
     if (s === false) return void err("false", "not allowed");
+    // NaN and Infinity compare false against every bound, which would pass `not`/`maximum` checks: undecidable.
+    if (typeof v === "number" && !Number.isFinite(v)) throw new Limit(nonFinite(v));
+    if (typeof v === "string" && "pattern" in s && hasLoneSurrogate(v)) throw new Limit(SURROGATE_MESSAGE);
 
     if (typeof s.$ref === "string") {
       const target = resolvePointer(this.root, s.$ref);
@@ -416,6 +371,7 @@ class Run {
       const props = isPlainObject(s.properties) ? s.properties : {};
       const patterns = isPlainObject(s.patternProperties) ? sortedKeys(s.patternProperties) : [];
       for (const k of keys) {
+        if (patterns.length > 0 && hasLoneSurrogate(k)) throw new Limit(SURROGATE_MESSAGE);
         let covered = false;
         if (Object.hasOwn(props, k)) {
           covered = true;

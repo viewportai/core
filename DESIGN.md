@@ -281,9 +281,30 @@ LLM judges (Test owns them), pricing tables (Test), policies and approvals (HITL
   uncompilable schema raises `core.tool_schema_invalid` when the tool is defined. YAML `__proto__` is a plain key
   in TypeScript. Every one of these is pinned by shared vectors or a regression test in both languages.
 
+- 2026-11-25 (core lead, final adversarial review): fail-open fixes. A `json_schema` pattern that meets a string or
+  key with a lone surrogate, and any non-finite number (NaN, Infinity, an integer past the double range), make the
+  result undecidable (`unknown`) in both languages; matcher operators other than `exists` are `unknown` on
+  non-finite numbers; NaN/Infinity are never valid tool arguments and never valid schema bounds. Tool arguments
+  are validated once on a copy (deep-frozen in TS), so a caller mutating its object while a gate awaits approval
+  changes nothing, and Python's trajectory keeps its own copy. `wrapTool` validates foreign TS tools; Python
+  `Tool.replace(input_schema=)` keeps validation. A sink failure on a failed call is reported, never raised over
+  the call's own error (Python now matches TS). Python `emit` gives id-less events one shared id (TS already did).
+  A value nested past the stack is `unknown`, not a crash. Malformed judge verdicts are `unknown`. Node floor is
+  22.3 (`process.getBuiltinModule`).
+- Known cross-language differences, documented rather than fixed: integer-like object keys iterate first in JS,
+  so failure lists for `{"b":..,"1":..}` order differently; RE2 compile error wording differs between re2js and
+  google-re2 (status and code agree); the YAML parsers treat U+2028 and U+0085 in plain scalars differently and
+  word syntax errors differently (code, path and position rules agree); Python walks the whole value before
+  matching, so a value nested past ~1000 levels is `unknown` in Python even where TS (which only walks what a rule
+  reads) decides it. Open for the owner: `json_schema` and `jsonpath` read a string value as a JSON document; HITL
+  policies may want a non-coercing mode.
+
 ## Review log
 
-(filled in after the api-designer pass)
+- 2026-11-25 adversarial review round 1 (Python): fixed in c0bd3fd; TS parity in caa1887..6bdbbcf.
+- 2026-11-25 final adversarial review (both languages, ~4,500 differential matcher cases, 20,000 random floats for
+  JCS): 3 high, 6 medium, 10 low. Highs and mediums fixed except the string-as-JSON coercion (owner decision);
+  lows fixed or documented above.
 
 ## Build status
 
@@ -294,11 +315,11 @@ Kept current so a restart can resume (newest state, 2026-11-25).
 - [x] Python parity: matcher, JSONPath, RE2, folding, range, durations, JSON Schema interpreter, schema validation,
       strict YAML, ids/clock, canonical JSON/JCS, trajectory helpers, sink/span/trace, tools/middlewares, testing
 - [x] Conformance: ~600 vectors (matcher, semantics, valid/invalid schemas, YAML), runners in both languages
-- [x] Python tests 800, coverage 97%; pyright strict, mypy strict, ruff clean
-- [ ] TS tests to > 90% coverage (in progress)
+- [x] Python tests 866, coverage 97%; pyright strict, mypy strict, ruff clean
+- [x] TS tests to > 90% coverage (99%)
 - [x] Makefile (FOUNDATIONS 10.2), CI and release workflows (not run), release-please, hygiene files, CHANGELOG
 - [x] README quickstarts, docs/ MDX (index, quickstart, 4 concepts, 2 guides, 4 reference pages), every snippet runs
 - [x] Examples in both languages with no keys, output parity checked by `make examples`
 - [x] Feature-lead requests in `_work/core-requests.md` (all DONE)
-- [ ] Adversarial review, fixes, re-review
-- [ ] Full `make check` green
+- [x] Adversarial review (round 1 and a final round), fixes, regression tests in both languages
+- [x] Full `make check` green

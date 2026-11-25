@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.34.9",
-  "engines": { "node": ">=22" },
+  "engines": { "node": ">=22.3" },
   "scripts": {
     "codegen": "node scripts/codegen.mjs",
     "conformance": "node scripts/conformance.mjs"

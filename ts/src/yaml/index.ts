@@ -88,6 +88,7 @@ export function loadYaml<T = unknown>(text: string, options: LoadYamlOptions = {
   const docs = parsed;
   const lineStarts = [0];
   for (let i = 0; i < text.length; i++) if (text[i] === "\n") lineStarts.push(i + 1);
+  const lowSurrogates = new Map<number, Uint32Array>();
   const pos = (offset: number): SourcePosition => {
     let lo = 0;
     let hi = lineStarts.length - 1;
@@ -97,7 +98,22 @@ export function loadYaml<T = unknown>(text: string, options: LoadYamlOptions = {
       else hi = mid - 1;
     }
     const start = lineStarts[lo] as number;
-    return { line: lo + 1, column: Array.from(text.slice(start, offset)).length + 1 };
+    // Columns count code points: subtract the low surrogates of astral characters before `offset` on this line.
+    // Counted once per line and cached, so long one-line flow documents stay linear.
+    let lows = lowSurrogates.get(lo);
+    if (lows === undefined) {
+      const end = (lineStarts[lo + 1] as number | undefined) ?? text.length;
+      lows = new Uint32Array(end - start + 1);
+      for (let i = start; i < end; i++) {
+        const c = text.charCodeAt(i);
+        (lows as Uint32Array)[i - start + 1] =
+          ((lows as Uint32Array)[i - start] as number) +
+          (c >= 0xdc00 && c <= 0xdfff && i > start && (text.charCodeAt(i - 1) & 0xfc00) === 0xd800 ? 1 : 0);
+      }
+      lowSurrogates.set(lo, lows);
+    }
+    const units = offset - start;
+    return { line: lo + 1, column: units - ((lows[units] as number | undefined) ?? 0) + 1 };
   };
   const list = Array.isArray(docs) ? docs : [docs];
   if (list.length > 1) {

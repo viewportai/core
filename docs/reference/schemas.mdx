@@ -21,16 +21,6 @@ TypeScript types, ajv standalone validators (no runtime code generation, so they
 Vercel Edge) and pydantic v2 models are generated from these files by `scripts/codegen.mjs` and committed. The schema
 files ship in both packages: `@viewportai/core/schemas/trajectory/v1.json` and, in Python, `viewportai.core.schema.SCHEMAS`.
 
-```python tab="Python" tab-group="lang"
-from viewportai.core.schema import validate
+<include lang="python" meta='title="main.py" tab="Python" tab-group="lang"'>../../examples/python/schema_validation/main.py#budget-issues</include>
 
-issues = validate("budget/v1", {"tokns": 1000, "cost_usd": -1})
-assert [(i.path, i.code, i.suggestion) for i in issues] == [("cost_usd", "minimum", None), ("tokns", "unknown_key", "tokens")]
-```
-
-```ts tab="TypeScript"
-import { validate } from "@viewportai/core/schema";
-
-const issues = validate("budget/v1", { tokns: 1000, cost_usd: -1 });
-console.log(issues.map((i) => [i.path, i.code, i.suggestion])); // [["cost_usd", "minimum", undefined], ["tokns", "unknown_key", "tokens"]]
-```
+<include lang="ts" meta='title="main.ts" tab="TypeScript" tab-group="lang"'>../../examples/ts/schema-validation/main.ts#budget-issues</include>

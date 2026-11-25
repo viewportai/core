@@ -9,6 +9,7 @@
 
 import { SpecError } from "./errors.js";
 import type { ToolCallEvent, ToolDescriptor } from "./generated/types.js";
+import { isPlainObject } from "./json.js";
 import { compileJsonSchema } from "./jsonschema.js";
 import { formatPath, type PathSegment } from "./path.js";
 import { _scope, type SinkLike } from "./sink.js";
@@ -101,6 +102,12 @@ export interface DefineToolOptions<S, R> extends Omit<ToolDescriptor, "input_sch
    */
   input_schema: S;
   execute: (args: ArgsOf<S>, context: ToolContext) => R | Promise<R>;
+  /**
+   * `false` records and copies arguments but does not check them against `input_schema`, for a tool that turns
+   * bad arguments into a readable result itself (`not_found` with a hint). `execute` then gets whatever the model
+   * sent, so its `args` type is a hope, not a guarantee. Kept by later `wrapTool` calls. Default `true`.
+   */
+  validate?: boolean;
 }
 
 /** Validate arguments with core's JSON Schema interpreter: the same answers and messages as Python. */
@@ -112,14 +119,26 @@ function jsonSchemaParser(name: string, schema: Record<string, unknown>): ParseA
       { code: "core.tool_schema_invalid", subject: `${name} input_schema` },
     );
   return async (args) => {
-    const errors = compiled.validate(args);
+    // Copy first, then validate and freeze the copy: a caller mutating its object while a gate awaits an approval
+    // cannot change what the tool runs with or what the trajectory records.
+    const own = frozenCopy(args);
+    const errors = compiled.validate(own);
     if (errors.length > 0)
       throw new SpecError(
         errors.map((e) => ({ path: e.path, code: "tool_args_invalid", message: e.message })),
         { code: "core.tool_args_invalid", subject: `${name} arguments` },
       );
-    return args;
+    return own;
   };
+}
+
+/** A deep copy of plain data, frozen; anything else (class instances, functions) is kept as is. */
+function frozenCopy(v: unknown): unknown {
+  if (Array.isArray(v)) return Object.freeze(v.map(frozenCopy));
+  // fromEntries defines own properties, so a `__proto__` key stays data.
+  if (isPlainObject(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v)))
+    return Object.freeze(Object.fromEntries(Object.entries(v).map(([k, x]) => [k, frozenCopy(x)])));
+  return v;
 }
 
 /** A Standard Schema issue path step as a core path segment: numbers stay indexes, everything else is a key. */
@@ -148,10 +167,13 @@ const isStandard = (s: unknown): s is StandardJsonSchema =>
 export function defineTool<const S extends JsonSchemaObject | StandardJsonSchema, R>(
   options: DefineToolOptions<S, R>,
 ): Tool<InputOf<S>, Awaited<R>> {
-  const { execute, input_schema, ...descriptor } = options;
+  const { execute, input_schema, validate = true, ...descriptor } = options;
   let schema: Record<string, unknown>;
   let parseArgs: ParseArgs | undefined;
-  if (isStandard(input_schema)) {
+  if (!validate) {
+    schema = isStandard(input_schema) ? input_schema["~standard"].jsonSchema.input({ target: "draft-2020-12" }) : { ...input_schema };
+    parseArgs = async (args) => frozenCopy(args);
+  } else if (isStandard(input_schema)) {
     const std = input_schema["~standard"];
     schema = std.jsonSchema.input({ target: "draft-2020-12" });
     const validator = std.validate;
@@ -197,7 +219,9 @@ export function compose(...middlewares: ToolMiddleware[]): ToolMiddleware {
 export function wrapTool<A, R>(tool: Tool<A, R>, ...middlewares: ToolMiddleware[]): Tool<A, R> {
   const t = tool as Recorded;
   const raw = t[RAW] ?? t;
-  return recorded(compose(...middlewares)(raw), t[ORIGIN] ?? raw, t[PARSE]) as Tool<A, R>;
+  // A foreign tool (from an adapter) gets the same validation `defineTool` gives: gates must never see unchecked args.
+  const parse = t[PARSE] ?? (t[RAW] === undefined ? jsonSchemaParser(raw.name, raw.input_schema as Record<string, unknown>) : undefined);
+  return recorded(compose(...middlewares)(raw), t[ORIGIN] ?? raw, parse) as Tool<A, R>;
 }
 
 /** The call a `toolMiddleware` sees. */

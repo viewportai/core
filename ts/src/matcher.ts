@@ -126,6 +126,8 @@ const TYPO_CANDIDATES = MATCHER_OPERATORS.filter((o) => o.length >= 5);
 const normalizeKey = (k: string) => k.toLowerCase().replace(/[_-]/g, "");
 const BY_NORMALIZED: ReadonlyMap<string, MatcherOperator> = new Map(MATCHER_OPERATORS.map((o) => [normalizeKey(o), o]));
 const WELL_FORMED = "expected a well-formed string";
+const notJson = (v: unknown) => `expected JSON, got ${formatValue(v)}`;
+const NEEDS_ASYNC = "this matcher uses `judge`; call matchAsync() with a judge";
 
 // ---------------------------------------------------------------- results and judges
 
@@ -263,7 +265,7 @@ class Compiler {
           [...segs, k],
           "mixed_keys",
           "not an operator; an object that uses operators cannot also list fields (wrap fields in `fields`)",
-          OLD_NAMES[k] ?? didYouMean(k, MATCHER_OPERATORS),
+          (Object.hasOwn(OLD_NAMES, k) ? OLD_NAMES[k] : undefined) ?? didYouMean(k, MATCHER_OPERATORS),
         );
       }
       if (this.allowed)
@@ -296,7 +298,7 @@ class Compiler {
 
   /** A field-pattern key that is almost certainly a misspelled or renamed operator. `fields` skips this. */
   private suspicious(key: string, operand: unknown): { message: string; suggestion: string } | undefined {
-    const renamed = OLD_NAMES[key];
+    const renamed = Object.hasOwn(OLD_NAMES, key) ? OLD_NAMES[key] : undefined;
     if (renamed !== undefined && oldNameShape(key, operand)) {
       return {
         message: `"${key}" is a field pattern here, but its value looks like the operator "${renamed}"; to match a field named "${key}", use { fields: { ${key}: ... } }`,
@@ -622,8 +624,12 @@ function* evalOps(ops: Op[], v: Value, at: PathSegment[], out: Failures): Eval {
   const bad = (operator: string, s: "fail" | "unknown", message: string) => add(record(out, at, operator, s, message));
   let reportedMissing = false;
   for (const o of ops) {
-    if (v === MISSING && !LOGICAL.has(o.op)) {
-      if (!reportedMissing) bad("exists", "fail", "missing");
+    // NaN and Infinity are not JSON and compare false against everything, so `not: { lte: 100 }` would pass:
+    // every operator but `exists` is undecidable on them (and `not` of undecidable stays undecidable).
+    const nonFinite = typeof v === "number" && !Number.isFinite(v) && o.op !== "exists";
+    if ((v === MISSING || nonFinite) && !LOGICAL.has(o.op)) {
+      if (!reportedMissing)
+        v === MISSING ? bad("exists", "fail", "missing") : bad(o.op, "unknown", `${formatNumber(v as number)} is not a JSON number`);
       reportedMissing = true;
       continue;
     }
@@ -722,7 +728,7 @@ function* evalOps(ops: Op[], v: Value, at: PathSegment[], out: Failures): Eval {
       case "json_schema": {
         const doc = jsonDocument(v);
         if (!doc.ok) {
-          bad(o.op, "unknown", `expected JSON, got ${formatValue(v)}`);
+          bad(o.op, "unknown", notJson(v));
           break;
         }
         const errors = o.schema.validate(doc.value);
@@ -737,7 +743,7 @@ function* evalOps(ops: Op[], v: Value, at: PathSegment[], out: Failures): Eval {
       case "jsonpath": {
         const doc = jsonDocument(v);
         if (!doc.ok) {
-          bad(o.op, "unknown", `expected JSON, got ${formatValue(v)}`);
+          bad(o.op, "unknown", notJson(v));
           break;
         }
         for (const p of o.paths) {
@@ -774,6 +780,15 @@ function* evalOps(ops: Op[], v: Value, at: PathSegment[], out: Failures): Eval {
         if (sp.threshold !== undefined) request.threshold = sp.threshold;
         if (sp.options !== undefined) request.options = sp.options;
         const verdict: JudgeVerdict = yield { request };
+        // A judge is foreign code (often an LLM wrapper): `{ passed: "false" }` must not read as a pass.
+        if (
+          !isPlainObject(verdict) ||
+          typeof verdict.passed !== "boolean" ||
+          (verdict.score !== undefined && (typeof verdict.score !== "number" || !Number.isFinite(verdict.score)))
+        ) {
+          bad("judge", "unknown", `judge "${request.judge}" returned a malformed verdict`);
+          break;
+        }
         const ok = sp.threshold !== undefined && verdict.score !== undefined ? verdict.score >= sp.threshold : verdict.passed;
         if (!ok) {
           const score =
@@ -796,6 +811,13 @@ function jsonDocument(v: Value): { ok: true; value: unknown } | { ok: false } {
 
 // ---------------------------------------------------------------- public API
 
+/** A value nested past the stack is undecidable, never a crash and never a pass. Anything else is rethrown. */
+function tooDeep(err: unknown): MatchResult {
+  if (!(err instanceof RangeError)) throw err;
+  return result("unknown", [{ path: "", operator: "limit", status: "unknown", message: TOO_DEEP }]);
+}
+const TOO_DEEP = "the value is nested too deeply to evaluate";
+
 function result(status: MatchStatus, failures: Failures): MatchResult {
   const message =
     status === "pass"
@@ -814,17 +836,27 @@ class Compiled implements CompiledMatcher {
   ) {}
 
   match(value: unknown): MatchResult {
-    if (this.usesJudge) throw new ViewportError("core.matcher_async", "this matcher uses `judge`; call matchAsync() with a judge");
+    if (this.usesJudge) throw new ViewportError("core.matcher_async", NEEDS_ASYNC);
     const out: Failures = [];
-    const step = evalNode(this.root, value === undefined ? MISSING : value, [], out).next();
-    if (!step.done) throw new ViewportError("core.matcher_async", "this matcher uses `judge`; call matchAsync() with a judge");
+    let step: IteratorResult<{ request: Omit<JudgeRequest, "signal"> }, MatchStatus>;
+    try {
+      step = evalNode(this.root, value === undefined ? MISSING : value, [], out).next();
+    } catch (err) {
+      return tooDeep(err);
+    }
+    if (!step.done) throw new ViewportError("core.matcher_async", NEEDS_ASYNC);
     return result(step.value, out);
   }
 
   async matchAsync(value: unknown, options: MatchOptions = {}): Promise<MatchResult> {
     const out: Failures = [];
     const gen = evalNode(this.root, value === undefined ? MISSING : value, [], out);
-    let step = gen.next();
+    let step: IteratorResult<{ request: Omit<JudgeRequest, "signal"> }, MatchStatus>;
+    try {
+      step = gen.next();
+    } catch (err) {
+      return tooDeep(err);
+    }
     while (!step.done) {
       const { request } = step.value;
       const judges = options.judge;
@@ -840,7 +872,11 @@ class Compiled implements CompiledMatcher {
         });
       options.signal?.throwIfAborted();
       const verdict = await judge(options.signal ? { ...request, signal: options.signal } : request);
-      step = gen.next(verdict);
+      try {
+        step = gen.next(verdict);
+      } catch (err) {
+        return tooDeep(err);
+      }
     }
     return result(step.value, out);
   }

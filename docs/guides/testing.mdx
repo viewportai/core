@@ -17,79 +17,15 @@ Everything in core that varies between runs is injectable, and `viewportai.core.
 
 Pass the clock and ids to `trace()` and every span and tool inside uses them, so trajectories are byte-stable:
 
-```python tab="Python" tab-group="lang"
-import asyncio
+<include lang="python" meta='title="main.py" tab="Python" tab-group="lang"'>../../examples/python/testing_fakes/main.py#fakes</include>
 
-from viewportai.core import match, trace
-from viewportai.core.testing import FakeClock, SequentialIds, fake_tool, trajectory
+<include lang="ts" meta='title="main.ts" tab="TypeScript" tab-group="lang"'>../../examples/ts/testing-fakes/main.ts#fakes</include>
 
+In vitest, `expect.extend(matchers)` from `@viewportai/core/vitest` adds `toMatchSpec`, so a test reads
+`expect(output).toMatchSpec({ amount: { lte: 100 } })`. The example calls the same matcher directly, so it runs (and
+is checked) outside the vitest runner:
 
-async def test_refund_flow() -> None:
-    clock = FakeClock()
-
-    def slow_refund(args: dict[str, object], ctx: object) -> dict[str, str]:
-        clock.advance(120)
-        return {"refund_id": "R-1"}
-
-    lookup = fake_tool("lookup_order", [{"status": "delivered"}])
-    refund = fake_tool("issue_refund", slow_refund)
-
-    async with trace(clock=clock, ids=SequentialIds()) as t:
-        await lookup.execute({"order_id": "A-1"})
-        await refund.execute({"order_id": "A-1", "amount": 42.5})
-
-    assert [c.args for c in refund.calls] == [{"order_id": "A-1", "amount": 42.5}]
-    call = t.trajectory.tool_calls("issue_refund")[0]
-    assert (call.id, call.latency_ms) == ("evt_2", 120)
-    assert match({"result": {"refund_id": "R-1"}}, call)
-
-
-def test_builder() -> None:
-    t = trajectory().agent("support").model("m", usage={"input_tokens": 10}).tool("issue_refund", args={"amount": 5}).build()
-    assert t.tool_calls()[0].parent_id == "evt_1"
-
-
-asyncio.run(test_refund_flow())
-test_builder()
-```
-
-```ts tab="TypeScript"
-import { match, toolCalls, trace } from "@viewportai/core";
-import { FakeClock, fakeTool, SequentialIds, trajectory } from "@viewportai/core/testing";
-
-const clock = new FakeClock();
-const lookup = fakeTool("lookup_order", [{ status: "delivered" }]);
-const refund = fakeTool("issue_refund", () => {
-  clock.advance(120);
-  return { refund_id: "R-1" };
-});
-
-const { trajectory: t } = await trace(
-  async () => {
-    await lookup.execute({ order_id: "A-1" });
-    await refund.execute({ order_id: "A-1", amount: 42.5 });
-  },
-  { clock, ids: new SequentialIds() },
-);
-const call = toolCalls(t, "issue_refund")[0];
-console.log(call?.id, call?.latency_ms); // evt_2 120
-console.log(match({ result: { refund_id: "R-1" } }, call).passed); // true
-
-const built = trajectory().agent("support").model("m", { usage: { input_tokens: 10 } }).tool("issue_refund", { args: { amount: 5 } }).build();
-console.log(toolCalls(built)[0]?.parent_id); // evt_1
-```
-
-In vitest, `expect.extend(matchers)` from `@viewportai/core/vitest` adds `toMatchSpec`:
-
-```ts norun
-import { matchers } from "@viewportai/core/vitest";
-import { expect, test } from "vitest";
-
-expect.extend(matchers);
-test("refund args", () => {
-  expect({ amount: 42.5 }).toMatchSpec({ amount: { lte: 100 } });
-});
-```
+<include lang="ts" meta='title="main.ts"'>../../examples/ts/testing-matchers/main.ts#vitest-matcher</include>
 
 In pytest, a `MatchResult` is truthy only when it passes and its `repr` shows the failure message, so plain
 `assert match(spec, value)` gives a readable failure.

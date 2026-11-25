@@ -7,7 +7,10 @@ from viewportai.core import compile_matcher
 
 # An allowlist keeps judges and other expensive operators out of policies.
 dangerous = compile_matcher(
-    {"tool_name": {"glob": "shell_*"}, "args": {"command": {"any_of": [{"regex": "rm\\s+-rf"}, {"icontains": "drop table"}]}}},
+    {
+        "tool_name": {"glob": "shell_*"},
+        "args": {"command": {"any_of": [{"regex": "rm\\s+-rf"}, {"icontains": "drop table"}]}},
+    },
     operators=["glob", "any_of", "regex", "icontains"],
     at="rules[0].when",
 )

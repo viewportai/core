@@ -17,6 +17,8 @@ import { sha256Hex } from "./sha256.js";
 
 const CANONICAL_KEY = /^[a-z][a-z0-9_]*$/;
 
+const LONE = "string contains a lone surrogate";
+
 function invalid(code: string, path: string, message: string): ViewportError {
   return new ViewportError(code, `${path === "" ? "value" : path}: ${message}`, { details: { path } });
 }
@@ -38,7 +40,7 @@ function canon(v: unknown, path: string): string {
     return formatNumber(v);
   }
   if (typeof v === "string") {
-    if (hasLoneSurrogate(v)) throw bad("string contains a lone surrogate");
+    if (hasLoneSurrogate(v)) throw bad(LONE);
     return quote(v);
   }
   if (Array.isArray(v)) return `[${v.map((x, i) => canon(x, child(path, i))).join(",")}]`;
@@ -71,7 +73,7 @@ function jcsEncode(v: unknown, path: string): string {
     return formatNumber(v);
   }
   if (typeof v === "string") {
-    if (hasLoneSurrogate(v)) throw bad("string contains a lone surrogate");
+    if (hasLoneSurrogate(v)) throw bad(LONE);
     return quote(v);
   }
   if (Array.isArray(v)) return `[${v.map((x, i) => jcsEncode(x, child(path, i))).join(",")}]`;

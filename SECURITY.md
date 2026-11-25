@@ -1,10 +1,34 @@
 # Security policy
 
-Please report vulnerabilities privately through GitHub security advisories on `viewportai/core`, not in public
-issues. We aim to acknowledge reports within three working days.
+`@viewportai/core` and `viewport-core` are the shared runtime under every Viewport package: the matcher behind HITL
+policy conditions and Evals assertions, the JSON Schema interpreter that validates tool arguments, the strict YAML
+loader, tools and middlewares, and canonical JSON for receipts. A flaw that lets a gate pass when it should fail is
+a security issue here, even when it looks like an ordinary matching bug.
 
-In scope, because every Viewport package builds on these: a matcher that passes when it should fail or is
-undecidable (a fail-open in HITL policy conditions), regex or JSONPath inputs that take super-linear time, YAML that
-constructs objects, expands without bound or escapes the strict schema, JSON Schema `$ref` that reaches the network,
-canonical JSON or JCS digests that two different values share, and events from one async task or thread reaching
-another task's sink.
+## Reporting a vulnerability
+
+Please do not open a public issue.
+
+Report it privately through GitHub: open the **Security** tab of
+[github.com/viewportai/core](https://github.com/viewportai/core/security) and choose **Report a vulnerability**.
+If you can't use GitHub, email **hello@getviewport.com** with "security" in the subject.
+
+Include what you can: the affected version or commit, a description, steps or a proof of concept, and the impact
+you see. We acknowledge reports within 3 business days and keep you updated until a fix ships. We credit
+reporters in the release notes unless you prefer otherwise.
+
+## Supported versions
+
+Security fixes land on the latest minor release.
+
+## Scope
+
+In scope: a matcher or `json_schema` check that passes when it should fail or be undecidable (a fail-open in a HITL
+policy condition); tool arguments that reach a middleware or the tool unvalidated, or change after a gate approved
+them; regex, JSONPath, JSON Schema or YAML inputs that take super-linear time, exhaust memory or crash the process;
+YAML that constructs objects, sets a prototype, expands without bound or escapes the strict schema; a JSON Schema
+`$ref` that reaches the network; two different values that share a canonical JSON or JCS digest; events from one
+async task or thread reaching another task's sink.
+
+Out of scope by design: what your own judges, sinks and middlewares do with the data core hands them, and
+`json_schema` / `jsonpath` reading a string value as a JSON document (documented in the matcher reference).

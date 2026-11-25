@@ -228,3 +228,123 @@ describe("low: checkBudget rejects unknown keys", () => {
     expect((err as SpecError).issues.map((i) => [i.path, i.suggestion])).toEqual([["token", "tokens"]]);
   });
 });
+
+describe("round 2: YAML positions stay linear on long lines", () => {
+  it("loads an 80,000 item one-line flow sequence quickly, with code point columns", () => {
+    const text = `a: [${Array.from({ length: 80_000 }, (_, i) => i).join(", ")}]\n`;
+    const t0 = performance.now();
+    const doc = loadYaml(text);
+    expect(performance.now() - t0).toBeLessThan(3_000);
+    expect((doc.value as { a: number[] }).a).toHaveLength(80_000);
+    expect(loadYaml("x: [😀, b]\n").locate(["x", 1])).toEqual({ line: 1, column: 8 });
+  });
+});
+
+describe("round 2 (final review)", () => {
+  it("H1: a json_schema pattern on a lone surrogate is unknown, so a deny rule cannot be dodged", () => {
+    const rule = { args: { json_schema: { properties: { cmd: { pattern: "rm\\s+-rf" } }, required: ["cmd"] } } };
+    expect(match(rule, { args: { cmd: "rm -rf / \ud800" } }).status).toBe("unknown");
+    expect(match({ json_schema: { patternProperties: { "^admin": false } } }, { "admin\ud800": 1 }).status).toBe("unknown");
+  });
+
+  it("H2: the gate approves exactly what the tool runs with and the trajectory records", async () => {
+    const pay = defineTool({
+      name: "pay",
+      input_schema: { type: "object", properties: { amount: { type: "number" } }, required: ["amount"] },
+      execute: async ({ amount }) => amount,
+    });
+    let release: () => void = () => {};
+    const approval = new Promise<void>((r) => {
+      release = r;
+    });
+    const seen: number[] = [];
+    const gate = toolMiddleware(async (call, next) => {
+      seen.push((call.args as { amount: number }).amount);
+      await approval; // a human is deciding
+      return next();
+    });
+    const args = { amount: 5 };
+    const { result, trajectory } = await trace(async () => {
+      const running = wrapTool(pay, gate).execute(args);
+      args.amount = 1_000_000; // the caller changes its object while the gate waits
+      release();
+      return running;
+    });
+    expect(seen).toEqual([5]);
+    expect(result).toBe(5);
+    expect(toolCalls(trajectory)[0]?.args).toEqual({ amount: 5 });
+  });
+
+  it("H3: NaN and Infinity are unknown for every operator but exists, and never valid tool args", async () => {
+    expect(match({ amount: { gt: 1000 } }, { amount: Number.NaN }).status).toBe("unknown");
+    expect(match({ amount: { not: { lte: 100 } } }, { amount: Number.NaN }).status).toBe("unknown");
+    expect(match({ amount: { lte: 100 } }, { amount: Number.POSITIVE_INFINITY }).status).toBe("unknown");
+    expect(match({ json_schema: { type: "number", maximum: 100 } }, Number.NaN).status).toBe("unknown");
+    expect(match({ amount: { exists: true } }, { amount: Number.NaN }).status).toBe("pass");
+    const pay = defineTool({
+      name: "pay",
+      input_schema: { type: "object", properties: { amount: { type: "number", maximum: 100 } } },
+      execute: async () => "paid",
+    });
+    await specError(pay.execute({ amount: Number.NaN }));
+  });
+
+  it("M4: wrapTool validates a foreign tool's args with its JSON Schema", async () => {
+    const foreign = {
+      name: "pay",
+      input_schema: { type: "object", properties: { amount: { type: "number" } }, required: ["amount"] },
+      execute: async (args: unknown) => args,
+    };
+    const err = await specError(wrapTool(foreign).execute({ amount: "5000" }));
+    expect(err.code).toBe("core.tool_args_invalid");
+    expect(() => wrapTool({ ...foreign, input_schema: { type: "object", maximun: 1 } })).toThrow(SpecError);
+  });
+
+  it("M5: a value nested past the stack is unknown, not a crash", () => {
+    let deep: unknown = 1;
+    for (let i = 0; i < 200_000; i++) deep = [deep];
+    expect(match({ equals: 1 }, deep).status).toBe("unknown");
+  });
+
+  it("L10: prototype keys never produce a suggestion", () => {
+    let err: unknown;
+    try {
+      compileMatcher({ gt: 0, constructor: 1 });
+    } catch (e) {
+      err = e;
+    }
+    expect((err as SpecError).issues.every((i) => i.suggestion === undefined || typeof i.suggestion === "string")).toBe(true);
+    expect(JSON.stringify((err as SpecError).issues)).not.toContain("native code");
+  });
+
+  it("L18: a malformed judge verdict is unknown, never a pass", async () => {
+    const { matchAsync } = await import("../src/matcher.js");
+    const judge = async () => ({ passed: "false" }) as never;
+    const r = await matchAsync({ judge: { rubric: "polite" } }, "hi", { judge });
+    expect(r.status).toBe("unknown");
+  });
+});
+
+describe("validate: false (context built-ins)", () => {
+  it("records and freezes a copy of the args, keeps the schema, and does not check them", async () => {
+    const seen: unknown[] = [];
+    const schema = { type: "object", properties: { name: { type: "string" } }, required: ["name"] } as const;
+    const loadSkill = wrapTool(
+      defineTool({
+        name: "load_skill",
+        input_schema: schema,
+        validate: false,
+        execute: async (args) => {
+          seen.push(args);
+          return "not_found: did you mean 'refunds'?";
+        },
+      }),
+    );
+    const { result, trajectory } = await trace(() => loadSkill.execute({ name: 7 } as never));
+    expect(result).toBe("not_found: did you mean 'refunds'?");
+    expect(seen).toEqual([{ name: 7 }]);
+    expect(Object.isFrozen(seen[0])).toBe(true);
+    expect(toolCalls(trajectory)[0]?.args).toEqual({ name: 7 });
+    expect(loadSkill.input_schema).toEqual(schema);
+  });
+});

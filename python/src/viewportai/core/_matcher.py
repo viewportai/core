@@ -752,6 +752,14 @@ def _eval_ops(ops: tuple[_Op, ...], v: object, at: list[PathSegment], out: list[
                 bad("exists", "fail", "missing")
             reported_missing = True
             continue
+        # NaN and Infinity are not JSON and compare false against everything, so `not: {lte: 100}` would pass:
+        # every operator but `exists` is undecidable on them (and `not` of undecidable stays undecidable).
+        non_finite = is_number(v) and not math.isfinite(as_number(cast("int | float", v)))
+        if non_finite and o.op not in _LOGICAL and o.op != "exists":
+            if not reported_missing:
+                bad(o.op, "unknown", f"{format_number(cast('int | float', v))} is not a JSON number")
+            reported_missing = True
+            continue
         name = o.op
         if name == "equals":
             if not deep_equal(v, o.arg):
@@ -893,6 +901,18 @@ def _eval_ops(ops: tuple[_Op, ...], v: object, at: list[PathSegment], out: list[
                 options=spec.options,
             )
             verdict = yield request
+            # A judge is foreign code (often an LLM wrapper): `passed="false"` must not read as a pass.
+            if (
+                not isinstance(verdict, JudgeVerdict)  # pyright: ignore[reportUnnecessaryIsInstance]
+                or not isinstance(verdict.passed, bool)  # pyright: ignore[reportUnnecessaryIsInstance]
+                or (verdict.score is not None and not (is_number(verdict.score) and math.isfinite(verdict.score)))
+            ):
+                bad(
+                    "judge",
+                    "unknown",
+                    f'judge "{request.judge}" returned a malformed verdict',
+                )
+                continue
             ok = (
                 verdict.score >= spec.threshold
                 if spec.threshold is not None and verdict.score is not None
@@ -926,11 +946,13 @@ class CompiledMatcher:
         if self.uses_judge:
             raise ViewportError("core.matcher_async", "this matcher uses `judge`; call amatch() with a judge")
         out: list[MatchFailure] = []
-        gen = _eval_node(self._root, to_json_value(value), [], out)
         try:
+            gen = _eval_node(self._root, to_json_value(value), [], out)
             next(gen)
         except StopIteration as done:
             return MatchResult(cast("MatchStatus", done.value), tuple(out))
+        except RecursionError:
+            return _TOO_DEEP
         raise ViewportError(
             "core.matcher_async", "this matcher uses `judge`; call amatch() with a judge"
         )  # pragma: no cover
@@ -938,8 +960,8 @@ class CompiledMatcher:
     async def amatch(self, value: object, *, judge: Judge | Mapping[str, Judge] | None = None) -> MatchResult:
         """Match, awaiting the judge for every ``judge`` operator (in evaluation order)."""
         out: list[MatchFailure] = []
-        gen = _eval_node(self._root, to_json_value(value), [], out)
         try:
+            gen = _eval_node(self._root, to_json_value(value), [], out)
             request = next(gen)
             while True:
                 chosen = _pick_judge(judge, request.judge)
@@ -952,6 +974,15 @@ class CompiledMatcher:
                 request = gen.send(await chosen(request))
         except StopIteration as done:
             return MatchResult(cast("MatchStatus", done.value), tuple(out))
+        except RecursionError:
+            return _TOO_DEEP
+
+
+_TOO_DEEP: Final = MatchResult(
+    "unknown",
+    (MatchFailure(path="", status="unknown", operator="limit", message="the value is nested too deeply to evaluate"),),
+)
+"""A value nested past the stack is undecidable, never a crash and never a pass."""
 
 
 def _pick_judge(judge: Judge | Mapping[str, Judge] | None, name: str) -> Judge | None:

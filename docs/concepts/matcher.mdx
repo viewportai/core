@@ -12,29 +12,9 @@ A matcher is plain data, so a YAML case, a JSON policy and inline Python or Type
 - An object that mixes operators and field names is a load error. To match a field whose name is an operator, use
   `fields`: `{ fields: { is: "x" } }`.
 
-```python tab="Python" tab-group="lang"
-from viewportai.core import match
+<include lang="python" meta='title="main.py" tab="Python" tab-group="lang"'>../../examples/python/matcher_concepts/main.py#partial-patterns</include>
 
-call = {"tool_name": "issue_refund", "args": {"order_id": "A-1001", "amount": 42.5, "reason": "Damaged on arrival"}}
-
-assert match({"tool_name": "issue_refund"}, call)
-assert match({"args": {"order_id": {"regex": "^A-\\d+$"}, "amount": {"gt": 0, "lte": 100}}}, call)
-assert match({"args": {"reason": {"icontains": "DAMAGED"}, "note": {"exists": False}}}, call)
-assert match({"jsonpath": {"$.args.amount": {"is": "number"}}}, call)
-assert not match({"args": {"amount": {"lt": 10}}}, call)
-```
-
-```ts tab="TypeScript"
-import { match } from "@viewportai/core";
-
-const call = { tool_name: "issue_refund", args: { order_id: "A-1001", amount: 42.5, reason: "Damaged on arrival" } };
-
-console.log(match({ tool_name: "issue_refund" }, call).passed); // true
-console.log(match({ args: { order_id: { regex: "^A-\\d+$" }, amount: { gt: 0, lte: 100 } } }, call).passed); // true
-console.log(match({ args: { reason: { icontains: "DAMAGED" }, note: { exists: false } } }, call).passed); // true
-console.log(match({ jsonpath: { "$.args.amount": { is: "number" } } }, call).passed); // true
-console.log(match({ args: { amount: { lt: 10 } } }, call).passed); // false
-```
+<include lang="ts" meta='title="main.ts" tab="TypeScript" tab-group="lang"'>../../examples/ts/matcher-concepts/main.ts#partial-patterns</include>
 
 ## Tri-state results
 
@@ -59,57 +39,17 @@ condition into a field pattern that never matches.
 threads and tasks. Every problem is reported at once, with did-you-mean hints, and an optional allowlist of
 operators keeps, for example, `judge` out of policies.
 
-```python tab="Python" tab-group="lang"
-from viewportai.core import SpecError, compile_matcher
+<include lang="python" meta='title="main.py" tab="Python" tab-group="lang"'>../../examples/python/matcher_compile/main.py#compile-typo</include>
 
-try:
-    compile_matcher({"args": {"amount": {"lte": 100, "contans": "x"}}}, at="rules[0].when", file="policy.yaml")
-except SpecError as err:
-    print(err)
-    # policy.yaml is invalid (1 issue)
-    #   policy.yaml rules[0].when.args.amount.contans: not an operator; an object that uses operators cannot also list fields (wrap fields in `fields`). Did you mean "contains"?
-```
-
-```ts tab="TypeScript"
-import { compileMatcher, SpecError } from "@viewportai/core";
-
-try {
-  compileMatcher({ judge: { rubric: "polite" } }, { operators: ["equals", "regex"], at: "rules[0].when" });
-} catch (err) {
-  console.log((err as SpecError).issues[0]?.code); // operator_not_allowed
-}
-```
+<include lang="ts" meta='title="main.ts" tab="TypeScript" tab-group="lang"'>../../examples/ts/matcher-compile/main.ts#compile-allowlist</include>
 
 ## Judges
 
 The `judge` operator asks a grader you supply. Core ships no model code; Viewport Evals provides LLM judges. Specs
 that use `judge` need the async form (`amatch` in Python, `matchAsync` in TypeScript).
 
-```python tab="Python" tab-group="lang"
-import asyncio
+<include lang="python" meta='title="main.py" tab="Python" tab-group="lang"'>../../examples/python/matcher_judge/main.py#judge</include>
 
-from viewportai.core import JudgeRequest, JudgeVerdict, amatch
-
-
-async def polite(request: JudgeRequest) -> JudgeVerdict:
-    return JudgeVerdict(passed="please" in str(request.value).lower(), score=0.9)
-
-
-async def main() -> None:
-    result = await amatch({"reply": {"judge": {"rubric": "polite", "threshold": 0.8}}}, {"reply": "Please hold."}, judge=polite)
-    assert result.passed
-
-
-asyncio.run(main())
-```
-
-```ts tab="TypeScript"
-import { matchAsync } from "@viewportai/core";
-
-const result = await matchAsync({ reply: { judge: { rubric: "polite", threshold: 0.8 } } }, { reply: "Please hold." }, {
-  judge: async (request) => ({ passed: String(request.value).toLowerCase().includes("please"), score: 0.9 }),
-});
-console.log(result.passed); // true
-```
+<include lang="ts" meta='title="main.ts" tab="TypeScript" tab-group="lang"'>../../examples/ts/matcher-judge/main.ts#judge</include>
 
 Every operator is listed in the [operator reference](../reference/matcher-operators).

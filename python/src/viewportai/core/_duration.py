@@ -17,7 +17,8 @@ _DURATION: Final = re.compile(r"(0|[1-9][0-9]*)(ms|s|m|h|d)")
 def parse_duration(text: str, *, at: str = "", file: str | None = None) -> int:
     """Milliseconds for ``<integer><ms|s|m|h|d>``. Anything else raises ``SpecError`` (``core.duration_invalid``)."""
     m = _DURATION.fullmatch(text) if isinstance(text, str) else None  # pyright: ignore[reportUnnecessaryIsInstance]
-    ms = int(m.group(1)) * _UNITS[m.group(2)] if m else None
+    # More than 20 digits is past 2^53 anyway; checking first keeps int() under Python's 4300-digit limit.
+    ms = int(m.group(1)) * _UNITS[m.group(2)] if m and len(m.group(1)) <= 20 else None
     if ms is None or ms > MAX_SAFE_INTEGER:
         shown = quote(text) if isinstance(text, str) else repr(text)  # pyright: ignore[reportUnnecessaryIsInstance]
         raise SpecError(

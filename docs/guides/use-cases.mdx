@@ -1,0 +1,83 @@
+---
+title: Core in real use
+description: Four end-to-end programs built on core's primitives, each in TypeScript and Python, each run and checked in CI with no API keys.
+---
+
+Every program on this page lives in `examples/` and runs in CI with no API keys. The TypeScript and Python twins
+must print identical output, so what you read here is what both languages do.
+
+## Tamper-evident receipts
+
+An approval gate writes one receipt per decision. Each receipt is canonical JSON (integers only, so money is
+micro-USD) and chains the digest of the previous one, so editing any receipt breaks every digest after it. Tool
+arguments are user data with floats and any keys, so they are hashed with RFC 8785 JCS instead. Ids are ULIDs: they
+sort by time and stay unique.
+
+<include lang="ts" meta='title="main.ts" tab="TypeScript" tab-group="lang"'>../../examples/ts/receipts/main.ts#receipt</include>
+
+<include lang="python" meta='title="main.py" tab="Python" tab-group="lang"'>../../examples/python/receipts/main.py#receipt</include>
+
+Verifying the chain recomputes every digest and link:
+
+<include lang="ts" meta='title="main.ts" tab="TypeScript" tab-group="lang"'>../../examples/ts/receipts/main.ts#verify</include>
+
+<include lang="python" meta='title="main.py" tab="Python" tab-group="lang"'>../../examples/python/receipts/main.py#verify</include>
+
+<include lang="ts" meta='title="main.ts" tab="TypeScript" tab-group="lang"'>../../examples/ts/receipts/main.ts#use</include>
+
+<include lang="python" meta='title="main.py" tab="Python" tab-group="lang"'>../../examples/python/receipts/main.py#use</include>
+
+## A trajectory recorded from an agent run
+
+A plain tool-use loop: each turn emits a `model_call` event and runs the tool the model asked for. The model is
+scripted so the program needs no key; a real loop (or an adapter) emits the same events. `trace()` collects all of
+it into one trajectory, with a fake clock and readable ids so the output is stable.
+
+<include lang="ts" meta='title="main.ts" tab="TypeScript" tab-group="lang"'>../../examples/ts/agent-run/main.ts#agent</include>
+
+<include lang="python" meta='title="main.py" tab="Python" tab-group="lang"'>../../examples/python/agent_run/main.py#agent</include>
+
+Record the run, then assert on what happened: which tools ran in what order, whether the refund stayed within
+policy, and whether the run fit its token and latency budget.
+
+<include lang="ts" meta='title="main.ts" tab="TypeScript" tab-group="lang"'>../../examples/ts/agent-run/main.ts#assert</include>
+
+<include lang="python" meta='title="main.py" tab="Python" tab-group="lang"'>../../examples/python/agent_run/main.py#assert</include>
+
+## Testing a payment gate with fakes
+
+The code under test is a middleware that refuses charges over 100. A scripted fake tool stands in for the payment
+provider (one success, then a decline), and its `calls` log proves the gate stopped the large charge before the
+provider saw it.
+
+<include lang="ts" meta='title="main.ts" tab="TypeScript" tab-group="lang"'>../../examples/ts/tools-testing/main.ts#gate</include>
+
+<include lang="python" meta='title="main.py" tab="Python" tab-group="lang"'>../../examples/python/tools_testing/main.py#gate</include>
+
+<include lang="ts" meta='title="main.ts" tab="TypeScript" tab-group="lang"'>../../examples/ts/tools-testing/main.ts#run</include>
+
+<include lang="python" meta='title="main.py" tab="Python" tab-group="lang"'>../../examples/python/tools_testing/main.py#run</include>
+
+A policy check is only as good as its test, so the example also builds a trajectory by hand where a bad charge got
+through, and proves the check catches it:
+
+<include lang="ts" meta='title="main.ts" tab="TypeScript" tab-group="lang"'>../../examples/ts/tools-testing/main.ts#fixture</include>
+
+<include lang="python" meta='title="main.py" tab="Python" tab-group="lang"'>../../examples/python/tools_testing/main.py#fixture</include>
+
+## An approval that expires
+
+Every wait in Viewport goes through `clock.sleep`. In production that is a real timer; in a test, `FakeClock` runs
+fifteen minutes of waiting in microseconds. The losing timer is cancelled (an `AbortSignal` in TypeScript, task
+cancellation in Python), so nothing outlives the wait.
+
+<include lang="ts" meta='title="main.ts" tab="TypeScript" tab-group="lang"'>../../examples/ts/timed-wait/main.ts#wait</include>
+
+<include lang="python" meta='title="main.py" tab="Python" tab-group="lang"'>../../examples/python/timed_wait/main.py#wait</include>
+
+The test drives time. `FakeClock.pending` counts armed timers, so the test can wait until the code under test is
+actually sleeping before it moves the clock:
+
+<include lang="ts" meta='title="main.ts" tab="TypeScript" tab-group="lang"'>../../examples/ts/timed-wait/main.ts#drive</include>
+
+<include lang="python" meta='title="main.py" tab="Python" tab-group="lang"'>../../examples/python/timed_wait/main.py#drive</include>

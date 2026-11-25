@@ -94,8 +94,10 @@ class TestEmit:
             emit({"type": "tool_call", "tool_name": "x", "zz": 1})
             emit({"type": "brand_new", "a": 1})
         assert isinstance(got[0], ToolCallEvent)
-        assert got[0].to_dict() == {"type": "tool_call", "tool_name": "x", "zz": 1}
-        assert got[1].to_dict() == {"type": "brand_new", "a": 1}
+        # emit gives each event one id (as TypeScript does), so nested traces and every sink agree on it.
+        assert [e.id is not None and e.id.startswith("evt_") for e in got] == [True, True]
+        assert got[0].to_dict() == {"type": "tool_call", "tool_name": "x", "zz": 1, "id": got[0].id}
+        assert got[1].to_dict() == {"type": "brand_new", "a": 1, "id": got[1].id}
 
     def test_invalid_mapping_raises_validation_error(self) -> None:
         with with_sink(lambda e: None), pytest.raises(pydantic.ValidationError):
@@ -154,18 +156,18 @@ class TestSpan:
             {
                 "type": "tool_call",
                 "tool_name": "t",
-                "id": "evt_2",
+                "id": "evt_4",
                 "started_at": "2026-01-01T00:00:00.002Z",
                 "parent_id": "evt_1",
             },
         ]
         assert [e.to_dict() for e in sink.events] == [
-            {"type": "approval", "decision": "allow", "parent_id": "evt_1"},
-            {"type": "approval", "decision": "deny", "parent_id": None},
+            {"type": "approval", "decision": "allow", "parent_id": "evt_1", "id": "evt_2"},
+            {"type": "approval", "decision": "deny", "parent_id": None, "id": "evt_3"},
             {
                 "type": "tool_call",
                 "tool_name": "t",
-                "id": "evt_2",
+                "id": "evt_4",
                 "started_at": "2026-01-01T00:00:00.002Z",
                 "parent_id": "evt_1",
                 "result": {"ok": True},

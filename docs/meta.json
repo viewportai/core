@@ -11,6 +11,7 @@
     "---Guides---",
     "guides/writing-an-adapter",
     "guides/testing",
+    "guides/use-cases",
     "---Reference---",
     "reference/api",
     "reference/matcher-operators",

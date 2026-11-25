@@ -81,8 +81,14 @@ def is_unsafe_integer(v: object) -> bool:
 
 
 def _num(x: int | float) -> int | float:
-    # JavaScript holds every number as a double: integers beyond 2^53 compare as their nearest double.
-    return float(x) if isinstance(x, int) and abs(x) > MAX_SAFE_INTEGER else x
+    # JavaScript holds every number as a double: integers beyond 2^53 compare as their nearest double, and integers
+    # beyond the double range become Infinity (as `1e400` does in JavaScript) instead of raising OverflowError.
+    if isinstance(x, int) and abs(x) > MAX_SAFE_INTEGER:
+        try:
+            return float(x)
+        except OverflowError:
+            return math.inf if x > 0 else -math.inf
+    return x
 
 
 def as_number(x: int | float) -> int | float:
@@ -118,7 +124,7 @@ def format_number(n: int | float) -> str:
     if isinstance(n, int):
         if abs(n) <= MAX_SAFE_INTEGER:
             return str(n)
-        n = float(n)
+        n = _num(n)
     if math.isnan(n):
         return "NaN"
     if math.isinf(n):

@@ -6,7 +6,17 @@ and any event the middleware emits gets the call as its parent.
 
 import asyncio
 
-from viewportai.core import ApprovalEvent, ToolCall, ToolNext, ViewportError, emit, tool, tool_middleware, trace, wrap_tool
+from viewportai.core import (
+    ApprovalEvent,
+    ToolCall,
+    ToolNext,
+    ViewportError,
+    emit,
+    tool,
+    tool_middleware,
+    trace,
+    wrap_tool,
+)
 from viewportai.core.testing import FakeClock, SequentialIds, normalize
 
 

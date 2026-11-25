@@ -874,6 +874,119 @@
           "message": "schema evaluation exceeded 100000 steps"
         }
       ]
+    },
+    {
+      "name": "NaN is undecidable, never under a maximum",
+      "args": [
+        {
+          "type": "number",
+          "maximum": 100
+        },
+        {
+          "$special": "NaN"
+        }
+      ],
+      "result": [
+        {
+          "path": "",
+          "keyword": "limit",
+          "message": "NaN is not a JSON number"
+        }
+      ]
+    },
+    {
+      "name": "Infinity is undecidable",
+      "args": [
+        {
+          "not": {
+            "maximum": 100
+          }
+        },
+        {
+          "$special": "Infinity"
+        }
+      ],
+      "result": [
+        {
+          "path": "",
+          "keyword": "limit",
+          "message": "Infinity is not a JSON number"
+        }
+      ]
+    },
+    {
+      "name": "a pattern over a lone surrogate is undecidable",
+      "args": [
+        {
+          "properties": {
+            "cmd": {
+              "pattern": "rm\\s+-rf"
+            }
+          }
+        },
+        {
+          "cmd": "rm -rf / \ud800"
+        }
+      ],
+      "result": [
+        {
+          "path": "",
+          "keyword": "limit",
+          "message": "a pattern cannot test a string with a lone surrogate"
+        }
+      ]
+    },
+    {
+      "name": "patternProperties over a key with a lone surrogate is undecidable",
+      "args": [
+        {
+          "patternProperties": {
+            "^admin": false
+          }
+        },
+        {
+          "admin\ud800": 1
+        }
+      ],
+      "result": [
+        {
+          "path": "",
+          "keyword": "limit",
+          "message": "a pattern cannot test a string with a lone surrogate"
+        }
+      ]
+    },
+    {
+      "name": "a lone surrogate with no pattern to test is fine",
+      "args": [
+        {
+          "type": "string",
+          "maxLength": 3
+        },
+        "a\ud800"
+      ],
+      "result": []
+    },
+    {
+      "name": "a NaN bound is a load error",
+      "args": [
+        {
+          "maximum": {
+            "$special": "NaN"
+          }
+        },
+        1
+      ],
+      "error": {
+        "code": "schema_invalid",
+        "issues": [
+          {
+            "path": "maximum",
+            "code": "schema_invalid",
+            "message": "maximum must be a number"
+          }
+        ]
+      }
     }
   ]
 }

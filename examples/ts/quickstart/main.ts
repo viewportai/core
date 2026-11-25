@@ -1,4 +1,6 @@
-import { defineTool, match, toolCalls, trace } from "@viewportai/core";
+/** Record a tool call into a trajectory and assert on it. */
+// #region record-and-match
+import { defineTool, match, stableJson, toolCalls, trace } from "@viewportai/core";
 
 const issueRefund = defineTool({
   name: "issue_refund",
@@ -13,5 +15,7 @@ const issueRefund = defineTool({
 
 const { trajectory } = await trace(() => issueRefund.execute({ order_id: "A-1001", amount: 42.5 }));
 
-const result = match({ tool_name: "issue_refund", args: { amount: { lte: 100 } } }, toolCalls(trajectory)[0]);
-console.log(result.passed); // true
+const call = toolCalls(trajectory)[0];
+console.log(stableJson(call?.result)); // {"refund_id":"R-1001"}
+console.log(match({ tool_name: "issue_refund", args: { amount: { lte: 100 } } }, call).passed); // true
+// #endregion record-and-match

@@ -144,9 +144,9 @@ def deliver(sinks: tuple[SinkTarget, ...], event: Event, *, start: bool = False)
 
 
 def deliver_final(sinks: tuple[SinkTarget, ...], event: Event) -> None:
-    """Internal to core: the closing event of a span or tool call that succeeded. A sink failure here is logged
+    """Internal to core: the closing event of a span or tool call. A sink failure here is logged
     (``viewportai.core``) instead of raised, so a failing sink never turns a completed side effect into an error
-    that a caller would retry."""
+    that a caller would retry, and never replaces the error a failed call raised (a HITL denial stays a denial)."""
     try:
         deliver(sinks, event)
     except Exception:
@@ -186,8 +186,9 @@ def has_sink() -> bool:
 
 
 def emit(event: Event | Mapping[str, Any], *, sink: SinkLike | None = None) -> None:
-    """Emit an event to ``sink``, or to every sink in the ambient scope (innermost first). Fills ``parent_id`` from the
-    innermost open span when the event has none. A mapping is validated into its event model first.
+    """Emit an event to ``sink``, or to every sink in the ambient scope (innermost first). Gives an event without an
+    ``id`` one ``evt_`` id shared by every sink, and fills ``parent_id`` from the innermost open span when it has
+    none. A mapping is validated into its event model first.
 
     Every sink sees the event; then the first exception a sink raised is re-raised here.
     """
@@ -196,9 +197,13 @@ def emit(event: Event | Mapping[str, Any], *, sink: SinkLike | None = None) -> N
     if not sinks:
         return
     e = coerce_event(event)
+    update: dict[str, Any] = {}
+    if e.id is None:
+        # One id, so every sink and every nested trace agrees on it (TypeScript does the same).
+        update["id"] = (scope.ids or DEFAULT_IDS).next("evt")
     if scope.parent_id is not None and missing_parent(e):
-        e = e.model_copy(update={"parent_id": scope.parent_id})
-    deliver(sinks, e)
+        update["parent_id"] = scope.parent_id
+    deliver(sinks, e.model_copy(update=update) if update else e)
 
 
 def with_sink(sink: SinkLike) -> InScope:
@@ -300,10 +305,7 @@ class Span:
                 _LOG.warning("span %s: fields set on the span were invalid and dropped: %s", self._handle.id, err)
             else:
                 raise
-        if exc is None:
-            deliver_final(self._sinks, done)
-        else:
-            deliver(self._sinks, done)
+        deliver_final(self._sinks, done)
 
     async def __aenter__(self) -> SpanHandle:
         return self.__enter__()

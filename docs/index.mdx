@@ -19,23 +19,9 @@ It gives you five things, identical in Python and TypeScript:
 5. **Deterministic building blocks**: injectable clocks and ids, canonical JSON, RFC 8785 digests, strict YAML with
    source locations, and errors that say where and what.
 
-```python tab="Python" tab-group="lang"
-from viewportai.core import match
+<include lang="python" meta='title="main.py" tab="Python" tab-group="lang"'>../examples/python/overview/main.py#first-match</include>
 
-result = match({"tool_name": "issue_refund", "args": {"amount": {"lte": 100}}},
-               {"tool_name": "issue_refund", "args": {"order_id": "A-1001", "amount": 42.5}})
-assert result.passed
-```
-
-```ts tab="TypeScript"
-import { match } from "@viewportai/core";
-
-const result = match(
-  { tool_name: "issue_refund", args: { amount: { lte: 100 } } },
-  { tool_name: "issue_refund", args: { order_id: "A-1001", amount: 42.5 } },
-);
-console.log(result.passed); // true
-```
+<include lang="ts" meta='title="main.ts" tab="TypeScript" tab-group="lang"'>../examples/ts/overview/main.ts#first-match</include>
 
 Both languages pass the same 600+ conformance vectors in `spec/conformance`, so a matcher, a YAML file or a
 digest gives the same answer, the same failure path and the same message in either one.
