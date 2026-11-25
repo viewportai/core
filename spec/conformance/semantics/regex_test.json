@@ -1,0 +1,175 @@
+{
+  "fn": "regex_test",
+  "description": "RE2 semantics in both languages",
+  "cases": [
+    {
+      "args": [
+        "a+",
+        "",
+        [
+          "caaat",
+          "ct"
+        ]
+      ],
+      "result": [
+        true,
+        false
+      ]
+    },
+    {
+      "name": "\\w is ASCII only in RE2",
+      "args": [
+        "^\\w+$",
+        "",
+        [
+          "\u00e9t\u00e9"
+        ]
+      ],
+      "result": [
+        false
+      ]
+    },
+    {
+      "args": [
+        "^\\pL+$",
+        "",
+        [
+          "\u00e9t\u00e9"
+        ]
+      ],
+      "result": [
+        true
+      ]
+    },
+    {
+      "name": "case folding is Unicode-aware",
+      "args": [
+        "(?i)\u00e9",
+        "",
+        [
+          "\u00c9"
+        ]
+      ],
+      "result": [
+        true
+      ]
+    },
+    {
+      "name": "dot is one code point",
+      "args": [
+        "^.$",
+        "",
+        [
+          "\ud83d\ude00"
+        ]
+      ],
+      "result": [
+        true
+      ]
+    },
+    {
+      "name": "astral ranges",
+      "args": [
+        "^[\ud83d\ude00-\ud83d\ude4f]$",
+        "",
+        [
+          "\ud83d\ude03"
+        ]
+      ],
+      "result": [
+        true
+      ]
+    },
+    {
+      "name": "$ does not match before a trailing newline",
+      "args": [
+        "a$",
+        "",
+        [
+          "a\n"
+        ]
+      ],
+      "result": [
+        false
+      ]
+    },
+    {
+      "args": [
+        "a$",
+        "m",
+        [
+          "a\nb"
+        ]
+      ],
+      "result": [
+        true
+      ]
+    },
+    {
+      "name": "\\d is ASCII digits only",
+      "args": [
+        "\\d",
+        "",
+        [
+          "\u0663"
+        ]
+      ],
+      "result": [
+        false
+      ]
+    },
+    {
+      "name": "repeated flags are fine",
+      "args": [
+        "x",
+        "iims",
+        [
+          "X"
+        ]
+      ],
+      "result": [
+        true
+      ]
+    },
+    {
+      "args": [
+        "(?=a)",
+        "",
+        []
+      ],
+      "error": {
+        "code": "regex_invalid"
+      }
+    },
+    {
+      "args": [
+        "\\1",
+        "",
+        []
+      ],
+      "error": {
+        "code": "regex_invalid"
+      }
+    },
+    {
+      "args": [
+        "a",
+        "x",
+        []
+      ],
+      "error": {
+        "code": "regex_invalid"
+      }
+    },
+    {
+      "args": [
+        "(",
+        "",
+        []
+      ],
+      "error": {
+        "code": "regex_invalid"
+      }
+    }
+  ]
+}

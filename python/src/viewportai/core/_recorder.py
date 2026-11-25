@@ -1,0 +1,202 @@
+"""Building trajectories: the recorder sink adapters use, and the ``trace()`` scope most code uses. The twin of
+``recorder.ts``."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import replace
+from enum import Enum
+from typing import TYPE_CHECKING, Any, Final, Literal, Self, cast
+
+from ._generated import ErrorInfo, Event, Trajectory
+from ._sink import InScope, coerce_event, current_scope, resolve_sink
+from ._time import SYSTEM_CLOCK, Clock, IdGenerator, UlidIds, iso_timestamp, round_ms
+from ._trajectory import TRAJECTORY_SCHEMA_URL, to_error_info
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from types import TracebackType
+
+__all__ = ["MISSING", "Missing", "Trace", "TrajectoryRecorder", "trace"]
+
+
+class Missing(Enum):
+    """The type of ``MISSING``."""
+
+    MISSING = "MISSING"
+
+    def __repr__(self) -> str:
+        return "MISSING"
+
+
+MISSING: Final = Missing.MISSING
+"""Marks an argument that was not given, so an explicit ``None`` (JSON null) can still be recorded."""
+
+
+class TrajectoryRecorder:
+    """A Sink that collects events into a ``Trajectory`` and gives ``evt_`` ids to events without one. Use it directly
+    when translating a framework's callbacks or stream; otherwise prefer ``trace()``::
+
+        recorder = TrajectoryRecorder(input=prompt)
+        with with_sink(recorder):
+            run_agent(prompt)
+        trajectory = recorder.finish(output=answer)
+    """
+
+    __slots__ = ("_attributes", "_clock", "_events", "_ids", "_input", "id", "started_at")
+
+    def __init__(
+        self,
+        *,
+        input: object = MISSING,
+        attributes: Mapping[str, Any] | None = None,
+        clock: Clock | None = None,
+        ids: IdGenerator | None = None,
+    ) -> None:
+        self._clock: Clock = clock if clock is not None else SYSTEM_CLOCK
+        self._ids: IdGenerator = ids if ids is not None else UlidIds(clock=self._clock)
+        self.id: str = self._ids.next("trj")
+        """The trajectory id, ``trj_<ulid>``."""
+        self.started_at: float = self._clock.now()
+        """Epoch milliseconds when recording started."""
+        self._input = input
+        self._attributes = dict(attributes) if attributes is not None else None
+        self._events: list[Event] = []
+
+    def emit(self, event: Event | Mapping[str, Any], /) -> None:
+        """Record a finished event, giving it an ``evt_`` id when it has none."""
+        e = coerce_event(event)
+        self._events.append(e if e.id is not None else e.model_copy(update={"id": self._ids.next("evt")}))
+
+    @property
+    def events(self) -> Sequence[Event]:
+        """Events so far, in completion order (a live view)."""
+        return self._events
+
+    def finish(self, *, output: object = MISSING, error: BaseException | ErrorInfo | object = None) -> Trajectory:
+        """The trajectory so far, with ``$schema``, ``id``, ``started_at`` and ``latency_ms``. ``error`` is anything
+        raised, or an ``ErrorInfo``. Can be called more than once."""
+        data: dict[str, Any] = {
+            "$schema": TRAJECTORY_SCHEMA_URL,
+            "id": self.id,
+            "started_at": iso_timestamp(self.started_at),
+            "latency_ms": round_ms(self._clock.now() - self.started_at),
+        }
+        if self._input is not MISSING:
+            data["input"] = self._input
+        if output is not MISSING:
+            data["output"] = output
+        if error is not None:
+            data["error"] = _error_info(error)
+        if self._attributes is not None:
+            data["attributes"] = self._attributes
+        data["events"] = list(self._events)
+        return Trajectory.model_validate(data)
+
+
+def _error_info(error: object) -> ErrorInfo:
+    if isinstance(error, ErrorInfo):
+        return error
+    if not isinstance(error, Mapping):
+        return to_error_info(error)
+    info = cast("Mapping[str, object]", error)
+    if isinstance(info.get("type"), str) and isinstance(info.get("message"), str):
+        return ErrorInfo.model_validate(info)
+    return to_error_info(info)
+
+
+class Trace:
+    """A recording scope: ``with trace() as t:`` or ``async with trace() as t:``.
+
+    Inside the block every event emitted (by tools, spans, HITL gates, Context loaders) is recorded; events also reach
+    enclosing sinks. ``t.events`` is live, ``t.output`` can be set inside the block, and ``t.trajectory`` is the
+    finished trajectory after the block, even when it raised (the error is recorded as ``ErrorInfo`` and the
+    exception propagates unchanged). The scope carries ``clock`` and ``ids``, so spans and tools inside use them.
+    """
+
+    __slots__ = ("_attributes", "_clock", "_ids", "_input", "_recorder", "_scope", "_trajectory", "output")
+
+    def __init__(
+        self,
+        *,
+        input: object = MISSING,
+        attributes: Mapping[str, Any] | None = None,
+        clock: Clock | None = None,
+        ids: IdGenerator | None = None,
+    ) -> None:
+        self._input = input
+        self._attributes = attributes
+        self._clock = clock
+        self._ids = ids
+        self._recorder: TrajectoryRecorder | None = None
+        self._scope: InScope | None = None
+        self._trajectory: Trajectory | None = None
+        self.output: object = MISSING
+        """Recorded as ``trajectory.output`` when set (``None`` records JSON null)."""
+
+    @property
+    def recorder(self) -> TrajectoryRecorder:
+        """The recorder behind this trace. Raises ``RuntimeError`` before the block is entered."""
+        if self._recorder is None:
+            raise RuntimeError("trace() has not started; use it as `with trace() as t:`")
+        return self._recorder
+
+    @property
+    def events(self) -> Sequence[Event]:
+        """Events recorded so far, in completion order (a live view)."""
+        return self.recorder.events
+
+    @property
+    def trajectory(self) -> Trajectory:
+        """The finished trajectory after the block; inside the block, the trajectory so far."""
+        if self._trajectory is not None:
+            return self._trajectory
+        return self.recorder.finish(output=self.output)
+
+    def __enter__(self) -> Self:
+        if self._recorder is not None:
+            raise RuntimeError("a trace can be entered once; create a new trace() per with block")
+        outer = current_scope()
+        clock = self._clock if self._clock is not None else outer.clock
+        ids = self._ids if self._ids is not None else outer.ids
+        self._recorder = TrajectoryRecorder(input=self._input, attributes=self._attributes, clock=clock, ids=ids)
+        # Like trace.ts: a new recording scope with the recorder innermost; the enclosing span is not a parent.
+        scope = replace(outer, sinks=(resolve_sink(self._recorder), *outer.sinks), parent_id=None, recording=None)
+        self._scope = InScope(replace(scope, clock=clock, ids=ids))
+        self._scope.__enter__()
+        return self
+
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None
+    ) -> Literal[False]:
+        if self._scope is not None:
+            self._scope.__exit__()
+            self._scope = None
+        self._trajectory = self.recorder.finish(output=self.output, error=exc)
+        return False
+
+    async def __aenter__(self) -> Self:
+        return self.__enter__()
+
+    async def __aexit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None
+    ) -> Literal[False]:
+        return self.__exit__(exc_type, exc, tb)
+
+
+def trace(
+    *,
+    input: object = MISSING,
+    attributes: Mapping[str, Any] | None = None,
+    clock: Clock | None = None,
+    ids: IdGenerator | None = None,
+) -> Trace:
+    """Record everything emitted inside a block into a trajectory::
+
+        async with trace(input="refund A-1001") as t:
+            t.output = await agent.run("refund A-1001")
+        assert t.trajectory.tool_calls("issue_refund")
+
+    Pass ``FakeClock`` and ``SequentialIds`` (``viewportai.core.testing``) for deterministic snapshots.
+    """
+    return Trace(input=input, attributes=attributes, clock=clock, ids=ids)

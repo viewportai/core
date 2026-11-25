@@ -1,0 +1,262 @@
+{
+  "description": "judge operators run through amatch with a scripted judge",
+  "cases": [
+    {
+      "name": "judge passes",
+      "spec": {
+        "judge": {
+          "rubric": "polite"
+        }
+      },
+      "value": "thanks!",
+      "status": "pass",
+      "judge": [
+        {
+          "passed": true
+        }
+      ],
+      "judge_requests": [
+        {
+          "rubric": "polite",
+          "judge": "default",
+          "value": "thanks!",
+          "path": ""
+        }
+      ]
+    },
+    {
+      "name": "judge fails with reason",
+      "spec": {
+        "judge": {
+          "rubric": "polite"
+        }
+      },
+      "value": "no.",
+      "status": "fail",
+      "judge": [
+        {
+          "passed": false,
+          "reason": "curt"
+        }
+      ],
+      "failures": [
+        {
+          "path": "",
+          "operator": "judge",
+          "status": "fail",
+          "message": "judge \"default\" failed: curt"
+        }
+      ],
+      "message": "judge \"default\" failed: curt"
+    },
+    {
+      "name": "score decides over passed when threshold set",
+      "spec": {
+        "judge": {
+          "rubric": "polite",
+          "threshold": 0.5
+        }
+      },
+      "value": "hm",
+      "status": "fail",
+      "judge": [
+        {
+          "passed": true,
+          "score": 0.4
+        }
+      ],
+      "failures": [
+        {
+          "path": "",
+          "operator": "judge",
+          "status": "fail",
+          "message": "judge \"default\" failed (score 0.4 < 0.5)"
+        }
+      ],
+      "message": "judge \"default\" failed (score 0.4 < 0.5)"
+    },
+    {
+      "name": "score above threshold",
+      "spec": {
+        "judge": {
+          "rubric": "r",
+          "threshold": 0.5,
+          "judge": "strict",
+          "options": {
+            "model": "m"
+          }
+        }
+      },
+      "value": "x",
+      "status": "pass",
+      "judge": [
+        {
+          "passed": false,
+          "score": 0.5
+        }
+      ],
+      "judge_requests": [
+        {
+          "rubric": "r",
+          "judge": "strict",
+          "value": "x",
+          "path": "",
+          "threshold": 0.5,
+          "options": {
+            "model": "m"
+          }
+        }
+      ]
+    },
+    {
+      "name": "score without threshold",
+      "spec": {
+        "judge": {
+          "rubric": "r"
+        }
+      },
+      "value": "x",
+      "status": "fail",
+      "judge": [
+        {
+          "passed": false,
+          "score": 0.9
+        }
+      ],
+      "failures": [
+        {
+          "path": "",
+          "operator": "judge",
+          "status": "fail",
+          "message": "judge \"default\" failed (score 0.9)"
+        }
+      ],
+      "message": "judge \"default\" failed (score 0.9)"
+    },
+    {
+      "name": "judge on a nested field",
+      "spec": {
+        "reply": {
+          "judge": {
+            "rubric": "r"
+          }
+        }
+      },
+      "value": {
+        "reply": "hi"
+      },
+      "status": "pass",
+      "judge": [
+        {
+          "passed": true
+        }
+      ],
+      "judge_requests": [
+        {
+          "rubric": "r",
+          "judge": "default",
+          "value": "hi",
+          "path": "reply"
+        }
+      ]
+    },
+    {
+      "name": "two judges in order",
+      "spec": {
+        "all_of": [
+          {
+            "judge": {
+              "rubric": "a"
+            }
+          },
+          {
+            "judge": {
+              "rubric": "b"
+            }
+          }
+        ]
+      },
+      "value": "x",
+      "status": "fail",
+      "judge": [
+        {
+          "passed": true
+        },
+        {
+          "passed": false
+        }
+      ],
+      "failures": [
+        {
+          "path": "",
+          "operator": "judge",
+          "status": "fail",
+          "message": "judge \"default\" failed"
+        }
+      ],
+      "message": "judge \"default\" failed"
+    },
+    {
+      "name": "judge needs rubric",
+      "spec": {
+        "judge": {}
+      },
+      "issues": [
+        {
+          "path": "judge.rubric",
+          "code": "required",
+          "message": "missing"
+        }
+      ]
+    },
+    {
+      "name": "threshold out of range",
+      "spec": {
+        "judge": {
+          "rubric": "r",
+          "threshold": 2
+        }
+      },
+      "issues": [
+        {
+          "path": "judge.threshold",
+          "code": "maximum",
+          "message": "expected <= 1"
+        }
+      ]
+    },
+    {
+      "name": "judge unknown key with suggestion",
+      "spec": {
+        "judge": {
+          "rubric": "r",
+          "treshold": 0.5
+        }
+      },
+      "issues": [
+        {
+          "path": "judge.treshold",
+          "code": "unknown_key",
+          "message": "unknown key",
+          "suggestion": "threshold"
+        }
+      ]
+    },
+    {
+      "name": "empty judge name",
+      "spec": {
+        "judge": {
+          "rubric": "r",
+          "judge": ""
+        }
+      },
+      "issues": [
+        {
+          "path": "judge.judge",
+          "code": "min_length",
+          "message": "expected at least 1 character"
+        }
+      ]
+    }
+  ]
+}

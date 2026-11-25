@@ -1,0 +1,17 @@
+{
+  "description": "event missing type",
+  "document": {
+    "events": [
+      {
+        "name": "a"
+      }
+    ]
+  },
+  "issues": [
+    {
+      "path": "events[0].type",
+      "code": "required",
+      "message": "missing"
+    }
+  ]
+}

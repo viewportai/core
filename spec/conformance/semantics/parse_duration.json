@@ -1,0 +1,106 @@
+{
+  "fn": "parse_duration",
+  "description": "Durations in authored documents",
+  "cases": [
+    {
+      "args": [
+        "500ms"
+      ],
+      "result": 500
+    },
+    {
+      "args": [
+        "30s"
+      ],
+      "result": 30000
+    },
+    {
+      "args": [
+        "5m"
+      ],
+      "result": 300000
+    },
+    {
+      "args": [
+        "4h"
+      ],
+      "result": 14400000
+    },
+    {
+      "args": [
+        "7d"
+      ],
+      "result": 604800000
+    },
+    {
+      "args": [
+        "0s"
+      ],
+      "result": 0
+    },
+    {
+      "args": [
+        "1.5s"
+      ],
+      "error": {
+        "code": "core.duration_invalid",
+        "issues": [
+          {
+            "path": "",
+            "code": "duration_invalid",
+            "message": "expected a duration like 500ms, 30s, 5m, 4h or 7d, got \"1.5s\""
+          }
+        ]
+      }
+    },
+    {
+      "args": [
+        "05s"
+      ],
+      "error": {
+        "code": "core.duration_invalid"
+      }
+    },
+    {
+      "args": [
+        "5 s"
+      ],
+      "error": {
+        "code": "core.duration_invalid"
+      }
+    },
+    {
+      "args": [
+        "5"
+      ],
+      "error": {
+        "code": "core.duration_invalid"
+      }
+    },
+    {
+      "args": [
+        "5S"
+      ],
+      "error": {
+        "code": "core.duration_invalid"
+      }
+    },
+    {
+      "name": "beyond 2^53 ms",
+      "args": [
+        "104249991375d"
+      ],
+      "error": {
+        "code": "core.duration_invalid"
+      }
+    },
+    {
+      "args": [
+        "-1s"
+      ],
+      "error": {
+        "code": "core.duration_invalid"
+      }
+    }
+  ]
+}

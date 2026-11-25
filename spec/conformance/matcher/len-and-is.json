@@ -1,0 +1,263 @@
+{
+  "description": "len counts code points, items or keys; is checks JSON types",
+  "cases": [
+    {
+      "name": "len of string in code points",
+      "spec": {
+        "len": 1
+      },
+      "value": "😀",
+      "status": "pass"
+    },
+    {
+      "name": "len of combining sequence counts code points",
+      "spec": {
+        "len": 2
+      },
+      "value": "é",
+      "status": "pass"
+    },
+    {
+      "name": "len range",
+      "spec": {
+        "len": {
+          "min": 1,
+          "max": 3
+        }
+      },
+      "value": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "len",
+          "status": "fail",
+          "message": "expected length 1..3, got 4"
+        }
+      ],
+      "message": "expected length 1..3, got 4"
+    },
+    {
+      "name": "len of object counts keys",
+      "spec": {
+        "len": {
+          "max": 1
+        }
+      },
+      "value": {
+        "a": 1,
+        "b": 2
+      },
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "len",
+          "status": "fail",
+          "message": "expected length <= 1, got 2"
+        }
+      ],
+      "message": "expected length <= 1, got 2"
+    },
+    {
+      "name": "len min only",
+      "spec": {
+        "len": {
+          "min": 1
+        }
+      },
+      "value": [],
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "len",
+          "status": "fail",
+          "message": "expected length >= 1, got 0"
+        }
+      ],
+      "message": "expected length >= 1, got 0"
+    },
+    {
+      "name": "len on number is undecidable",
+      "spec": {
+        "len": 1
+      },
+      "value": 5,
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "len",
+          "status": "unknown",
+          "message": "expected a string, array or object, got 5"
+        }
+      ],
+      "message": "expected a string, array or object, got 5 (undecidable)"
+    },
+    {
+      "name": "is integer accepts 1.0",
+      "spec": {
+        "is": "integer"
+      },
+      "value": 1,
+      "status": "pass"
+    },
+    {
+      "name": "is integer rejects 1.5",
+      "spec": {
+        "is": "integer"
+      },
+      "value": 1.5,
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "is",
+          "status": "fail",
+          "message": "expected integer, got number"
+        }
+      ],
+      "message": "expected integer, got number"
+    },
+    {
+      "name": "is number rejects boolean",
+      "spec": {
+        "is": "number"
+      },
+      "value": true,
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "is",
+          "status": "fail",
+          "message": "expected number, got boolean"
+        }
+      ],
+      "message": "expected number, got boolean"
+    },
+    {
+      "name": "is boolean",
+      "spec": {
+        "is": "boolean"
+      },
+      "value": false,
+      "status": "pass"
+    },
+    {
+      "name": "is null",
+      "spec": {
+        "is": "null"
+      },
+      "value": null,
+      "status": "pass"
+    },
+    {
+      "name": "is object rejects array",
+      "spec": {
+        "is": "object"
+      },
+      "value": [],
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "is",
+          "status": "fail",
+          "message": "expected object, got array"
+        }
+      ],
+      "message": "expected object, got array"
+    },
+    {
+      "name": "is array",
+      "spec": {
+        "is": "array"
+      },
+      "value": [],
+      "status": "pass"
+    },
+    {
+      "name": "is string on missing",
+      "spec": {
+        "a": {
+          "is": "string"
+        }
+      },
+      "value": {},
+      "status": "fail",
+      "failures": [
+        {
+          "path": "a",
+          "operator": "exists",
+          "status": "fail",
+          "message": "missing"
+        }
+      ],
+      "message": "a: missing"
+    },
+    {
+      "name": "is with unknown type",
+      "spec": {
+        "is": "int"
+      },
+      "issues": [
+        {
+          "path": "is",
+          "code": "enum",
+          "message": "expected one of \"string\", \"number\", \"integer\", \"boolean\", \"object\", \"array\", \"null\""
+        }
+      ]
+    },
+    {
+      "name": "len with min greater than max",
+      "spec": {
+        "len": {
+          "min": 3,
+          "max": 1
+        }
+      },
+      "issues": [
+        {
+          "path": "len",
+          "code": "range_order",
+          "message": "min must be <= max"
+        }
+      ]
+    },
+    {
+      "name": "len with negative",
+      "spec": {
+        "len": -1
+      },
+      "issues": [
+        {
+          "path": "len",
+          "code": "minimum",
+          "message": "expected >= 0"
+        }
+      ]
+    },
+    {
+      "name": "len with unknown key",
+      "spec": {
+        "len": {
+          "mn": 1
+        }
+      },
+      "issues": [
+        {
+          "path": "len.mn",
+          "code": "unknown_key",
+          "message": "unknown key"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "fn": "code_point_length",
+  "description": "String length is Unicode code points",
+  "cases": [
+    {
+      "args": [
+        "abc"
+      ],
+      "result": 3
+    },
+    {
+      "args": [
+        "\ud83d\ude00"
+      ],
+      "result": 1
+    },
+    {
+      "args": [
+        "e\u0301"
+      ],
+      "result": 2
+    },
+    {
+      "args": [
+        ""
+      ],
+      "result": 0
+    },
+    {
+      "args": [
+        "\u4e2d\u6587"
+      ],
+      "result": 2
+    }
+  ]
+}

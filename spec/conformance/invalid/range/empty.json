@@ -1,0 +1,11 @@
+{
+  "description": "empty",
+  "document": {},
+  "issues": [
+    {
+      "path": "",
+      "code": "min_properties",
+      "message": "expected at least 1 key"
+    }
+  ]
+}

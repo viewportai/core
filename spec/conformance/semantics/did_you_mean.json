@@ -1,0 +1,57 @@
+{
+  "fn": "did_you_mean",
+  "description": "Closest candidate within 2 and less than half the key's length",
+  "cases": [
+    {
+      "args": [
+        "contans",
+        [
+          "contains",
+          "equals"
+        ]
+      ],
+      "result": "contains"
+    },
+    {
+      "name": "too short for a suggestion",
+      "args": [
+        "mn",
+        [
+          "min",
+          "max"
+        ]
+      ],
+      "result": null
+    },
+    {
+      "args": [
+        "tresh",
+        [
+          "threshold"
+        ]
+      ],
+      "result": null
+    },
+    {
+      "args": [
+        "eqauls",
+        [
+          "equals",
+          "exists"
+        ]
+      ],
+      "result": "equals"
+    },
+    {
+      "name": "ties go to the first sorted",
+      "args": [
+        "abcd",
+        [
+          "abce",
+          "abcf"
+        ]
+      ],
+      "result": "abce"
+    }
+  ]
+}

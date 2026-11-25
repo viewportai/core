@@ -1,0 +1,224 @@
+{
+  "description": "RE2 search, unanchored, flags i m s",
+  "cases": [
+    {
+      "name": "unanchored search",
+      "spec": {
+        "regex": "\\d{4}"
+      },
+      "value": "order 1001",
+      "status": "pass"
+    },
+    {
+      "name": "anchored by the pattern",
+      "spec": {
+        "regex": "^\\d+$"
+      },
+      "value": "order 1001",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "regex",
+          "status": "fail",
+          "message": "expected to match /^\\d+$/, got \"order 1001\""
+        }
+      ],
+      "message": "expected to match /^\\d+$/, got \"order 1001\""
+    },
+    {
+      "name": "case flag",
+      "spec": {
+        "regex": {
+          "pattern": "REFUND",
+          "flags": "i"
+        }
+      },
+      "value": "refund",
+      "status": "pass"
+    },
+    {
+      "name": "multiline flag",
+      "spec": {
+        "regex": {
+          "pattern": "^b$",
+          "flags": "m"
+        }
+      },
+      "value": "a\nb\nc",
+      "status": "pass"
+    },
+    {
+      "name": "no multiline by default",
+      "spec": {
+        "regex": "^b$"
+      },
+      "value": "a\nb\nc",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "regex",
+          "status": "fail",
+          "message": "expected to match /^b$/, got \"a\\nb\\nc\""
+        }
+      ],
+      "message": "expected to match /^b$/, got \"a\\nb\\nc\""
+    },
+    {
+      "name": "dot does not match newline by default",
+      "spec": {
+        "regex": "a.b"
+      },
+      "value": "a\nb",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "regex",
+          "status": "fail",
+          "message": "expected to match /a.b/, got \"a\\nb\""
+        }
+      ],
+      "message": "expected to match /a.b/, got \"a\\nb\""
+    },
+    {
+      "name": "s flag lets dot match newline",
+      "spec": {
+        "regex": {
+          "pattern": "a.b",
+          "flags": "s"
+        }
+      },
+      "value": "a\nb",
+      "status": "pass"
+    },
+    {
+      "name": "dot matches one astral code point",
+      "spec": {
+        "regex": "^.$"
+      },
+      "value": "😀",
+      "status": "pass"
+    },
+    {
+      "name": "unicode class",
+      "spec": {
+        "regex": "^\\p{Greek}+$"
+      },
+      "value": "αβ",
+      "status": "pass"
+    },
+    {
+      "name": "regex on number is undecidable",
+      "spec": {
+        "regex": "1"
+      },
+      "value": 1,
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "regex",
+          "status": "unknown",
+          "message": "expected a string, got 1"
+        }
+      ],
+      "message": "expected a string, got 1 (undecidable)"
+    },
+    {
+      "name": "failure message shows pattern and flags",
+      "spec": {
+        "regex": {
+          "pattern": "x+",
+          "flags": "is"
+        }
+      },
+      "value": "y",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "regex",
+          "status": "fail",
+          "message": "expected to match /x+/is, got \"y\""
+        }
+      ],
+      "message": "expected to match /x+/is, got \"y\""
+    },
+    {
+      "name": "lookahead is rejected",
+      "spec": {
+        "regex": "a(?=b)"
+      },
+      "issues": [
+        {
+          "path": "regex",
+          "code": "regex_invalid"
+        }
+      ]
+    },
+    {
+      "name": "backreference is rejected",
+      "spec": {
+        "regex": "(a)\\1"
+      },
+      "issues": [
+        {
+          "path": "regex",
+          "code": "regex_invalid"
+        }
+      ]
+    },
+    {
+      "name": "bad flags",
+      "spec": {
+        "regex": {
+          "pattern": "a",
+          "flags": "g"
+        }
+      },
+      "issues": [
+        {
+          "path": "regex",
+          "code": "regex_invalid",
+          "message": "invalid flags \"g\": use i, m, s"
+        }
+      ]
+    },
+    {
+      "name": "regex object needs pattern",
+      "spec": {
+        "regex": {
+          "flag": "i"
+        }
+      },
+      "issues": [
+        {
+          "path": "regex.flag",
+          "code": "unknown_key",
+          "message": "unknown key",
+          "suggestion": "flags"
+        },
+        {
+          "path": "regex.pattern",
+          "code": "required",
+          "message": "missing"
+        }
+      ]
+    },
+    {
+      "name": "regex wrong type",
+      "spec": {
+        "regex": 3
+      },
+      "issues": [
+        {
+          "path": "regex",
+          "code": "type",
+          "message": "expected string or object, got number"
+        }
+      ]
+    }
+  ]
+}

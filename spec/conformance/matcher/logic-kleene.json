@@ -1,0 +1,300 @@
+{
+  "description": "any_of, all_of, not with three-valued logic",
+  "cases": [
+    {
+      "name": "any_of pass",
+      "spec": {
+        "any_of": [
+          1,
+          2
+        ]
+      },
+      "value": 2,
+      "status": "pass"
+    },
+    {
+      "name": "any_of fail",
+      "spec": {
+        "any_of": [
+          1,
+          2
+        ]
+      },
+      "value": 3,
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "any_of",
+          "status": "fail",
+          "message": "expected to match any of 2 matchers, got 3"
+        }
+      ],
+      "message": "expected to match any of 2 matchers, got 3"
+    },
+    {
+      "name": "any_of unknown beats fail",
+      "spec": {
+        "any_of": [
+          {
+            "gt": 1
+          },
+          "x"
+        ]
+      },
+      "value": "y",
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "any_of",
+          "status": "unknown",
+          "message": "expected to match any of 2 matchers, got \"y\""
+        }
+      ],
+      "message": "expected to match any of 2 matchers, got \"y\" (undecidable)"
+    },
+    {
+      "name": "any_of pass beats unknown",
+      "spec": {
+        "any_of": [
+          {
+            "gt": 1
+          },
+          "y"
+        ]
+      },
+      "value": "y",
+      "status": "pass"
+    },
+    {
+      "name": "all_of pass",
+      "spec": {
+        "all_of": [
+          {
+            "gt": 1
+          },
+          {
+            "lt": 3
+          }
+        ]
+      },
+      "value": 2,
+      "status": "pass"
+    },
+    {
+      "name": "all_of fail beats unknown",
+      "spec": {
+        "all_of": [
+          {
+            "gt": 1
+          },
+          {
+            "equals": 5
+          }
+        ]
+      },
+      "value": "x",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "gt",
+          "status": "unknown",
+          "message": "expected a number, got \"x\""
+        },
+        {
+          "path": "",
+          "operator": "equals",
+          "status": "fail",
+          "message": "expected 5, got \"x\""
+        }
+      ],
+      "message": "expected a number, got \"x\" (undecidable)\nexpected 5, got \"x\""
+    },
+    {
+      "name": "all_of unknown",
+      "spec": {
+        "all_of": [
+          {
+            "gt": 1
+          },
+          {
+            "is": "string"
+          }
+        ]
+      },
+      "value": "x",
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "gt",
+          "status": "unknown",
+          "message": "expected a number, got \"x\""
+        }
+      ],
+      "message": "expected a number, got \"x\" (undecidable)"
+    },
+    {
+      "name": "not swaps pass",
+      "spec": {
+        "not": 1
+      },
+      "value": 1,
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "not",
+          "status": "fail",
+          "message": "expected not to match 1, got 1"
+        }
+      ],
+      "message": "expected not to match 1, got 1"
+    },
+    {
+      "name": "not swaps fail",
+      "spec": {
+        "not": 1
+      },
+      "value": 2,
+      "status": "pass"
+    },
+    {
+      "name": "not keeps unknown",
+      "spec": {
+        "not": {
+          "gt": 1
+        }
+      },
+      "value": "x",
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "not",
+          "status": "unknown",
+          "message": "cannot decide {\"gt\":1} for \"x\""
+        }
+      ],
+      "message": "cannot decide {\"gt\":1} for \"x\" (undecidable)"
+    },
+    {
+      "name": "operator object is AND",
+      "spec": {
+        "is": "string",
+        "starts_with": "a",
+        "ends_with": "z"
+      },
+      "value": "abc",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "ends_with",
+          "status": "fail",
+          "message": "expected to end with \"z\", got \"abc\""
+        }
+      ],
+      "message": "expected to end with \"z\", got \"abc\""
+    },
+    {
+      "name": "field pattern AND keeps worst",
+      "spec": {
+        "a": {
+          "gt": 1
+        },
+        "b": 1
+      },
+      "value": {
+        "a": "x",
+        "b": 2
+      },
+      "status": "fail",
+      "failures": [
+        {
+          "path": "a",
+          "operator": "gt",
+          "status": "unknown",
+          "message": "expected a number, got \"x\""
+        },
+        {
+          "path": "b",
+          "operator": "equals",
+          "status": "fail",
+          "message": "expected 1, got 2"
+        }
+      ],
+      "message": "a: expected a number, got \"x\" (undecidable)\nb: expected 1, got 2"
+    },
+    {
+      "name": "field pattern unknown only",
+      "spec": {
+        "a": {
+          "gt": 1
+        },
+        "b": 1
+      },
+      "value": {
+        "a": "x",
+        "b": 1
+      },
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "a",
+          "operator": "gt",
+          "status": "unknown",
+          "message": "expected a number, got \"x\""
+        }
+      ],
+      "message": "a: expected a number, got \"x\" (undecidable)"
+    },
+    {
+      "name": "nested not any_of",
+      "spec": {
+        "not": {
+          "any_of": [
+            {
+              "contains": "rm -rf"
+            },
+            {
+              "contains": "drop table"
+            }
+          ]
+        }
+      },
+      "value": "ls -la",
+      "status": "pass"
+    },
+    {
+      "name": "empty any_of",
+      "spec": {
+        "any_of": []
+      },
+      "issues": [
+        {
+          "path": "any_of",
+          "code": "min_items",
+          "message": "expected at least 1 item"
+        }
+      ]
+    },
+    {
+      "name": "all_of must be a list",
+      "spec": {
+        "all_of": {
+          "a": 1
+        }
+      },
+      "issues": [
+        {
+          "path": "all_of",
+          "code": "type",
+          "message": "expected array, got object"
+        }
+      ]
+    }
+  ]
+}

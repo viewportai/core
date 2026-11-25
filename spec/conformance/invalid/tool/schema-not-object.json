@@ -1,0 +1,14 @@
+{
+  "description": "schema not object",
+  "document": {
+    "name": "x",
+    "input_schema": "object"
+  },
+  "issues": [
+    {
+      "path": "input_schema",
+      "code": "type",
+      "message": "expected object, got string"
+    }
+  ]
+}

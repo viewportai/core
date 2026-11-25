@@ -9,6 +9,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
+__all__ = ["DOCS_BASE", "SpecError", "SpecIssue", "ViewportError", "format_issue"]
+
 DOCS_BASE = "https://docs.getviewport.com/errors/"
 
 
@@ -47,7 +49,9 @@ class SpecIssue:
     column: int | None = None
     """1-based, in Unicode code points."""
 
-    def with_location(self, *, file: str | None = None, line: int | None = None, column: int | None = None) -> SpecIssue:
+    def with_location(
+        self, *, file: str | None = None, line: int | None = None, column: int | None = None
+    ) -> SpecIssue:
         return replace(self, file=file if file is not None else self.file, line=line, column=column)
 
 

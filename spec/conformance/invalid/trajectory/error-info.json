@@ -1,0 +1,32 @@
+{
+  "description": "error info",
+  "document": {
+    "error": {
+      "type": 1
+    },
+    "events": [
+      {
+        "type": "tool_call",
+        "tool_name": "x",
+        "error": "boom"
+      }
+    ]
+  },
+  "issues": [
+    {
+      "path": "error.message",
+      "code": "required",
+      "message": "missing"
+    },
+    {
+      "path": "error.type",
+      "code": "type",
+      "message": "expected string, got number"
+    },
+    {
+      "path": "events[0].error",
+      "code": "type",
+      "message": "expected object or null, got string"
+    }
+  ]
+}

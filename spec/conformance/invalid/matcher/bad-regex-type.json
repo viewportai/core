@@ -1,0 +1,13 @@
+{
+  "description": "bad regex type",
+  "document": {
+    "regex": 1
+  },
+  "issues": [
+    {
+      "path": "regex",
+      "code": "type",
+      "message": "expected string or object, got number"
+    }
+  ]
+}

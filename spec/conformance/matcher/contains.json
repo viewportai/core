@@ -1,0 +1,180 @@
+{
+  "description": "contains over arrays matches some element",
+  "cases": [
+    {
+      "name": "element literal",
+      "spec": {
+        "contains": 2
+      },
+      "value": [
+        1,
+        2,
+        3
+      ],
+      "status": "pass"
+    },
+    {
+      "name": "element pattern",
+      "spec": {
+        "contains": {
+          "tool_name": "refund"
+        }
+      },
+      "value": [
+        {
+          "tool_name": "lookup"
+        },
+        {
+          "tool_name": "refund",
+          "id": 1
+        }
+      ],
+      "status": "pass"
+    },
+    {
+      "name": "no element",
+      "spec": {
+        "contains": 9
+      },
+      "value": [
+        1,
+        2
+      ],
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "contains",
+          "status": "fail",
+          "message": "expected to contain 9, got [1,2]"
+        }
+      ],
+      "message": "expected to contain 9, got [1,2]"
+    },
+    {
+      "name": "empty array",
+      "spec": {
+        "contains": 1
+      },
+      "value": [],
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "contains",
+          "status": "fail",
+          "message": "expected to contain 1, got []"
+        }
+      ],
+      "message": "expected to contain 1, got []"
+    },
+    {
+      "name": "unknown element and no pass is unknown",
+      "spec": {
+        "contains": {
+          "gt": 5
+        }
+      },
+      "value": [
+        "a",
+        1
+      ],
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "contains",
+          "status": "unknown",
+          "message": "expected to contain {\"gt\":5}, got [\"a\",1]"
+        }
+      ],
+      "message": "expected to contain {\"gt\":5}, got [\"a\",1] (undecidable)"
+    },
+    {
+      "name": "pass beats unknown",
+      "spec": {
+        "contains": {
+          "gt": 5
+        }
+      },
+      "value": [
+        "a",
+        9
+      ],
+      "status": "pass"
+    },
+    {
+      "name": "not_contains over array",
+      "spec": {
+        "not_contains": {
+          "gt": 5
+        }
+      },
+      "value": [
+        1,
+        2
+      ],
+      "status": "pass"
+    },
+    {
+      "name": "not_contains finds one",
+      "spec": {
+        "not_contains": 2
+      },
+      "value": [
+        1,
+        2
+      ],
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "not_contains",
+          "status": "fail",
+          "message": "expected not to contain 2, got [1,2]"
+        }
+      ],
+      "message": "expected not to contain 2, got [1,2]"
+    },
+    {
+      "name": "not_contains with unknown stays unknown",
+      "spec": {
+        "not_contains": {
+          "gt": 5
+        }
+      },
+      "value": [
+        "a"
+      ],
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "not_contains",
+          "status": "unknown",
+          "message": "expected not to contain {\"gt\":5}, got [\"a\"]"
+        }
+      ],
+      "message": "expected not to contain {\"gt\":5}, got [\"a\"] (undecidable)"
+    },
+    {
+      "name": "contains on object is undecidable",
+      "spec": {
+        "contains": 1
+      },
+      "value": {
+        "a": 1
+      },
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "contains",
+          "status": "unknown",
+          "message": "expected a string or array, got {\"a\":1}"
+        }
+      ],
+      "message": "expected a string or array, got {\"a\":1} (undecidable)"
+    }
+  ]
+}

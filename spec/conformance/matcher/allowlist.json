@@ -1,0 +1,77 @@
+{
+  "description": "compile_matcher operators allowlist",
+  "cases": [
+    {
+      "name": "judge not allowed in a policy",
+      "spec": {
+        "judge": {
+          "rubric": "r"
+        }
+      },
+      "issues": [
+        {
+          "path": "rules[0].when.judge",
+          "code": "operator_not_allowed",
+          "message": "operator \"judge\" is not allowed here"
+        }
+      ],
+      "operators": [
+        "equals",
+        "contains"
+      ],
+      "at": "rules[0].when"
+    },
+    {
+      "name": "nested disallowed operator",
+      "spec": {
+        "args": {
+          "any_of": [
+            {
+              "regex": "x"
+            }
+          ]
+        }
+      },
+      "issues": [
+        {
+          "path": "args.any_of[0].regex",
+          "code": "operator_not_allowed",
+          "message": "operator \"regex\" is not allowed here"
+        }
+      ],
+      "operators": [
+        "any_of"
+      ]
+    },
+    {
+      "name": "allowed operators pass",
+      "spec": {
+        "args": {
+          "amount": {
+            "lte": 100
+          }
+        }
+      },
+      "value": {
+        "args": {
+          "amount": 5
+        }
+      },
+      "status": "pass",
+      "operators": [
+        "lte"
+      ]
+    },
+    {
+      "name": "literals need no operator",
+      "spec": {
+        "a": 1
+      },
+      "value": {
+        "a": 1
+      },
+      "status": "pass",
+      "operators": []
+    }
+  ]
+}

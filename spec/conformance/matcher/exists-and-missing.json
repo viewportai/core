@@ -1,0 +1,134 @@
+{
+  "description": "exists true treats null as present; missing values fail",
+  "cases": [
+    {
+      "name": "exists true",
+      "spec": {
+        "a": {
+          "exists": true
+        }
+      },
+      "value": {
+        "a": 1
+      },
+      "status": "pass"
+    },
+    {
+      "name": "exists true with null",
+      "spec": {
+        "a": {
+          "exists": true
+        }
+      },
+      "value": {
+        "a": null
+      },
+      "status": "pass"
+    },
+    {
+      "name": "exists true missing",
+      "spec": {
+        "a": {
+          "exists": true
+        }
+      },
+      "value": {},
+      "status": "fail",
+      "failures": [
+        {
+          "path": "a",
+          "operator": "exists",
+          "status": "fail",
+          "message": "missing"
+        }
+      ],
+      "message": "a: missing"
+    },
+    {
+      "name": "exists false missing",
+      "spec": {
+        "a": {
+          "exists": false
+        }
+      },
+      "value": {},
+      "status": "pass"
+    },
+    {
+      "name": "exists false present",
+      "spec": {
+        "a": {
+          "exists": false
+        }
+      },
+      "value": {
+        "a": 0
+      },
+      "status": "fail",
+      "failures": [
+        {
+          "path": "a",
+          "operator": "exists",
+          "status": "fail",
+          "message": "expected nothing, got 0"
+        }
+      ],
+      "message": "a: expected nothing, got 0"
+    },
+    {
+      "name": "missing reported once for several operators",
+      "spec": {
+        "a": {
+          "gt": 1,
+          "lt": 5,
+          "is": "number"
+        }
+      },
+      "value": {},
+      "status": "fail",
+      "failures": [
+        {
+          "path": "a",
+          "operator": "exists",
+          "status": "fail",
+          "message": "missing"
+        }
+      ],
+      "message": "a: missing"
+    },
+    {
+      "name": "not around a missing value",
+      "spec": {
+        "a": {
+          "not": {
+            "equals": 1
+          }
+        }
+      },
+      "value": {},
+      "status": "pass"
+    },
+    {
+      "name": "any_of accepts missing",
+      "spec": {
+        "a": {
+          "any_of": [
+            {
+              "exists": false
+            },
+            1
+          ]
+        }
+      },
+      "value": {},
+      "status": "pass"
+    },
+    {
+      "name": "root missing",
+      "spec": {
+        "exists": false
+      },
+      "status": "pass"
+    }
+  ]
+}

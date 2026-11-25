@@ -1,0 +1,267 @@
+{
+  "description": "Literals use deep equality; arrays match element by element with equal length",
+  "cases": [
+    {
+      "name": "string literal",
+      "spec": "a",
+      "value": "a",
+      "status": "pass"
+    },
+    {
+      "name": "string literal mismatch",
+      "spec": "a",
+      "value": "b",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "equals",
+          "status": "fail",
+          "message": "expected \"a\", got \"b\""
+        }
+      ],
+      "message": "expected \"a\", got \"b\""
+    },
+    {
+      "name": "1 equals 1.0",
+      "spec": 1,
+      "value": 1,
+      "status": "pass"
+    },
+    {
+      "name": "1.0 equals 1",
+      "spec": 1,
+      "value": 1,
+      "status": "pass"
+    },
+    {
+      "name": "true is not 1",
+      "spec": true,
+      "value": 1,
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "equals",
+          "status": "fail",
+          "message": "expected true, got 1"
+        }
+      ],
+      "message": "expected true, got 1"
+    },
+    {
+      "name": "1 is not true",
+      "spec": 1,
+      "value": true,
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "equals",
+          "status": "fail",
+          "message": "expected 1, got true"
+        }
+      ],
+      "message": "expected 1, got true"
+    },
+    {
+      "name": "0 is not false",
+      "spec": 0,
+      "value": false,
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "equals",
+          "status": "fail",
+          "message": "expected 0, got false"
+        }
+      ],
+      "message": "expected 0, got false"
+    },
+    {
+      "name": "null literal",
+      "spec": null,
+      "value": null,
+      "status": "pass"
+    },
+    {
+      "name": "null is not missing",
+      "spec": {
+        "a": null
+      },
+      "value": {},
+      "status": "fail",
+      "failures": [
+        {
+          "path": "a",
+          "operator": "exists",
+          "status": "fail",
+          "message": "missing"
+        }
+      ],
+      "message": "a: missing"
+    },
+    {
+      "name": "null matches explicit null",
+      "spec": {
+        "a": null
+      },
+      "value": {
+        "a": null
+      },
+      "status": "pass"
+    },
+    {
+      "name": "string never equals number",
+      "spec": "42",
+      "value": 42,
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "equals",
+          "status": "fail",
+          "message": "expected \"42\", got 42"
+        }
+      ],
+      "message": "expected \"42\", got 42"
+    },
+    {
+      "name": "array same length",
+      "spec": [
+        1,
+        "x"
+      ],
+      "value": [
+        1,
+        "x"
+      ],
+      "status": "pass"
+    },
+    {
+      "name": "array order matters",
+      "spec": [
+        1,
+        2
+      ],
+      "value": [
+        2,
+        1
+      ],
+      "status": "fail",
+      "failures": [
+        {
+          "path": "[0]",
+          "operator": "equals",
+          "status": "fail",
+          "message": "expected 1, got 2"
+        },
+        {
+          "path": "[1]",
+          "operator": "equals",
+          "status": "fail",
+          "message": "expected 2, got 1"
+        }
+      ],
+      "message": "[0]: expected 1, got 2\n[1]: expected 2, got 1"
+    },
+    {
+      "name": "array length differs",
+      "spec": [
+        1
+      ],
+      "value": [
+        1,
+        2
+      ],
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "array",
+          "status": "fail",
+          "message": "expected 1 item, got 2"
+        }
+      ],
+      "message": "expected 1 item, got 2"
+    },
+    {
+      "name": "array against object is undecidable",
+      "spec": [
+        1
+      ],
+      "value": {
+        "a": 1
+      },
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "array",
+          "status": "unknown",
+          "message": "expected an array, got {\"a\":1}"
+        }
+      ],
+      "message": "expected an array, got {\"a\":1} (undecidable)"
+    },
+    {
+      "name": "array against missing",
+      "spec": {
+        "a": [
+          1
+        ]
+      },
+      "value": {},
+      "status": "fail",
+      "failures": [
+        {
+          "path": "a",
+          "operator": "exists",
+          "status": "fail",
+          "message": "missing"
+        }
+      ],
+      "message": "a: missing"
+    },
+    {
+      "name": "nested arrays of patterns",
+      "spec": [
+        {
+          "id": 1
+        },
+        {
+          "gt": 1
+        }
+      ],
+      "value": [
+        {
+          "id": 1,
+          "x": 2
+        },
+        5
+      ],
+      "status": "pass"
+    },
+    {
+      "name": "literal against missing root",
+      "spec": "a",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "exists",
+          "status": "fail",
+          "message": "missing"
+        }
+      ],
+      "message": "missing"
+    },
+    {
+      "name": "unicode literal",
+      "spec": "café 😀",
+      "value": "café 😀",
+      "status": "pass"
+    }
+  ]
+}

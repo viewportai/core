@@ -1,0 +1,82 @@
+{
+  "description": "required per event type",
+  "document": {
+    "events": [
+      {
+        "type": "agent"
+      },
+      {
+        "type": "model_call"
+      },
+      {
+        "type": "tool_call"
+      },
+      {
+        "type": "approval"
+      },
+      {
+        "type": "skill_load"
+      },
+      {
+        "type": "skill_unload"
+      },
+      {
+        "type": "context_assembly"
+      },
+      {
+        "type": "handoff"
+      },
+      {
+        "type": "message",
+        "role": "user"
+      }
+    ]
+  },
+  "issues": [
+    {
+      "path": "events[0].name",
+      "code": "required",
+      "message": "missing"
+    },
+    {
+      "path": "events[1].model",
+      "code": "required",
+      "message": "missing"
+    },
+    {
+      "path": "events[2].tool_name",
+      "code": "required",
+      "message": "missing"
+    },
+    {
+      "path": "events[3].decision",
+      "code": "required",
+      "message": "missing"
+    },
+    {
+      "path": "events[4].skill",
+      "code": "required",
+      "message": "missing"
+    },
+    {
+      "path": "events[5].skill",
+      "code": "required",
+      "message": "missing"
+    },
+    {
+      "path": "events[6].tokens",
+      "code": "required",
+      "message": "missing"
+    },
+    {
+      "path": "events[7].to_agent",
+      "code": "required",
+      "message": "missing"
+    },
+    {
+      "path": "events[8].content",
+      "code": "required",
+      "message": "missing"
+    }
+  ]
+}

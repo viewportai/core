@@ -1,0 +1,23 @@
+{
+  "name": "issue_refund",
+  "description": "Refund an order.",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "order_id": {
+        "type": "string"
+      }
+    }
+  },
+  "output_schema": {
+    "type": "object"
+  },
+  "attributes": {
+    "viewport.hitl.risk": 80
+  },
+  "provider_options": {
+    "anthropic": {
+      "defer_loading": true
+    }
+  }
+}

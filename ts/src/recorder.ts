@@ -82,6 +82,8 @@ export interface TraceOptions<T> extends RecorderOptions {
 
 export interface Traced<T> {
   result: T;
+  /** Every event recorded in the scope, in completion order (the same list as `trajectory.events`). */
+  events: Event[];
   trajectory: Trajectory;
 }
 
@@ -100,5 +102,6 @@ export async function trace<T>(fn: () => T | Promise<T>, options: TraceOptions<T
     ...((options.ids ?? outer?.ids) ? { ids: (options.ids ?? outer?.ids) as IdGenerator } : {}),
   };
   const result = await _scope.run(scope, fn);
-  return { result, trajectory: recorder.finish({ output: options.output ? options.output(result) : result }) };
+  const trajectory = recorder.finish({ output: options.output ? options.output(result) : result });
+  return { result, events: trajectory.events, trajectory };
 }

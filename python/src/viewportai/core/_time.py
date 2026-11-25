@@ -1,0 +1,159 @@
+"""Injectable time and ids (FOUNDATIONS principle 6: deterministic by default).
+
+Byte-identical to ``time.ts``: the same timestamp format, the same duration rounding and the same ULID encoding, so
+a trajectory recorded in Python and one recorded in TypeScript with the same fake clock and random bytes are equal.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import time
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Final, Protocol, runtime_checkable
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+__all__ = [
+    "SYSTEM_CLOCK",
+    "Clock",
+    "IdGenerator",
+    "UlidIds",
+    "iso_timestamp",
+    "new_id",
+    "round_ms",
+]
+
+
+@runtime_checkable
+class Clock(Protocol):
+    """A source of time. ``now()`` is epoch milliseconds, monotonic within a process, with sub-millisecond
+    precision."""
+
+    def now(self) -> float:
+        """Epoch milliseconds."""
+        ...
+
+
+class _SystemClock:
+    """Wall clock anchored once, then advanced by ``perf_counter`` so durations never go backwards."""
+
+    __slots__ = ("_anchor",)
+
+    def __init__(self) -> None:
+        self._anchor = time.time() * 1000 - time.perf_counter() * 1000
+
+    def now(self) -> float:
+        return self._anchor + time.perf_counter() * 1000
+
+    def __repr__(self) -> str:
+        return "SYSTEM_CLOCK"
+
+
+SYSTEM_CLOCK: Final[Clock] = _SystemClock()
+"""The real clock: a wall-clock anchor plus ``time.perf_counter``, the twin of ``performance.timeOrigin +
+performance.now()``."""
+
+_EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def iso_timestamp(ms: float) -> str:
+    """RFC 3339 UTC with millisecond precision, ``2026-11-25T10:37:00.123Z``, identical to JavaScript's
+    ``Date.prototype.toISOString``. Sub-millisecond time is floored. Raises ``ValueError`` for NaN, infinities and
+    instants outside years 0001 to 9999."""
+    if not math.isfinite(ms):
+        raise ValueError(f"iso_timestamp needs a finite number of milliseconds, got {ms!r}")
+    whole = math.floor(ms)
+    try:
+        dt = _EPOCH + timedelta(milliseconds=whole)
+    except OverflowError:
+        raise ValueError(f"{ms!r} ms is outside the years 0001 to 9999") from None
+    return (
+        f"{dt.year:04d}-{dt.month:02d}-{dt.day:02d}T{dt.hour:02d}:{dt.minute:02d}:{dt.second:02d}.{whole % 1000:03d}Z"
+    )
+
+
+def round_ms(ms: float) -> float:
+    """Round a duration to microseconds, half up (toward +infinity), exactly like ``Math.round(ms * 1000) / 1000``."""
+    x = ms * 1000
+    if not math.isfinite(x):
+        return x
+    floor = math.floor(x)
+    # x - floor(x) is exact for doubles, so ties are detected without the x + 0.5 rounding trap.
+    return (floor + 1 if x - floor >= 0.5 else floor) / 1000
+
+
+@runtime_checkable
+class IdGenerator(Protocol):
+    """Makes ids of the form ``<prefix>_<suffix>``."""
+
+    def next(self, prefix: str) -> str:
+        """A new id with this prefix, e.g. ``evt_01J...``."""
+        ...
+
+
+_CROCKFORD: Final = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+_RANDOM_BYTES: Final = 10
+
+
+class UlidIds:
+    """``<prefix>_<ULID>`` ids: 48-bit millisecond time plus 80 random bits, Crockford base32. Monotonic: ids made in
+    the same millisecond increment the random part, so they sort in creation order.
+
+    ``random(n)`` returns ``n`` random bytes (default ``os.urandom``). Not thread-safe: give each thread its own
+    generator or guard it with a lock.
+    """
+
+    __slots__ = ("_clock", "_last", "_last_time", "_random")
+
+    def __init__(self, *, clock: Clock | None = None, random: Callable[[int], bytes] | None = None) -> None:
+        self._clock: Clock = clock if clock is not None else SYSTEM_CLOCK
+        self._random: Callable[[int], bytes] = random if random is not None else os.urandom
+        self._last_time = -1
+        self._last = bytearray(_RANDOM_BYTES)
+
+    def _refill(self) -> None:
+        fresh = self._random(_RANDOM_BYTES)
+        if len(fresh) < _RANDOM_BYTES:
+            raise ValueError(f"UlidIds random source returned {len(fresh)} bytes, expected {_RANDOM_BYTES}")
+        self._last[:] = fresh[:_RANDOM_BYTES]
+
+    def next(self, prefix: str) -> str:
+        """A new id. Same (or an earlier) millisecond as the last id: the 80-bit random part is incremented."""
+        now = max(0, math.floor(self._clock.now()))
+        if now <= self._last_time:
+            i = _RANDOM_BYTES - 1
+            while i >= 0 and self._last[i] == 0xFF:
+                self._last[i] = 0
+                i -= 1
+            if i < 0:
+                self._refill()  # 2^80 ids in one millisecond: start a new random run
+            else:
+                self._last[i] += 1
+        else:
+            self._last_time = now
+            self._refill()
+        return f"{prefix}_{_encode_time(max(now, self._last_time))}{_encode_random(self._last)}"
+
+
+def _encode_time(ms: int) -> str:
+    out: list[str] = []
+    for _ in range(10):
+        out.append(_CROCKFORD[ms % 32])
+        ms //= 32
+    return "".join(reversed(out))
+
+
+def _encode_random(data: bytearray) -> str:
+    n = int.from_bytes(data, "big")
+    return "".join(_CROCKFORD[(n >> shift) & 31] for shift in range(75, -1, -5))
+
+
+DEFAULT_IDS: Final = UlidIds()
+"""The process-wide generator behind ``new_id`` and every scope that sets no ``ids``. Internal to core."""
+
+
+def new_id(prefix: str) -> str:
+    """A new ``<prefix>_<ulid>`` id, e.g. ``new_id("trj")``."""
+    return DEFAULT_IDS.next(prefix)

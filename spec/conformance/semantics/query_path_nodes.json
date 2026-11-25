@@ -1,0 +1,125 @@
+{
+  "fn": "query_path_nodes",
+  "description": "Selected nodes with concrete paths, in document order",
+  "cases": [
+    {
+      "args": [
+        {
+          "items": [
+            {
+              "id": 1
+            },
+            {
+              "id": 2
+            }
+          ]
+        },
+        "$.items[*].id"
+      ],
+      "result": [
+        {
+          "path": "items[0].id",
+          "value": 1
+        },
+        {
+          "path": "items[1].id",
+          "value": 2
+        }
+      ]
+    },
+    {
+      "name": "object members in key order",
+      "args": [
+        {
+          "b": 1,
+          "a": 2
+        },
+        "$.*"
+      ],
+      "result": [
+        {
+          "path": "b",
+          "value": 1
+        },
+        {
+          "path": "a",
+          "value": 2
+        }
+      ]
+    },
+    {
+      "name": "negative index gives a concrete path",
+      "args": [
+        [
+          1,
+          2,
+          3
+        ],
+        "$[-1]"
+      ],
+      "result": [
+        {
+          "path": "[2]",
+          "value": 3
+        }
+      ]
+    },
+    {
+      "name": "out of range selects nothing",
+      "args": [
+        [
+          1
+        ],
+        "$[5]"
+      ],
+      "result": []
+    },
+    {
+      "name": "null is selected",
+      "args": [
+        {
+          "a": null
+        },
+        "$.a"
+      ],
+      "result": [
+        {
+          "path": "a",
+          "value": null
+        }
+      ]
+    },
+    {
+      "name": "name on a number selects nothing",
+      "args": [
+        {
+          "a": 1
+        },
+        "$.a.b"
+      ],
+      "result": []
+    },
+    {
+      "name": "index on an object selects nothing",
+      "args": [
+        {
+          "0": "x"
+        },
+        "$[0]"
+      ],
+      "result": []
+    },
+    {
+      "args": [
+        "s",
+        "$"
+      ],
+      "result": [
+        {
+          "path": "",
+          "value": "s"
+        }
+      ]
+    }
+  ]
+}

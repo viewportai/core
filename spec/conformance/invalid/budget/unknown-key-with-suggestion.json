@@ -1,0 +1,20 @@
+{
+  "description": "unknown key with suggestion",
+  "document": {
+    "tokns": 5,
+    "cost": 1
+  },
+  "issues": [
+    {
+      "path": "cost",
+      "code": "unknown_key",
+      "message": "unknown key"
+    },
+    {
+      "path": "tokns",
+      "code": "unknown_key",
+      "message": "unknown key",
+      "suggestion": "tokens"
+    }
+  ]
+}

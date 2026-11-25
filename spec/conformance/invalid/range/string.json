@@ -1,0 +1,11 @@
+{
+  "description": "string",
+  "document": "2",
+  "issues": [
+    {
+      "path": "",
+      "code": "type",
+      "message": "expected integer or object, got string"
+    }
+  ]
+}

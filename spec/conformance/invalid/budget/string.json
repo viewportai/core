@@ -1,0 +1,13 @@
+{
+  "description": "string",
+  "document": {
+    "latency_ms": "2s"
+  },
+  "issues": [
+    {
+      "path": "latency_ms",
+      "code": "type",
+      "message": "expected number, got string"
+    }
+  ]
+}

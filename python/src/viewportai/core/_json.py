@@ -7,11 +7,26 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any, Final, TypeAlias
+from typing import Final, NoReturn, TypeAlias, cast
+
+from pydantic import BaseModel
 
 from ._errors import ViewportError
 
-JsonValue: TypeAlias = "None | bool | int | float | str | list[JsonValue] | dict[str, JsonValue]"
+__all__ = [
+    "MAX_SAFE_INTEGER",
+    "JsonValue",
+    "code_point_length",
+    "deep_equal",
+    "format_number",
+    "format_value",
+    "json_type",
+    "parse_json",
+    "stable_json",
+    "to_json_value",
+]
+
+JsonValue: TypeAlias = "bool | int | float | str | list[JsonValue] | dict[str, JsonValue] | None"
 
 MAX_SAFE_INTEGER: Final = 9007199254740991
 """Largest integer both languages represent exactly: 2^53 - 1."""
@@ -89,8 +104,8 @@ def deep_equal(a: object, b: object) -> bool:
         sb: Sequence[object] = b  # type: ignore[assignment]
         return len(sa) == len(sb) and all(deep_equal(x, y) for x, y in zip(sa, sb, strict=True))
     if isinstance(a, Mapping) and isinstance(b, Mapping):
-        ma: Mapping[str, object] = a
-        mb: Mapping[str, object] = b
+        ma = cast("Mapping[str, object]", a)
+        mb = cast("Mapping[str, object]", b)
         return ma.keys() == mb.keys() and all(deep_equal(ma[k], mb[k]) for k in ma)
     return False
 
@@ -162,7 +177,7 @@ def _render(v: object) -> str:
     if is_array(v):
         return "[" + ",".join(_render(x) for x in v) + "]"  # type: ignore[attr-defined]
     if isinstance(v, Mapping):
-        m: Mapping[str, object] = v
+        m = cast("Mapping[str, object]", v)
         return "{" + ",".join(f"{quote(k)}:{_render(m[k])}" for k in sorted(m)) + "}"
     return repr(v)
 
@@ -206,7 +221,7 @@ def _stringify(v: object, path: str, indent: int, pad: str) -> str:
         parts = [inner + _stringify(x, f"{path}[{i}]", indent, inner) for i, x in enumerate(items)]
         return "[" + nl + ("," + nl).join(parts) + nl + pad + "]"
     if isinstance(v, Mapping):
-        m: Mapping[object, object] = v
+        m = cast("Mapping[object, object]", v)
         for k in m:
             if not isinstance(k, str):
                 raise _json_invalid(path, f"object keys must be strings, got {type(k).__name__}")
@@ -218,7 +233,7 @@ def _stringify(v: object, path: str, indent: int, pad: str) -> str:
     raise _json_invalid(path, f"a {type(v).__name__} is not JSON")
 
 
-def _reject_constant(name: str) -> Any:
+def _reject_constant(name: str) -> NoReturn:
     raise ValueError(name)
 
 
@@ -228,3 +243,18 @@ def parse_json(text: str) -> tuple[bool, object]:
         return True, json.loads(text, parse_constant=_reject_constant)
     except (ValueError, RecursionError):
         return False, None
+
+
+def to_json_value(value: object) -> object:
+    """Plain JSON data for anything core reads: pydantic models (dumped by alias, unset fields left out, so
+    ``null`` is never confused with missing), any ``Mapping`` (to ``dict``) and tuples (to ``list``), recursively.
+    Everything else is returned as is. The result shares no containers with the input that it had to convert."""
+    if isinstance(value, BaseModel):
+        return value.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    if isinstance(value, Mapping):
+        m = cast("Mapping[object, object]", value)
+        return {k: to_json_value(v) for k, v in m.items()}
+    if isinstance(value, (list, tuple)):
+        items = cast("Sequence[object]", value)
+        return [to_json_value(x) for x in items]
+    return value

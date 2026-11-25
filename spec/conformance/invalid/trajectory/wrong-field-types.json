@@ -1,0 +1,69 @@
+{
+  "description": "wrong field types",
+  "document": {
+    "events": [
+      {
+        "type": "model_call",
+        "model": 1,
+        "usage": {
+          "input_tokens": 1.5,
+          "cost_usd": "free"
+        },
+        "turn": -1
+      },
+      {
+        "type": "approval",
+        "decision": "maybe",
+        "status": "done",
+        "risk": 101
+      },
+      {
+        "type": "message",
+        "role": "robot",
+        "content": "x"
+      }
+    ]
+  },
+  "issues": [
+    {
+      "path": "events[0].model",
+      "code": "type",
+      "message": "expected string, got number"
+    },
+    {
+      "path": "events[0].turn",
+      "code": "minimum",
+      "message": "expected >= 0"
+    },
+    {
+      "path": "events[0].usage.cost_usd",
+      "code": "type",
+      "message": "expected number, got string"
+    },
+    {
+      "path": "events[0].usage.input_tokens",
+      "code": "type",
+      "message": "expected integer, got number"
+    },
+    {
+      "path": "events[1].decision",
+      "code": "enum",
+      "message": "expected one of \"allow\", \"deny\", \"ask\""
+    },
+    {
+      "path": "events[1].risk",
+      "code": "maximum",
+      "message": "expected <= 100"
+    },
+    {
+      "path": "events[1].status",
+      "code": "enum",
+      "message": "expected one of \"pending\", \"allowed\", \"approved\", \"denied\", \"expired\", \"cancelled\""
+    },
+    {
+      "path": "events[2].role",
+      "code": "enum",
+      "message": "expected one of \"system\", \"user\", \"assistant\", \"tool\""
+    }
+  ]
+}

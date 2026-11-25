@@ -1,0 +1,61 @@
+{
+  "fn": "fold_case",
+  "description": "Unicode 16.0.0 simple case folding (statuses C and S)",
+  "cases": [
+    {
+      "args": [
+        "ABC"
+      ],
+      "result": "abc"
+    },
+    {
+      "name": "sharp s stays",
+      "args": [
+        "Stra\u00dfe"
+      ],
+      "result": "stra\u00dfe"
+    },
+    {
+      "name": "capital sharp s folds to sharp s",
+      "args": [
+        "\u1e9e"
+      ],
+      "result": "\u00df"
+    },
+    {
+      "name": "Turkish dotted capital I has only a full/Turkic folding",
+      "args": [
+        "\u0130"
+      ],
+      "result": "\u0130"
+    },
+    {
+      "name": "sigma and final sigma",
+      "args": [
+        "\u03a3\u03c2"
+      ],
+      "result": "\u03c3\u03c3"
+    },
+    {
+      "name": "Kelvin sign",
+      "args": [
+        "\u212a"
+      ],
+      "result": "k"
+    },
+    {
+      "name": "Deseret astral letter",
+      "args": [
+        "\ud801\udc00"
+      ],
+      "result": "\ud801\udc28"
+    },
+    {
+      "name": "micro sign",
+      "args": [
+        "\u00b5"
+      ],
+      "result": "\u03bc"
+    }
+  ]
+}

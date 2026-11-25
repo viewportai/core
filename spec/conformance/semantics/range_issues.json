@@ -1,0 +1,116 @@
+{
+  "fn": "range_issues",
+  "description": "Authored Range validation",
+  "cases": [
+    {
+      "args": [
+        2
+      ],
+      "result": []
+    },
+    {
+      "args": [
+        {
+          "min": 1,
+          "max": 2
+        }
+      ],
+      "result": []
+    },
+    {
+      "args": [
+        -1,
+        "expect.calls"
+      ],
+      "result": [
+        {
+          "path": "expect.calls",
+          "code": "minimum",
+          "message": "expected >= 0"
+        }
+      ]
+    },
+    {
+      "args": [
+        1.5
+      ],
+      "result": [
+        {
+          "path": "",
+          "code": "type",
+          "message": "expected integer, got number"
+        }
+      ]
+    },
+    {
+      "args": [
+        {}
+      ],
+      "result": [
+        {
+          "path": "",
+          "code": "min_properties",
+          "message": "expected at least 1 key"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "min": 3,
+          "max": 2
+        },
+        "x"
+      ],
+      "result": [
+        {
+          "path": "x",
+          "code": "range_order",
+          "message": "min must be <= max"
+        }
+      ]
+    },
+    {
+      "name": "ties go to the first sorted candidate",
+      "args": [
+        {
+          "mix": 1
+        }
+      ],
+      "result": [
+        {
+          "path": "mix",
+          "code": "unknown_key",
+          "message": "unknown key",
+          "suggestion": "max"
+        }
+      ]
+    },
+    {
+      "args": [
+        "2"
+      ],
+      "result": [
+        {
+          "path": "",
+          "code": "type",
+          "message": "expected integer or object, got string"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "min": true
+        }
+      ],
+      "result": [
+        {
+          "path": "min",
+          "code": "type",
+          "message": "expected integer, got boolean"
+        }
+      ]
+    }
+  ]
+}

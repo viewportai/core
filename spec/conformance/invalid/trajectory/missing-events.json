@@ -1,0 +1,11 @@
+{
+  "description": "missing events",
+  "document": {},
+  "issues": [
+    {
+      "path": "events",
+      "code": "required",
+      "message": "missing"
+    }
+  ]
+}

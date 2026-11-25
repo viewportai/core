@@ -1,0 +1,21 @@
+{
+  "events": [
+    {
+      "type": "custom.thing",
+      "anything": [
+        1,
+        {
+          "x": null
+        }
+      ]
+    },
+    {
+      "type": "tool_call",
+      "tool_name": "x",
+      "extra_field": true
+    }
+  ],
+  "x-vendor": {
+    "a": 1
+  }
+}

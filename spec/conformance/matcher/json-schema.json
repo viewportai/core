@@ -1,0 +1,478 @@
+{
+  "description": "json_schema with core's interpreter",
+  "cases": [
+    {
+      "name": "object schema",
+      "spec": {
+        "json_schema": {
+          "type": "object",
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "value": {
+        "id": "x"
+      },
+      "status": "pass"
+    },
+    {
+      "name": "missing required",
+      "spec": {
+        "json_schema": {
+          "type": "object",
+          "required": [
+            "id",
+            "qty"
+          ]
+        }
+      },
+      "value": {},
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "json_schema",
+          "status": "fail",
+          "message": "does not match the schema: id: missing (and 1 more)"
+        }
+      ],
+      "message": "does not match the schema: id: missing (and 1 more)"
+    },
+    {
+      "name": "type error",
+      "spec": {
+        "json_schema": {
+          "type": "integer"
+        }
+      },
+      "value": 1.5,
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "json_schema",
+          "status": "fail",
+          "message": "does not match the schema: expected integer, got number"
+        }
+      ],
+      "message": "does not match the schema: expected integer, got number"
+    },
+    {
+      "name": "1.0 is an integer",
+      "spec": {
+        "json_schema": {
+          "type": "integer"
+        }
+      },
+      "value": 1,
+      "status": "pass"
+    },
+    {
+      "name": "boolean is not a number",
+      "spec": {
+        "json_schema": {
+          "type": "number"
+        }
+      },
+      "value": false,
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "json_schema",
+          "status": "fail",
+          "message": "does not match the schema: expected number, got boolean"
+        }
+      ],
+      "message": "does not match the schema: expected number, got boolean"
+    },
+    {
+      "name": "string holding JSON",
+      "spec": {
+        "json_schema": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        }
+      },
+      "value": "[1, 2]",
+      "status": "pass"
+    },
+    {
+      "name": "invalid JSON string",
+      "spec": {
+        "json_schema": {
+          "type": "array"
+        }
+      },
+      "value": "[1,",
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "json_schema",
+          "status": "unknown",
+          "message": "expected JSON, got \"[1,\""
+        }
+      ],
+      "message": "expected JSON, got \"[1,\" (undecidable)"
+    },
+    {
+      "name": "pattern is RE2 and unanchored",
+      "spec": {
+        "json_schema": {
+          "type": "string",
+          "pattern": "\\d"
+        }
+      },
+      "value": "\"a1\"",
+      "status": "pass"
+    },
+    {
+      "name": "maxLength counts code points",
+      "spec": {
+        "json_schema": {
+          "maxLength": 1
+        }
+      },
+      "value": "\"😀\"",
+      "status": "pass"
+    },
+    {
+      "name": "enum with deep equality",
+      "spec": {
+        "json_schema": {
+          "enum": [
+            1,
+            {
+              "a": [
+                1
+              ]
+            }
+          ]
+        }
+      },
+      "value": {
+        "a": [
+          1
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "name": "const",
+      "spec": {
+        "json_schema": {
+          "const": "x"
+        }
+      },
+      "value": "\"y\"",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "json_schema",
+          "status": "fail",
+          "message": "does not match the schema: expected \"x\""
+        }
+      ],
+      "message": "does not match the schema: expected \"x\""
+    },
+    {
+      "name": "additionalProperties false",
+      "spec": {
+        "json_schema": {
+          "properties": {
+            "a": {}
+          },
+          "additionalProperties": false
+        }
+      },
+      "value": {
+        "a": 1,
+        "b": 2,
+        "c": 3
+      },
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "json_schema",
+          "status": "fail",
+          "message": "does not match the schema: b: unknown key (and 1 more)"
+        }
+      ],
+      "message": "does not match the schema: b: unknown key (and 1 more)"
+    },
+    {
+      "name": "local ref",
+      "spec": {
+        "json_schema": {
+          "$defs": {
+            "pos": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pos"
+          }
+        }
+      },
+      "value": [
+        1,
+        -1
+      ],
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "json_schema",
+          "status": "fail",
+          "message": "does not match the schema: [1]: expected >= 0"
+        }
+      ],
+      "message": "does not match the schema: [1]: expected >= 0"
+    },
+    {
+      "name": "oneOf",
+      "spec": {
+        "json_schema": {
+          "oneOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "integer"
+            }
+          ]
+        }
+      },
+      "value": 1,
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "json_schema",
+          "status": "fail",
+          "message": "does not match the schema: expected to match exactly one schema in oneOf, matched 2"
+        }
+      ],
+      "message": "does not match the schema: expected to match exactly one schema in oneOf, matched 2"
+    },
+    {
+      "name": "anyOf",
+      "spec": {
+        "json_schema": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "value": null,
+      "status": "pass"
+    },
+    {
+      "name": "if then else",
+      "spec": {
+        "json_schema": {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "a"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "x"
+            ]
+          },
+          "else": {
+            "required": [
+              "y"
+            ]
+          }
+        }
+      },
+      "value": {
+        "kind": "b"
+      },
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "json_schema",
+          "status": "fail",
+          "message": "does not match the schema: y: missing"
+        }
+      ],
+      "message": "does not match the schema: y: missing"
+    },
+    {
+      "name": "uniqueItems with 1 and 1.0",
+      "spec": {
+        "json_schema": {
+          "uniqueItems": true
+        }
+      },
+      "value": [
+        1,
+        1
+      ],
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "json_schema",
+          "status": "fail",
+          "message": "does not match the schema: expected unique items"
+        }
+      ],
+      "message": "does not match the schema: expected unique items"
+    },
+    {
+      "name": "contains with minContains",
+      "spec": {
+        "json_schema": {
+          "contains": {
+            "const": 1
+          },
+          "minContains": 2
+        }
+      },
+      "value": [
+        1,
+        2
+      ],
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "json_schema",
+          "status": "fail",
+          "message": "does not match the schema: expected at least 2 items matching contains"
+        }
+      ],
+      "message": "does not match the schema: expected at least 2 items matching contains"
+    },
+    {
+      "name": "format is an annotation",
+      "spec": {
+        "json_schema": {
+          "format": "email"
+        }
+      },
+      "value": "\"not an email\"",
+      "status": "pass"
+    },
+    {
+      "name": "multipleOf",
+      "spec": {
+        "json_schema": {
+          "multipleOf": 0.5
+        }
+      },
+      "value": 1.25,
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "json_schema",
+          "status": "fail",
+          "message": "does not match the schema: expected a multiple of 0.5"
+        }
+      ],
+      "message": "does not match the schema: expected a multiple of 0.5"
+    },
+    {
+      "name": "unsupported keyword",
+      "spec": {
+        "json_schema": {
+          "unevaluatedProperties": false
+        }
+      },
+      "issues": [
+        {
+          "path": "json_schema.unevaluatedProperties",
+          "code": "schema_invalid",
+          "message": "unsupported keyword unevaluatedProperties"
+        }
+      ]
+    },
+    {
+      "name": "remote ref",
+      "spec": {
+        "json_schema": {
+          "$ref": "https://example.com/s.json"
+        }
+      },
+      "issues": [
+        {
+          "path": "json_schema[\"$ref\"]",
+          "code": "schema_invalid",
+          "message": "unresolvable $ref \"https://example.com/s.json\" (only local refs are supported)"
+        }
+      ]
+    },
+    {
+      "name": "bad pattern",
+      "spec": {
+        "json_schema": {
+          "pattern": "(?<=a)b"
+        }
+      },
+      "issues": [
+        {
+          "path": "json_schema.pattern",
+          "code": "schema_invalid"
+        }
+      ]
+    },
+    {
+      "name": "json_schema must be an object",
+      "spec": {
+        "json_schema": "string"
+      },
+      "issues": [
+        {
+          "path": "json_schema",
+          "code": "type",
+          "message": "expected object, got string"
+        }
+      ]
+    },
+    {
+      "name": "a plain string is not JSON, so it is undecidable",
+      "spec": {
+        "json_schema": {
+          "type": "string"
+        }
+      },
+      "value": "hello",
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "json_schema",
+          "status": "unknown",
+          "message": "expected JSON, got \"hello\""
+        }
+      ],
+      "message": "expected JSON, got \"hello\" (undecidable)"
+    }
+  ]
+}

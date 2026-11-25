@@ -1,0 +1,13 @@
+{
+  "description": "bool bound",
+  "document": {
+    "max": true
+  },
+  "issues": [
+    {
+      "path": "max",
+      "code": "type",
+      "message": "expected integer, got boolean"
+    }
+  ]
+}

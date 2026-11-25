@@ -1,0 +1,42 @@
+{
+  "fn": "compare_code_points",
+  "description": "Strings compare by code point, so astral characters sort after U+FFFF",
+  "cases": [
+    {
+      "args": [
+        "a",
+        "b"
+      ],
+      "result": -1
+    },
+    {
+      "args": [
+        "b",
+        "a"
+      ],
+      "result": 1
+    },
+    {
+      "args": [
+        "a",
+        "a"
+      ],
+      "result": 0
+    },
+    {
+      "name": "astral after BMP",
+      "args": [
+        "\ud83d\ude00",
+        "\uffff"
+      ],
+      "result": 1
+    },
+    {
+      "args": [
+        "ab",
+        "a"
+      ],
+      "result": 1
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "description": "empty any of",
+  "document": {
+    "x": {
+      "any_of": []
+    }
+  },
+  "issues": [
+    {
+      "path": "x.any_of",
+      "code": "min_items",
+      "message": "expected at least 1 item"
+    }
+  ]
+}

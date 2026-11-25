@@ -1,0 +1,17 @@
+{
+  "description": "event empty type",
+  "document": {
+    "events": [
+      {
+        "type": ""
+      }
+    ]
+  },
+  "issues": [
+    {
+      "path": "events[0].type",
+      "code": "min_length",
+      "message": "expected at least 1 character"
+    }
+  ]
+}

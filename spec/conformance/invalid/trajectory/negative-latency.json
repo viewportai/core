@@ -1,0 +1,25 @@
+{
+  "description": "negative latency",
+  "document": {
+    "latency_ms": -1,
+    "events": [
+      {
+        "type": "agent",
+        "name": "a",
+        "latency_ms": -5
+      }
+    ]
+  },
+  "issues": [
+    {
+      "path": "events[0].latency_ms",
+      "code": "minimum",
+      "message": "expected >= 0"
+    },
+    {
+      "path": "latency_ms",
+      "code": "minimum",
+      "message": "expected >= 0"
+    }
+  ]
+}

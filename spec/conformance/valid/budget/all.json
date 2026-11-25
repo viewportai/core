@@ -1,0 +1,7 @@
+{
+  "tokens": 1000,
+  "input_tokens": 800,
+  "output_tokens": 200,
+  "cost_usd": 0.05,
+  "latency_ms": 2000
+}

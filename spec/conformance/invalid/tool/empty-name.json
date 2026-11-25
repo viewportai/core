@@ -1,0 +1,14 @@
+{
+  "description": "empty name",
+  "document": {
+    "name": "",
+    "input_schema": {}
+  },
+  "issues": [
+    {
+      "path": "name",
+      "code": "min_length",
+      "message": "expected at least 1 character"
+    }
+  ]
+}

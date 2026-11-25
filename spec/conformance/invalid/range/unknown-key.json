@@ -1,0 +1,13 @@
+{
+  "description": "unknown key",
+  "document": {
+    "mn": 1
+  },
+  "issues": [
+    {
+      "path": "mn",
+      "code": "unknown_key",
+      "message": "unknown key"
+    }
+  ]
+}

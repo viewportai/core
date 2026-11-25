@@ -1,0 +1,42 @@
+{
+  "fn": "format_duration",
+  "description": "Largest exact unit",
+  "cases": [
+    {
+      "args": [
+        90000
+      ],
+      "result": "90s"
+    },
+    {
+      "args": [
+        5400000
+      ],
+      "result": "90m"
+    },
+    {
+      "args": [
+        1500
+      ],
+      "result": "1500ms"
+    },
+    {
+      "args": [
+        0
+      ],
+      "result": "0ms"
+    },
+    {
+      "args": [
+        86400000
+      ],
+      "result": "1d"
+    },
+    {
+      "args": [
+        7200000
+      ],
+      "result": "2h"
+    }
+  ]
+}

@@ -1,0 +1,413 @@
+{
+  "fn": "json_schema",
+  "description": "The json_schema interpreter: error lists in a fixed order",
+  "cases": [
+    {
+      "args": [
+        {
+          "type": "object",
+          "required": [
+            "b",
+            "a"
+          ],
+          "properties": {
+            "c": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "c": 1
+        }
+      ],
+      "result": [
+        {
+          "path": "b",
+          "keyword": "required",
+          "message": "missing"
+        },
+        {
+          "path": "a",
+          "keyword": "required",
+          "message": "missing"
+        },
+        {
+          "path": "c",
+          "keyword": "type",
+          "message": "expected string, got number"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        1
+      ],
+      "result": [
+        {
+          "path": "",
+          "keyword": "type",
+          "message": "expected string or null, got number"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "minimum": 1,
+          "maximum": 0
+        },
+        0.5
+      ],
+      "result": [
+        {
+          "path": "",
+          "keyword": "maximum",
+          "message": "expected <= 0"
+        },
+        {
+          "path": "",
+          "keyword": "minimum",
+          "message": "expected >= 1"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "minLength": 2,
+          "maxLength": 1
+        },
+        "x"
+      ],
+      "result": [
+        {
+          "path": "",
+          "keyword": "minLength",
+          "message": "expected at least 2 characters"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "prefixItems": [
+            {
+              "const": 1
+            }
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        [
+          1,
+          "a",
+          2
+        ]
+      ],
+      "result": [
+        {
+          "path": "[2]",
+          "keyword": "type",
+          "message": "expected string, got number"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "patternProperties": {
+            "^x-": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "x-a": 1,
+          "b": 2
+        }
+      ],
+      "result": [
+        {
+          "path": "b",
+          "keyword": "additionalProperties",
+          "message": "unknown key"
+        },
+        {
+          "path": "[\"x-a\"]",
+          "keyword": "type",
+          "message": "expected string, got number"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "propertyNames": {
+            "maxLength": 2
+          }
+        },
+        {
+          "abc": 1
+        }
+      ],
+      "result": [
+        {
+          "path": "abc",
+          "keyword": "propertyNames",
+          "message": "key does not match propertyNames"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "dependentRequired": {
+            "a": [
+              "b"
+            ]
+          }
+        },
+        {
+          "a": 1
+        }
+      ],
+      "result": [
+        {
+          "path": "b",
+          "keyword": "dependentRequired",
+          "message": "missing (required by \"a\")"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "minProperties": 1,
+          "maxItems": 0
+        },
+        {}
+      ],
+      "result": [
+        {
+          "path": "",
+          "keyword": "minProperties",
+          "message": "expected at least 1 key"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "not": {
+            "type": "null"
+          }
+        },
+        null
+      ],
+      "result": [
+        {
+          "path": "",
+          "keyword": "not",
+          "message": "expected not to match the schema in not"
+        }
+      ]
+    },
+    {
+      "name": "a ref cycle that consumes no input is reported, not a crash",
+      "args": [
+        {
+          "$ref": "#"
+        },
+        1
+      ],
+      "result": [
+        {
+          "path": "",
+          "keyword": "$ref",
+          "message": "schema recursion too deep"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "items": false
+        },
+        [
+          1
+        ]
+      ],
+      "result": [
+        {
+          "path": "[0]",
+          "keyword": "false",
+          "message": "not allowed"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "enum": [
+            "a",
+            1
+          ]
+        },
+        "b"
+      ],
+      "result": [
+        {
+          "path": "",
+          "keyword": "enum",
+          "message": "expected one of \"a\", 1"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "multipleOf": 0
+        },
+        1
+      ],
+      "result": [
+        {
+          "path": "",
+          "keyword": "multipleOf",
+          "message": "expected a multiple of 0"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "maxContains": 1,
+          "contains": {
+            "type": "number"
+          }
+        },
+        [
+          1,
+          2
+        ]
+      ],
+      "result": [
+        {
+          "path": "",
+          "keyword": "maxContains",
+          "message": "expected at most 1 item matching contains"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 1
+        },
+        1
+      ],
+      "result": [
+        {
+          "path": "",
+          "keyword": "exclusiveMaximum",
+          "message": "expected < 1"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "type": "integer"
+        },
+        true
+      ],
+      "result": [
+        {
+          "path": "",
+          "keyword": "type",
+          "message": "expected integer, got boolean"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "$dynamicRef": "#x",
+          "properties": {
+            "a": {
+              "pattern": "("
+            }
+          },
+          "allOf": []
+        },
+        null
+      ],
+      "error": {
+        "code": "schema_invalid"
+      }
+    },
+    {
+      "args": [
+        {
+          "$ref": "#/$defs/missing"
+        },
+        null
+      ],
+      "error": {
+        "code": "schema_invalid",
+        "issues": [
+          {
+            "path": "[\"$ref\"]",
+            "code": "schema_invalid",
+            "message": "unresolvable $ref \"#/$defs/missing\" (only local refs are supported)"
+          }
+        ]
+      }
+    },
+    {
+      "args": [
+        {
+          "properties": []
+        },
+        null
+      ],
+      "error": {
+        "code": "schema_invalid",
+        "issues": [
+          {
+            "path": "properties",
+            "code": "schema_invalid",
+            "message": "properties must be an object"
+          }
+        ]
+      }
+    },
+    {
+      "args": [
+        {
+          "items": 1
+        },
+        null
+      ],
+      "error": {
+        "code": "schema_invalid",
+        "issues": [
+          {
+            "path": "items",
+            "code": "schema_invalid",
+            "message": "a schema must be an object or a boolean, got number"
+          }
+        ]
+      }
+    }
+  ]
+}

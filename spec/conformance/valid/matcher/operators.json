@@ -1,0 +1,15 @@
+{
+  "args": {
+    "amount": {
+      "lte": 100
+    }
+  },
+  "tool_name": {
+    "any_of": [
+      "a",
+      {
+        "glob": "b*"
+      }
+    ]
+  }
+}

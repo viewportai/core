@@ -1,0 +1,34 @@
+{
+  "fn": "join_path",
+  "description": "Prefix plus relative path",
+  "cases": [
+    {
+      "args": [
+        "expect.output",
+        "a"
+      ],
+      "result": "expect.output.a"
+    },
+    {
+      "args": [
+        "expect",
+        "[0]"
+      ],
+      "result": "expect[0]"
+    },
+    {
+      "args": [
+        "",
+        "a"
+      ],
+      "result": "a"
+    },
+    {
+      "args": [
+        "a",
+        ""
+      ],
+      "result": "a"
+    }
+  ]
+}

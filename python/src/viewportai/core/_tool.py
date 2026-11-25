@@ -1,0 +1,652 @@
+"""Stack-neutral tools, the twin of ``tool.ts``. A ``Tool`` is a descriptor (what the model sees) plus ``execute``.
+Middlewares are ``(tool) -> tool``, so HITL gating and Context binding compose in any order.
+
+Recording is built in: a tool made with ``Tool(...)`` or ``@tool`` (or wrapped with ``wrap_tool``) emits exactly one
+``tool_call`` span per call when a sink is in scope, with middlewares running inside it. A gate that refuses a call
+still leaves a recorded ``tool_call`` with an error, and events the gate emits get the call as their parent.
+"""
+
+# The free functions below are part of the Tool implementation and use its private fields.
+# pyright: reportPrivateUsage=false
+
+from __future__ import annotations
+
+import functools
+import inspect
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from dataclasses import dataclass, field, replace
+from enum import Enum
+from types import MappingProxyType
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Final,
+    Generic,
+    ParamSpec,
+    Protocol,
+    TypeAlias,
+    TypeVar,
+    cast,
+    get_type_hints,
+    overload,
+)
+
+from pydantic import BaseModel, ConfigDict, ValidationError, create_model
+from pydantic.json_schema import GenerateJsonSchema, JsonSchemaMode, JsonSchemaValue
+
+from ._errors import SpecError, SpecIssue
+from ._generated import ToolCallEvent, ToolDescriptor
+from ._sink import InScope, SinkLike, current_scope, deliver, resolve_sink
+from ._time import DEFAULT_IDS, SYSTEM_CLOCK, iso_timestamp, round_ms
+from ._trajectory import to_error_info
+
+if TYPE_CHECKING:
+    from pydantic_core import CoreSchema
+
+__all__ = [
+    "FunctionTool",
+    "Tool",
+    "ToolCall",
+    "ToolContext",
+    "ToolDecorator",
+    "ToolMiddleware",
+    "ToolNext",
+    "compose",
+    "tool",
+    "tool_middleware",
+    "wrap_tool",
+]
+
+P = ParamSpec("P")
+R = TypeVar("R")
+R_co = TypeVar("R_co", covariant=True)
+M = TypeVar("M", bound=BaseModel)
+
+_NO_ATTRIBUTES: Final[Mapping[str, Any]] = MappingProxyType({})
+
+
+@dataclass(frozen=True, slots=True)
+class ToolContext:
+    """What a tool call carries besides its arguments."""
+
+    call_id: str | None = None
+    """The provider's tool call id. Adapters set it; it is recorded as ``call_id``."""
+    sink: SinkLike | None = None
+    """Record this call here instead of the ambient scope."""
+    attributes: Mapping[str, Any] = field(default=_NO_ATTRIBUTES)
+    """Free-form data from the adapter or caller."""
+
+
+_Runner: TypeAlias = Callable[[object, "ToolContext | None"], Awaitable[Any]]
+
+
+class _Unset(Enum):
+    UNSET = "UNSET"
+
+
+_UNSET: Final = _Unset.UNSET
+
+
+class Tool(Generic[R_co]):
+    """A tool: the descriptor a model sees plus ``execute``.
+
+    Construct one directly with a JSON Schema (arguments are passed through as given) or a pydantic model class
+    (arguments are validated and ``execute`` receives the model instance; invalid arguments raise ``SpecError`` with
+    code ``core.tool_args_invalid``)::
+
+        refund = Tool(
+            name="issue_refund",
+            description="Refund an order.",
+            input_schema=RefundArgs,
+            execute=lambda args, ctx: issue(args.order_id, args.amount),
+        )
+
+    ``execute`` may be sync or async and may take ``(args)`` or ``(args, context)``. Most code uses ``@tool``.
+    """
+
+    name: str
+    """Unique tool name."""
+    description: str | None
+    """What the tool does, written for the model."""
+    input_schema: Mapping[str, Any]
+    """JSON Schema for the arguments object."""
+    output_schema: Mapping[str, Any] | None
+    """JSON Schema for the result, when known."""
+    attributes: Mapping[str, Any] | None
+    """Free-form metadata with namespaced keys."""
+    provider_options: Mapping[str, Any] | None
+    """Provider-specific hints keyed by provider slug, passed through untouched."""
+    _run: _Runner
+    _recorded: bool
+
+    @overload
+    def __init__(
+        self: Tool[R],
+        *,
+        name: str,
+        input_schema: type[M],
+        execute: Callable[[M, ToolContext], Awaitable[R]] | Callable[[M], Awaitable[R]],
+        description: str | None = None,
+        output_schema: Mapping[str, Any] | None = None,
+        attributes: Mapping[str, Any] | None = None,
+        provider_options: Mapping[str, Any] | None = None,
+    ) -> None: ...
+    @overload
+    def __init__(
+        self: Tool[R],
+        *,
+        name: str,
+        input_schema: type[M],
+        execute: Callable[[M, ToolContext], R] | Callable[[M], R],
+        description: str | None = None,
+        output_schema: Mapping[str, Any] | None = None,
+        attributes: Mapping[str, Any] | None = None,
+        provider_options: Mapping[str, Any] | None = None,
+    ) -> None: ...
+    @overload
+    def __init__(
+        self: Tool[R],
+        *,
+        name: str,
+        input_schema: Mapping[str, Any],
+        execute: Callable[[dict[str, Any], ToolContext], Awaitable[R]] | Callable[[dict[str, Any]], Awaitable[R]],
+        description: str | None = None,
+        output_schema: Mapping[str, Any] | None = None,
+        attributes: Mapping[str, Any] | None = None,
+        provider_options: Mapping[str, Any] | None = None,
+    ) -> None: ...
+    @overload
+    def __init__(
+        self: Tool[R],
+        *,
+        name: str,
+        input_schema: Mapping[str, Any],
+        execute: Callable[[dict[str, Any], ToolContext], R] | Callable[[dict[str, Any]], R],
+        description: str | None = None,
+        output_schema: Mapping[str, Any] | None = None,
+        attributes: Mapping[str, Any] | None = None,
+        provider_options: Mapping[str, Any] | None = None,
+    ) -> None: ...
+    def __init__(
+        self,
+        *,
+        name: str,
+        input_schema: type[BaseModel] | Mapping[str, Any],
+        execute: Callable[..., Any],
+        description: str | None = None,
+        output_schema: Mapping[str, Any] | None = None,
+        attributes: Mapping[str, Any] | None = None,
+        provider_options: Mapping[str, Any] | None = None,
+    ) -> None:
+        if not isinstance(name, str) or not name:  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise TypeError("a tool needs a non-empty name")
+        if isinstance(input_schema, type) and issubclass(input_schema, BaseModel):  # pyright: ignore[reportUnnecessaryIsInstance]  # untyped callers
+            schema = _model_schema(input_schema, keep_title=True)
+            parse: Callable[[object], object] | None = _model_parser(name, input_schema)
+        elif isinstance(input_schema, Mapping):  # pyright: ignore[reportUnnecessaryIsInstance]  # untyped callers
+            schema, parse = dict(input_schema), None
+        else:
+            raise TypeError(
+                f"input_schema must be a JSON Schema mapping or a pydantic model class, got {input_schema!r}"
+            )
+        self._init(
+            name=name,
+            description=description,
+            input_schema=schema,
+            output_schema=output_schema,
+            attributes=attributes,
+            provider_options=provider_options,
+            run=_runner(execute, parse),
+            recorded=True,
+        )
+
+    def _init(
+        self,
+        *,
+        name: str,
+        description: str | None,
+        input_schema: Mapping[str, Any],
+        output_schema: Mapping[str, Any] | None,
+        attributes: Mapping[str, Any] | None,
+        provider_options: Mapping[str, Any] | None,
+        run: _Runner,
+        recorded: bool,
+    ) -> None:
+        self.name = name
+        self.description = description
+        self.input_schema = input_schema
+        self.output_schema = output_schema
+        self.attributes = attributes
+        self.provider_options = provider_options
+        self._run = run
+        self._recorded = recorded
+
+    async def execute(self, args: object, context: ToolContext | None = None) -> R_co:
+        """Run the tool with a JSON arguments object, recording one ``tool_call`` span when a sink is in scope. This
+        is the form adapters use."""
+        if self._recorded:
+            return cast("R_co", await _record(self, args, context))
+        return cast("R_co", await self._run(args, context))
+
+    def descriptor(self) -> ToolDescriptor:
+        """The serializable part: what a model sees."""
+        data: dict[str, Any] = {"name": self.name, "input_schema": dict(self.input_schema)}
+        if self.description is not None:
+            data["description"] = self.description
+        if self.output_schema is not None:
+            data["output_schema"] = dict(self.output_schema)
+        if self.attributes is not None:
+            data["attributes"] = dict(self.attributes)
+        if self.provider_options is not None:
+            data["provider_options"] = dict(self.provider_options)
+        return ToolDescriptor.model_validate(data)
+
+    @overload
+    def replace(
+        self,
+        *,
+        name: str | None = None,
+        description: str | _Unset | None = _UNSET,
+        input_schema: Mapping[str, Any] | None = None,
+        output_schema: Mapping[str, Any] | _Unset | None = _UNSET,
+        attributes: Mapping[str, Any] | _Unset | None = _UNSET,
+        provider_options: Mapping[str, Any] | _Unset | None = _UNSET,
+        execute: None = None,
+    ) -> Tool[R_co]: ...
+    @overload
+    def replace(
+        self,
+        *,
+        name: str | None = None,
+        description: str | _Unset | None = _UNSET,
+        input_schema: Mapping[str, Any] | None = None,
+        output_schema: Mapping[str, Any] | _Unset | None = _UNSET,
+        attributes: Mapping[str, Any] | _Unset | None = _UNSET,
+        provider_options: Mapping[str, Any] | _Unset | None = _UNSET,
+        execute: Callable[[object, ToolContext | None], Awaitable[R]],
+    ) -> Tool[R]: ...
+    def replace(
+        self,
+        *,
+        name: str | None = None,
+        description: str | _Unset | None = _UNSET,
+        input_schema: Mapping[str, Any] | None = None,
+        output_schema: Mapping[str, Any] | _Unset | None = _UNSET,
+        attributes: Mapping[str, Any] | _Unset | None = _UNSET,
+        provider_options: Mapping[str, Any] | _Unset | None = _UNSET,
+        execute: Callable[[object, ToolContext | None], Awaitable[Any]] | None = None,
+    ) -> Tool[Any]:
+        """A new tool with some fields changed, the twin of ``{ ...tool, description }`` in TypeScript. With a new
+        ``execute`` the result runs it as given (a middleware uses this); otherwise it calls this tool's ``execute``.
+        The result is not itself recorded: recording stays where it was, or comes from ``wrap_tool``."""
+        out = _blank_tool()
+        out._init(
+            name=self.name if name is None else name,
+            description=self.description if isinstance(description, _Unset) else description,
+            input_schema=self.input_schema if input_schema is None else input_schema,
+            output_schema=self.output_schema if isinstance(output_schema, _Unset) else output_schema,
+            attributes=self.attributes if isinstance(attributes, _Unset) else attributes,
+            provider_options=self.provider_options if isinstance(provider_options, _Unset) else provider_options,
+            run=execute if execute is not None else self.execute,
+            recorded=False,
+        )
+        return out
+
+    def _with_recording(self, recorded: bool) -> Tool[R_co]:
+        if self._recorded == recorded and type(self) is Tool:
+            return self
+        out = _blank_tool()
+        out._init(
+            name=self.name,
+            description=self.description,
+            input_schema=self.input_schema,
+            output_schema=self.output_schema,
+            attributes=self.attributes,
+            provider_options=self.provider_options,
+            run=self._run,
+            recorded=recorded,
+        )
+        return out
+
+    @property
+    def is_recorded(self) -> bool:
+        """True when ``execute`` records a ``tool_call`` span (tools from ``Tool(...)``, ``@tool``, ``wrap_tool``)."""
+        return self._recorded
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}(name={self.name!r})"
+
+
+def _blank_tool() -> Tool[Any]:
+    # Tools derived from tools skip __init__ (which builds a runner from a user function) and call _init directly.
+    return object.__new__(Tool)  # pyright: ignore[reportUnknownVariableType]  # an unparameterized class
+
+
+# ---------------------------------------------------------------- recording
+
+
+async def _record(tool: Tool[Any], args: object, context: ToolContext | None) -> object:
+    scope = current_scope()
+    explicit = context.sink if context is not None else None
+    sinks = (resolve_sink(explicit),) if explicit is not None else scope.sinks
+    if not sinks or (scope.recording == tool.name and explicit is None):
+        return await tool._run(args, context)
+    clock = scope.clock or SYSTEM_CLOCK
+    ids = scope.ids or DEFAULT_IDS
+    t0 = clock.now()
+    data: dict[str, Any] = {"id": ids.next("evt"), "started_at": iso_timestamp(t0), "tool_name": tool.name}
+    if scope.parent_id is not None:
+        data["parent_id"] = scope.parent_id
+    if context is not None and context.call_id is not None:
+        data["call_id"] = context.call_id
+    data["args"] = args
+    event = ToolCallEvent.model_validate(data)
+    deliver(sinks, event, start=True)
+    try:
+        with InScope(replace(scope, sinks=sinks, parent_id=event.id, recording=tool.name)):
+            result = await tool._run(args, context)
+    except BaseException as err:
+        deliver(sinks, event.model_copy(update={"error": to_error_info(err), "latency_ms": _since(clock, t0)}))
+        raise
+    deliver(sinks, event.model_copy(update={"result": result, "latency_ms": _since(clock, t0)}))
+    return result
+
+
+def _since(clock: Any, t0: float) -> float:  # noqa: ANN401 - a Clock
+    return round_ms(clock.now() - t0)
+
+
+# ---------------------------------------------------------------- execute adapters
+
+
+def _takes_context(fn: Callable[..., Any]) -> bool:
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):  # builtins without a signature: assume (args, context)
+        return True
+    positional = 0
+    for p in params:
+        if p.kind is inspect.Parameter.VAR_POSITIONAL:
+            return True
+        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD):
+            positional += 1
+    return positional >= 2
+
+
+def _runner(execute: Callable[..., Any], parse: Callable[[object], object] | None) -> _Runner:
+    takes_context = _takes_context(execute)
+
+    async def run(args: object, context: ToolContext | None) -> object:
+        value = parse(args) if parse is not None else args
+        out = execute(value, context if context is not None else ToolContext()) if takes_context else execute(value)
+        return await out if inspect.isawaitable(out) else out
+
+    return run
+
+
+def _args_error(name: str, err: ValidationError) -> SpecError:
+    issues = [
+        SpecIssue(path=".".join(str(p) for p in e["loc"]), code="tool_args_invalid", message=e["msg"])
+        for e in err.errors(include_url=False)
+    ]
+    return SpecError(issues, code="core.tool_args_invalid", subject=f"{name} arguments")
+
+
+def _model_parser(name: str, model: type[BaseModel]) -> Callable[[object], object]:
+    def parse(args: object) -> object:
+        if isinstance(args, model):
+            return args
+        try:
+            return model.model_validate(args)
+        except ValidationError as err:
+            raise _args_error(name, err) from err
+
+    return parse
+
+
+class _ToolSchema(GenerateJsonSchema):
+    """JSON Schema without pydantic's generated field titles: what a model reads is the names and descriptions."""
+
+    def field_title_should_be_set(self, schema: Any) -> bool:  # noqa: ANN401 - pydantic's own signature
+        return False
+
+    def generate(self, schema: CoreSchema, mode: JsonSchemaMode = "validation") -> JsonSchemaValue:
+        return super().generate(schema, mode)
+
+
+def _model_schema(model: type[BaseModel], *, keep_title: bool) -> dict[str, Any]:
+    schema = model.model_json_schema(schema_generator=_ToolSchema)
+    if not keep_title:
+        schema.pop("title", None)
+    return schema
+
+
+# ---------------------------------------------------------------- @tool
+
+
+def _is_context(annotation: object) -> bool:
+    if annotation is ToolContext:
+        return True
+    args: object = getattr(annotation, "__args__", None)
+    if not isinstance(args, tuple):
+        return False
+    members = cast("tuple[object, ...]", args)
+    return ToolContext in members and all(a is ToolContext or a is type(None) for a in members)
+
+
+class FunctionTool(Tool[R_co], Generic[P, R_co]):
+    """A ``Tool`` made by ``@tool`` that is still callable with the function's own signature::
+
+    await issue_refund("A-1001", 42.5)          # validated, recorded
+    await issue_refund.execute({"order_id": "A-1001", "amount": 42.5}, ctx)  # what adapters call
+    """
+
+    __wrapped__: Callable[P, Any]
+    """The decorated function."""
+    __name__: str
+    __qualname__: str
+    _signature: inspect.Signature
+    _context_params: frozenset[str]
+
+    def __call__(self, *args: P.args, **kwargs: P.kwargs) -> Coroutine[Any, Any, R_co]:
+        """Call the tool like the function. Arguments are validated and the call is recorded."""
+        bound = self._signature.bind(*args, **kwargs)
+        context: ToolContext | None = None
+        data: dict[str, object] = {}
+        for key, value in bound.arguments.items():
+            if key in self._context_params:
+                context = cast("ToolContext | None", value)
+            else:
+                data[key] = value
+        return self.execute(data, context)
+
+
+def _function_tool(
+    fn: Callable[..., Any],
+    *,
+    name: str | None,
+    description: str | None,
+    output_schema: Mapping[str, Any] | None,
+    attributes: Mapping[str, Any] | None,
+    provider_options: Mapping[str, Any] | None,
+) -> FunctionTool[Any, Any]:
+    tool_name = name if name is not None else fn.__name__
+    signature = inspect.signature(fn)
+    hints = get_type_hints(fn, include_extras=True)
+    fields: dict[str, Any] = {}
+    context_params: set[str] = set()
+    positional_only: list[str] = []
+    for p in signature.parameters.values():
+        if p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+            raise TypeError(f"@tool {tool_name}: *args and **kwargs are not supported; name every argument")
+        annotation = hints.get(p.name, Any)
+        if _is_context(annotation):
+            context_params.add(p.name)
+            continue
+        if p.kind is inspect.Parameter.POSITIONAL_ONLY:
+            positional_only.append(p.name)
+        fields[p.name] = (annotation, ... if p.default is inspect.Parameter.empty else p.default)
+    model = create_model(  # pyright: ignore[reportCallIssue, reportUnknownVariableType]  # dynamic fields
+        f"{tool_name}_args",
+        __config__=ConfigDict(extra="forbid", protected_namespaces=(), arbitrary_types_allowed=True),
+        **fields,
+    )
+    args_model: type[BaseModel] = model
+    parse = _model_parser(tool_name, args_model)
+    names = tuple(fields)
+
+    async def run(args: object, context: ToolContext | None) -> object:
+        parsed = parse(args)
+        ctx = context if context is not None else ToolContext()
+        pos = [getattr(parsed, n) for n in positional_only]
+        kw: dict[str, object] = {n: getattr(parsed, n) for n in names if n not in positional_only}
+        for n in context_params:
+            kw[n] = ctx
+        out = fn(*pos, **kw)
+        return await out if inspect.isawaitable(out) else out
+
+    doc = inspect.getdoc(fn)
+    out = _blank_function_tool()
+    out._init(
+        name=tool_name,
+        description=description if description is not None else doc,
+        input_schema=_model_schema(args_model, keep_title=False),
+        output_schema=output_schema,
+        attributes=attributes,
+        provider_options=provider_options,
+        run=run,
+        recorded=True,
+    )
+    functools.update_wrapper(out, fn)
+    out._signature = signature
+    out._context_params = frozenset(context_params)
+    return out
+
+
+def _blank_function_tool() -> FunctionTool[..., Any]:
+    return object.__new__(FunctionTool)  # pyright: ignore[reportUnknownVariableType]  # an unparameterized class
+
+
+class ToolDecorator(Protocol):
+    """What ``@tool(...)`` with options returns."""
+
+    @overload
+    def __call__(self, fn: Callable[P, Awaitable[R]], /) -> FunctionTool[P, R]: ...
+    @overload
+    def __call__(self, fn: Callable[P, R], /) -> FunctionTool[P, R]: ...
+
+
+@overload
+def tool(fn: Callable[P, Awaitable[R]], /) -> FunctionTool[P, R]: ...
+@overload
+def tool(fn: Callable[P, R], /) -> FunctionTool[P, R]: ...
+@overload
+def tool(
+    *,
+    name: str | None = None,
+    description: str | None = None,
+    output_schema: Mapping[str, Any] | None = None,
+    attributes: Mapping[str, Any] | None = None,
+    provider_options: Mapping[str, Any] | None = None,
+) -> ToolDecorator: ...
+def tool(
+    fn: Callable[..., Any] | None = None,
+    /,
+    *,
+    name: str | None = None,
+    description: str | None = None,
+    output_schema: Mapping[str, Any] | None = None,
+    attributes: Mapping[str, Any] | None = None,
+    provider_options: Mapping[str, Any] | None = None,
+) -> FunctionTool[Any, Any] | ToolDecorator:
+    """Make a recorded tool from a sync or async function::
+
+        @tool
+        async def issue_refund(order_id: str, amount: float) -> dict[str, str]:
+            \"\"\"Refund an order.\"\"\"
+
+    ``input_schema`` comes from the signature (pydantic; use ``Annotated[str, Field(description=...)]`` for argument
+    docs), the description from the docstring, and arguments are validated (``core.tool_args_invalid``). A parameter
+    annotated ``ToolContext`` receives the call's context and is left out of the schema. ``@tool(name=...,
+    description=...)`` overrides either. The result is still callable with the function's own signature.
+    """
+
+    def decorate(f: Callable[..., Any]) -> FunctionTool[Any, Any]:
+        return _function_tool(
+            f,
+            name=name,
+            description=description,
+            output_schema=output_schema,
+            attributes=attributes,
+            provider_options=provider_options,
+        )
+
+    if fn is not None:
+        return decorate(fn)
+    return cast("ToolDecorator", decorate)
+
+
+# ---------------------------------------------------------------- middlewares
+
+ToolMiddleware: TypeAlias = Callable[[Tool[Any]], Tool[Any]]
+"""A function from tool to tool, e.g. a HITL gate or a Context binder."""
+
+
+def compose(*middlewares: ToolMiddleware) -> ToolMiddleware:
+    """Apply middlewares, first one outermost (it sees the call first): ``compose(a, b)(t)`` is ``a(b(t))``."""
+
+    def apply(t: Tool[Any]) -> Tool[Any]:
+        for mw in reversed(middlewares):
+            t = mw(t)
+        return t
+
+    return apply
+
+
+def wrap_tool(tool: Tool[R], *middlewares: ToolMiddleware) -> Tool[R]:
+    """Apply middlewares inside the tool's recording span and return a recorded tool. Works on any Tool, including
+    foreign ones from adapters. Wrapping again adds the new middlewares around the existing ones, still inside the
+    one span; nothing is recorded twice."""
+    raw = tool._with_recording(False)
+    return cast("Tool[R]", compose(*middlewares)(raw)._with_recording(True))
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCall:
+    """The call a ``tool_middleware`` sees."""
+
+    tool: Tool[Any]
+    args: object
+    context: ToolContext
+
+
+class ToolNext(Protocol):
+    """Continue to the next middleware or the tool, optionally with new args or context."""
+
+    def __call__(self, args: object = _UNSET, context: ToolContext | None = None, /) -> Awaitable[object]:
+        """Run the rest of the chain; omitted arguments keep the current call's."""
+        ...
+
+
+def tool_middleware(fn: Callable[[ToolCall, ToolNext], Awaitable[object]]) -> ToolMiddleware:
+    """Write a middleware as an interceptor::
+
+    @tool_middleware
+    async def gate(call: ToolCall, next: ToolNext) -> object:
+        if call.args.get("amount", 0) > 100:
+            raise ViewportError("hitl.denied", "needs approval")
+        return await next()
+    """
+
+    def middleware(inner: Tool[Any]) -> Tool[Any]:
+        async def run(args: object, context: ToolContext | None) -> object:
+            ctx = context if context is not None else ToolContext()
+
+            def next_(new_args: object = _UNSET, new_context: ToolContext | None = None, /) -> Awaitable[object]:
+                return inner.execute(args if new_args is _UNSET else new_args, new_context or ctx)
+
+            return await fn(ToolCall(inner, args, ctx), next_)
+
+        return inner.replace(execute=run)
+
+    return middleware

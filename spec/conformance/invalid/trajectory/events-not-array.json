@@ -1,0 +1,13 @@
+{
+  "description": "events not array",
+  "document": {
+    "events": {}
+  },
+  "issues": [
+    {
+      "path": "events",
+      "code": "type",
+      "message": "expected array, got object"
+    }
+  ]
+}

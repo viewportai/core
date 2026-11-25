@@ -1,0 +1,18 @@
+{
+  "description": "missing required",
+  "document": {
+    "description": "x"
+  },
+  "issues": [
+    {
+      "path": "input_schema",
+      "code": "required",
+      "message": "missing"
+    },
+    {
+      "path": "name",
+      "code": "required",
+      "message": "missing"
+    }
+  ]
+}

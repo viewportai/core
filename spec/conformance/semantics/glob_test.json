@@ -1,0 +1,82 @@
+{
+  "fn": "glob_test",
+  "description": "Glob translation",
+  "cases": [
+    {
+      "name": "braces are literal",
+      "args": [
+        "*.{py}",
+        [
+          "a.{py}",
+          "a.py"
+        ]
+      ],
+      "result": [
+        true,
+        false
+      ]
+    },
+    {
+      "args": [
+        "[a-c]?",
+        [
+          "bz",
+          "dz"
+        ]
+      ],
+      "result": [
+        true,
+        false
+      ]
+    },
+    {
+      "name": "trailing dash is literal",
+      "args": [
+        "[a-]",
+        [
+          "-",
+          "a",
+          "b"
+        ]
+      ],
+      "result": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "args": [
+        "\\[x]",
+        [
+          "[x]"
+        ]
+      ],
+      "result": [
+        true
+      ]
+    },
+    {
+      "args": [
+        "**",
+        [
+          "",
+          "a/b"
+        ]
+      ],
+      "result": [
+        true,
+        true
+      ]
+    },
+    {
+      "args": [
+        "[",
+        []
+      ],
+      "error": {
+        "code": "glob_invalid"
+      }
+    }
+  ]
+}

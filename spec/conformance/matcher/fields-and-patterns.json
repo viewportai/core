@@ -1,0 +1,230 @@
+{
+  "description": "Field patterns are partial; fields wraps keys that collide with operators",
+  "cases": [
+    {
+      "name": "partial pattern ignores extra keys",
+      "spec": {
+        "a": 1
+      },
+      "value": {
+        "a": 1,
+        "b": 2
+      },
+      "status": "pass"
+    },
+    {
+      "name": "missing field fails",
+      "spec": {
+        "a": 1,
+        "b": 2
+      },
+      "value": {
+        "a": 1
+      },
+      "status": "fail",
+      "failures": [
+        {
+          "path": "b",
+          "operator": "exists",
+          "status": "fail",
+          "message": "missing"
+        }
+      ],
+      "message": "b: missing"
+    },
+    {
+      "name": "nested pattern",
+      "spec": {
+        "args": {
+          "order_id": "A-1",
+          "amount": {
+            "lte": 100
+          }
+        }
+      },
+      "value": {
+        "args": {
+          "order_id": "A-1",
+          "amount": 142
+        }
+      },
+      "status": "fail",
+      "failures": [
+        {
+          "path": "args.amount",
+          "operator": "lte",
+          "status": "fail",
+          "message": "expected <= 100, got 142"
+        }
+      ],
+      "message": "args.amount: expected <= 100, got 142"
+    },
+    {
+      "name": "pattern on non-object is undecidable",
+      "spec": {
+        "a": 1
+      },
+      "value": "a",
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "fields",
+          "status": "unknown",
+          "message": "expected an object, got \"a\""
+        }
+      ],
+      "message": "expected an object, got \"a\" (undecidable)"
+    },
+    {
+      "name": "pattern on array is undecidable",
+      "spec": {
+        "a": 1
+      },
+      "value": [
+        1
+      ],
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "fields",
+          "status": "unknown",
+          "message": "expected an object, got [1]"
+        }
+      ],
+      "message": "expected an object, got [1] (undecidable)"
+    },
+    {
+      "name": "fields matches operator-named keys",
+      "spec": {
+        "fields": {
+          "type": "refund",
+          "path": "/x"
+        }
+      },
+      "value": {
+        "type": "refund",
+        "path": "/x"
+      },
+      "status": "pass"
+    },
+    {
+      "name": "fields on non-object",
+      "spec": {
+        "fields": {
+          "a": 1
+        }
+      },
+      "value": 3,
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "fields",
+          "status": "unknown",
+          "message": "expected an object, got 3"
+        }
+      ],
+      "message": "expected an object, got 3 (undecidable)"
+    },
+    {
+      "name": "fields with missing key",
+      "spec": {
+        "fields": {
+          "is": 1
+        }
+      },
+      "value": {},
+      "status": "fail",
+      "failures": [
+        {
+          "path": "is",
+          "operator": "exists",
+          "status": "fail",
+          "message": "missing"
+        }
+      ],
+      "message": "is: missing"
+    },
+    {
+      "name": "empty pattern matches any object",
+      "spec": {},
+      "value": {
+        "a": 1
+      },
+      "status": "pass"
+    },
+    {
+      "name": "empty pattern on string is undecidable",
+      "spec": {},
+      "value": "x",
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "fields",
+          "status": "unknown",
+          "message": "expected an object, got \"x\""
+        }
+      ],
+      "message": "expected an object, got \"x\" (undecidable)"
+    },
+    {
+      "name": "odd keys in failure paths",
+      "spec": {
+        "odd key": {
+          "x-y": 1
+        }
+      },
+      "value": {
+        "odd key": {
+          "x-y": 2
+        }
+      },
+      "status": "fail",
+      "failures": [
+        {
+          "path": "[\"odd key\"][\"x-y\"]",
+          "operator": "equals",
+          "status": "fail",
+          "message": "expected 1, got 2"
+        }
+      ],
+      "message": "[\"odd key\"][\"x-y\"]: expected 1, got 2"
+    },
+    {
+      "name": "exists false inside a pattern",
+      "spec": {
+        "secret": {
+          "exists": false
+        }
+      },
+      "value": {
+        "name": "x"
+      },
+      "status": "pass"
+    },
+    {
+      "name": "pydantic-like event with extra fields",
+      "spec": {
+        "tool_name": "issue_refund",
+        "args": {
+          "amount": {
+            "lte": 100
+          }
+        }
+      },
+      "value": {
+        "type": "tool_call",
+        "id": "evt_1",
+        "tool_name": "issue_refund",
+        "args": {
+          "order_id": "A-1001",
+          "amount": 42.5
+        }
+      },
+      "status": "pass"
+    }
+  ]
+}

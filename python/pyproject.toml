@@ -74,6 +74,7 @@ ignore = [
   "PLR0913",  # option-rich public functions take keyword-only arguments
   "PLR0915",  # operator dispatch is long by nature
   "PLR2004",  # magic values (code points, bit widths) are clearer inline
+  "TC003",    # stdlib imports used only in annotations stay at module level (no runtime cost worth the noise)
 ]
 
 [tool.ruff.lint.per-file-ignores]

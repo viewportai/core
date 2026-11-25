@@ -1,0 +1,6 @@
+{
+  "name": "lookup_order",
+  "input_schema": {
+    "type": "object"
+  }
+}

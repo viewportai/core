@@ -1,0 +1,278 @@
+{
+  "description": "locate maps paths to 1-based lines and columns in code points",
+  "cases": [
+    {
+      "name": "nested mapping and sequence",
+      "text": "case:\n  id: refund\n  expect:\n    tools:\n      - name: issue_refund\n        args: {amount: 42.5}\n",
+      "value": {
+        "case": {
+          "id": "refund",
+          "expect": {
+            "tools": [
+              {
+                "name": "issue_refund",
+                "args": {
+                  "amount": 42.5
+                }
+              }
+            ]
+          }
+        }
+      },
+      "locate": [
+        {
+          "path": [],
+          "part": "value",
+          "line": 1,
+          "column": 1
+        },
+        {
+          "path": [
+            "case"
+          ],
+          "part": "key",
+          "line": 1,
+          "column": 1
+        },
+        {
+          "path": [
+            "case"
+          ],
+          "part": "value",
+          "line": 2,
+          "column": 3
+        },
+        {
+          "path": [
+            "case",
+            "id"
+          ],
+          "part": "key",
+          "line": 2,
+          "column": 3
+        },
+        {
+          "path": [
+            "case",
+            "id"
+          ],
+          "part": "value",
+          "line": 2,
+          "column": 7
+        },
+        {
+          "path": [
+            "case",
+            "expect",
+            "tools",
+            0
+          ],
+          "part": "value",
+          "line": 5,
+          "column": 9
+        },
+        {
+          "path": [
+            "case",
+            "expect",
+            "tools",
+            0,
+            "name"
+          ],
+          "part": "key",
+          "line": 5,
+          "column": 9
+        },
+        {
+          "path": [
+            "case",
+            "expect",
+            "tools",
+            0,
+            "args",
+            "amount"
+          ],
+          "part": "value",
+          "line": 6,
+          "column": 24
+        }
+      ]
+    },
+    {
+      "name": "unicode columns count code points",
+      "text": "éé: x\n😀: {k: v}\n",
+      "value": {
+        "éé": "x",
+        "😀": {
+          "k": "v"
+        }
+      },
+      "locate": [
+        {
+          "path": [
+            "éé"
+          ],
+          "part": "value",
+          "line": 1,
+          "column": 5
+        },
+        {
+          "path": [
+            "😀",
+            "k"
+          ],
+          "part": "value",
+          "line": 2,
+          "column": 8
+        },
+        {
+          "path": [
+            "😀",
+            "k"
+          ],
+          "part": "key",
+          "line": 2,
+          "column": 5
+        }
+      ]
+    },
+    {
+      "name": "CRLF line endings",
+      "text": "a: 1\r\nb:\r\n  c: 2\r\n",
+      "value": {
+        "a": 1,
+        "b": {
+          "c": 2
+        }
+      },
+      "locate": [
+        {
+          "path": [
+            "b",
+            "c"
+          ],
+          "part": "value",
+          "line": 3,
+          "column": 6
+        },
+        {
+          "path": [
+            "b"
+          ],
+          "part": "key",
+          "line": 2,
+          "column": 1
+        }
+      ]
+    },
+    {
+      "name": "aliases expand as copies located at the alias",
+      "text": "base: &b {x: 1, y: [2]}\ncopy: *b\n",
+      "value": {
+        "base": {
+          "x": 1,
+          "y": [
+            2
+          ]
+        },
+        "copy": {
+          "x": 1,
+          "y": [
+            2
+          ]
+        }
+      },
+      "locate": [
+        {
+          "path": [
+            "base",
+            "x"
+          ],
+          "part": "value",
+          "line": 1,
+          "column": 14
+        },
+        {
+          "path": [
+            "copy"
+          ],
+          "part": "value",
+          "line": 2,
+          "column": 7
+        },
+        {
+          "path": [
+            "copy",
+            "x"
+          ],
+          "part": "value",
+          "line": 2,
+          "column": 7
+        },
+        {
+          "path": [
+            "copy",
+            "x"
+          ],
+          "part": "key",
+          "line": 2,
+          "column": 7
+        },
+        {
+          "path": [
+            "copy",
+            "y",
+            0
+          ],
+          "part": "value",
+          "line": 2,
+          "column": 7
+        }
+      ]
+    },
+    {
+      "name": "anchored scalar",
+      "text": "a: &n 5\nb: *n\n",
+      "value": {
+        "a": 5,
+        "b": 5
+      },
+      "locate": [
+        {
+          "path": [
+            "b"
+          ],
+          "part": "value",
+          "line": 2,
+          "column": 4
+        }
+      ]
+    },
+    {
+      "name": "odd keys",
+      "text": "\"odd key\": 1\n\"$ref\": 2\n",
+      "value": {
+        "odd key": 1,
+        "$ref": 2
+      },
+      "locate": [
+        {
+          "path": [
+            "odd key"
+          ],
+          "part": "key",
+          "line": 1,
+          "column": 1
+        },
+        {
+          "path": [
+            "$ref"
+          ],
+          "part": "value",
+          "line": 2,
+          "column": 9
+        }
+      ]
+    }
+  ]
+}

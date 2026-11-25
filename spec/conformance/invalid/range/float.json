@@ -1,0 +1,11 @@
+{
+  "description": "float",
+  "document": 1.5,
+  "issues": [
+    {
+      "path": "",
+      "code": "type",
+      "message": "expected integer or object, got number"
+    }
+  ]
+}

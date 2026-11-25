@@ -1,0 +1,80 @@
+{
+  "fn": "parse_json",
+  "description": "Parse JSON identically; NaN and Infinity are invalid",
+  "cases": [
+    {
+      "args": [
+        "{\"a\": [1, 2.5, true, null]}"
+      ],
+      "result": {
+        "ok": true,
+        "value": {
+          "a": [
+            1,
+            2.5,
+            true,
+            null
+          ]
+        }
+      }
+    },
+    {
+      "args": [
+        "NaN"
+      ],
+      "result": {
+        "ok": false
+      }
+    },
+    {
+      "args": [
+        "Infinity"
+      ],
+      "result": {
+        "ok": false
+      }
+    },
+    {
+      "args": [
+        "{'a': 1}"
+      ],
+      "result": {
+        "ok": false
+      }
+    },
+    {
+      "args": [
+        "[1,]"
+      ],
+      "result": {
+        "ok": false
+      }
+    },
+    {
+      "args": [
+        "\"x\""
+      ],
+      "result": {
+        "ok": true,
+        "value": "x"
+      }
+    },
+    {
+      "args": [
+        " 1 "
+      ],
+      "result": {
+        "ok": true,
+        "value": 1
+      }
+    },
+    {
+      "args": [
+        ""
+      ],
+      "result": {
+        "ok": false
+      }
+    }
+  ]
+}

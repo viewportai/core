@@ -1,0 +1,13 @@
+{
+  "description": "not object",
+  "document": [
+    1
+  ],
+  "issues": [
+    {
+      "path": "",
+      "code": "type",
+      "message": "expected object, got array"
+    }
+  ]
+}

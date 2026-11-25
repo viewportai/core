@@ -1,0 +1,8 @@
+{
+  "error": {
+    "type": "TimeoutError",
+    "message": "slow",
+    "stack": "..."
+  },
+  "events": []
+}

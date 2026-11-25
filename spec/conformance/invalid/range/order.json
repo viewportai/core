@@ -1,0 +1,14 @@
+{
+  "description": "order",
+  "document": {
+    "min": 3,
+    "max": 1
+  },
+  "issues": [
+    {
+      "path": "",
+      "code": "range_order",
+      "message": "min must be <= max"
+    }
+  ]
+}

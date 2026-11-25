@@ -1,0 +1,11 @@
+{
+  "description": "negative",
+  "document": -1,
+  "issues": [
+    {
+      "path": "",
+      "code": "minimum",
+      "message": "expected >= 0"
+    }
+  ]
+}

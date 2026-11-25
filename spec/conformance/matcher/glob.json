@@ -1,0 +1,163 @@
+{
+  "description": "Anchored globs",
+  "cases": [
+    {
+      "name": "star",
+      "spec": {
+        "glob": "*.py"
+      },
+      "value": "src/a.py",
+      "status": "pass"
+    },
+    {
+      "name": "star crosses newlines",
+      "spec": {
+        "glob": "a*b"
+      },
+      "value": "a\n\nb",
+      "status": "pass"
+    },
+    {
+      "name": "question mark is one code point",
+      "spec": {
+        "glob": "?"
+      },
+      "value": "😀",
+      "status": "pass"
+    },
+    {
+      "name": "anchored",
+      "spec": {
+        "glob": "a*"
+      },
+      "value": "ba",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "fail",
+          "message": "expected to match glob \"a*\", got \"ba\""
+        }
+      ],
+      "message": "expected to match glob \"a*\", got \"ba\""
+    },
+    {
+      "name": "class",
+      "spec": {
+        "glob": "file[0-9].txt"
+      },
+      "value": "file7.txt",
+      "status": "pass"
+    },
+    {
+      "name": "negated class",
+      "spec": {
+        "glob": "file[!0-9].txt"
+      },
+      "value": "file7.txt",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "fail",
+          "message": "expected to match glob \"file[!0-9].txt\", got \"file7.txt\""
+        }
+      ],
+      "message": "expected to match glob \"file[!0-9].txt\", got \"file7.txt\""
+    },
+    {
+      "name": "caret negates too",
+      "spec": {
+        "glob": "[^a]"
+      },
+      "value": "b",
+      "status": "pass"
+    },
+    {
+      "name": "bracket first is literal",
+      "spec": {
+        "glob": "[]]"
+      },
+      "value": "]",
+      "status": "pass"
+    },
+    {
+      "name": "escaped star",
+      "spec": {
+        "glob": "a\\*"
+      },
+      "value": "a*",
+      "status": "pass"
+    },
+    {
+      "name": "escaped star is literal",
+      "spec": {
+        "glob": "a\\*"
+      },
+      "value": "ab",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "fail",
+          "message": "expected to match glob \"a\\\\*\", got \"ab\""
+        }
+      ],
+      "message": "expected to match glob \"a\\\\*\", got \"ab\""
+    },
+    {
+      "name": "regex metachars are literal",
+      "spec": {
+        "glob": "a.b+(c)"
+      },
+      "value": "a.b+(c)",
+      "status": "pass"
+    },
+    {
+      "name": "glob on null",
+      "spec": {
+        "glob": "*"
+      },
+      "value": null,
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "unknown",
+          "message": "expected a string, got null"
+        }
+      ],
+      "message": "expected a string, got null (undecidable)"
+    },
+    {
+      "name": "unclosed class",
+      "spec": {
+        "glob": "a[bc"
+      },
+      "issues": [
+        {
+          "path": "glob",
+          "code": "glob_invalid",
+          "message": "invalid glob: unclosed \"[\" at position 1"
+        }
+      ]
+    },
+    {
+      "name": "trailing backslash",
+      "spec": {
+        "glob": "a\\"
+      },
+      "issues": [
+        {
+          "path": "glob",
+          "code": "glob_invalid",
+          "message": "invalid glob: trailing backslash"
+        }
+      ]
+    }
+  ]
+}

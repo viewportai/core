@@ -1,0 +1,42 @@
+{
+  "fn": "edit_distance",
+  "description": "Optimal string alignment distance by code point",
+  "cases": [
+    {
+      "args": [
+        "contans",
+        "contains"
+      ],
+      "result": 1
+    },
+    {
+      "args": [
+        "kitten",
+        "sitting"
+      ],
+      "result": 3
+    },
+    {
+      "name": "transposition",
+      "args": [
+        "ab",
+        "ba"
+      ],
+      "result": 1
+    },
+    {
+      "args": [
+        "",
+        "abc"
+      ],
+      "result": 3
+    },
+    {
+      "args": [
+        "\ud83d\ude00a",
+        "a"
+      ],
+      "result": 1
+    }
+  ]
+}

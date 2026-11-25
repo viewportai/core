@@ -139,7 +139,10 @@ const FNS: Record<string, Fn> = {
   },
   json_schema: ([schema, value]) => {
     const c = compileJsonSchema(schema);
-    if (Array.isArray(c)) throw new ViewportError("schema_invalid", c.map((p) => `${p.path}: ${p.message}`).join("; "), { details: { problems: c } });
+    if (Array.isArray(c)) {
+      const problems = c.map((p) => ({ path: p.path, code: "schema_invalid", message: p.message }));
+      throw new ViewportError("schema_invalid", problems.map((p) => p.message).join("; "), { details: { problems } });
+    }
     return c.validate(value);
   },
   validate: ([id, value]) => validate(id as SchemaId, value),

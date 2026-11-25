@@ -1,0 +1,57 @@
+{
+  "fn": "in_range",
+  "description": "Range semantics",
+  "cases": [
+    {
+      "args": [
+        2,
+        2
+      ],
+      "result": true
+    },
+    {
+      "args": [
+        2,
+        3
+      ],
+      "result": false
+    },
+    {
+      "args": [
+        2,
+        {
+          "min": 1
+        }
+      ],
+      "result": true
+    },
+    {
+      "args": [
+        0,
+        {
+          "min": 1
+        }
+      ],
+      "result": false
+    },
+    {
+      "args": [
+        5,
+        {
+          "max": 5
+        }
+      ],
+      "result": true
+    },
+    {
+      "args": [
+        5,
+        {
+          "min": 1,
+          "max": 4
+        }
+      ],
+      "result": false
+    }
+  ]
+}

@@ -1,0 +1,219 @@
+{
+  "description": "YAML 1.2 core schema scalar resolution",
+  "cases": [
+    {
+      "name": "yes no on are strings",
+      "text": "a: yes\nb: no\nc: on\nd: off\ne: y\n",
+      "value": {
+        "a": "yes",
+        "b": "no",
+        "c": "on",
+        "d": "off",
+        "e": "y"
+      },
+      "locate": []
+    },
+    {
+      "name": "booleans",
+      "text": "a: true\nb: False\nc: TRUE\n",
+      "value": {
+        "a": true,
+        "b": false,
+        "c": true
+      },
+      "locate": []
+    },
+    {
+      "name": "nulls",
+      "text": "a: ~\nb: null\nc:\nd: NULL\n",
+      "value": {
+        "a": null,
+        "b": null,
+        "c": null,
+        "d": null
+      },
+      "locate": [
+        {
+          "path": [
+            "c"
+          ],
+          "part": "value",
+          "line": 3,
+          "column": 3
+        },
+        {
+          "path": [
+            "c"
+          ],
+          "part": "key",
+          "line": 3,
+          "column": 1
+        }
+      ]
+    },
+    {
+      "name": "integers",
+      "text": "a: 42\nb: -7\nc: +3\nd: 0o17\ne: 0x1F\nf: 007\n",
+      "value": {
+        "a": 42,
+        "b": -7,
+        "c": 3,
+        "d": 15,
+        "e": 31,
+        "f": 7
+      },
+      "locate": []
+    },
+    {
+      "name": "floats",
+      "text": "a: 1.5\nb: -0.0\nc: 1e3\nd: .5\ne: 1.\nf: 2.50\ng: 1e-7\n",
+      "value": {
+        "a": 1.5,
+        "b": 0,
+        "c": 1000,
+        "d": 0.5,
+        "e": 1,
+        "f": 2.5,
+        "g": 1e-7
+      },
+      "locate": []
+    },
+    {
+      "name": "YAML 1.1 forms are strings",
+      "text": "a: 0b101\nb: 1_000\nc: 017\nd: 0o8\ne: 1:20\nf: 0x\n",
+      "value": {
+        "a": "0b101",
+        "b": "1_000",
+        "c": 17,
+        "d": "0o8",
+        "e": "1:20",
+        "f": "0x"
+      },
+      "locate": []
+    },
+    {
+      "name": "quoted scalars are strings",
+      "text": "a: '1'\nb: \"true\"\nc: 'null'\nd: \"\"\n",
+      "value": {
+        "a": "1",
+        "b": "true",
+        "c": "null",
+        "d": ""
+      },
+      "locate": []
+    },
+    {
+      "name": "block scalars",
+      "text": "a: |\n  line1\n  line2\nb: >-\n  folded\n  text\n",
+      "value": {
+        "a": "line1\nline2\n",
+        "b": "folded text"
+      },
+      "locate": []
+    },
+    {
+      "name": "keys are their text",
+      "text": "1: a\ntrue: b\nnull: c\n1.50: d\n~: e\n",
+      "value": {
+        "1": "a",
+        "true": "b",
+        "null": "c",
+        "1.50": "d",
+        "~": "e"
+      },
+      "locate": []
+    },
+    {
+      "name": "explicit tags",
+      "text": "a: !!str 3\nb: !!int \"42\"\nc: !!float 1\nd: !!bool \"true\"\ne: !!null ''\nf: ! 12\ng: !!map {x: 1}\nh: !!seq [1]\n",
+      "value": {
+        "a": "3",
+        "b": 42,
+        "c": 1,
+        "d": true,
+        "e": null,
+        "f": "12",
+        "g": {
+          "x": 1
+        },
+        "h": [
+          1
+        ]
+      },
+      "locate": []
+    },
+    {
+      "name": "flow collections",
+      "text": "a: [1, 'two', {b: null}]\nc: {d: [], e: {}}\n",
+      "value": {
+        "a": [
+          1,
+          "two",
+          {
+            "b": null
+          }
+        ],
+        "c": {
+          "d": [],
+          "e": {}
+        }
+      },
+      "locate": [
+        {
+          "path": [
+            "a",
+            2,
+            "b"
+          ],
+          "part": "value",
+          "line": 1,
+          "column": 19
+        },
+        {
+          "path": [
+            "c",
+            "e"
+          ],
+          "part": "key",
+          "line": 2,
+          "column": 12
+        }
+      ]
+    },
+    {
+      "name": "empty document is null",
+      "text": "",
+      "value": null,
+      "locate": []
+    },
+    {
+      "name": "comment-only document is null",
+      "text": "# nothing\n",
+      "value": null,
+      "locate": []
+    },
+    {
+      "name": "explicit document markers",
+      "text": "---\na: 1\n...\n",
+      "value": {
+        "a": 1
+      },
+      "locate": []
+    },
+    {
+      "name": "scalar root",
+      "text": "hello\n",
+      "value": "hello",
+      "locate": []
+    },
+    {
+      "name": "integer at the safe limit",
+      "text": "a: 9007199254740991\nb: -9007199254740991\n",
+      "value": {
+        "a": 9007199254740991,
+        "b": -9007199254740991
+      },
+      "locate": []
+    }
+  ]
+}

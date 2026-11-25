@@ -1,0 +1,174 @@
+{
+  "fn": "parse_path",
+  "description": "JSONPath subset of RFC 9535",
+  "cases": [
+    {
+      "args": [
+        "$"
+      ],
+      "result": []
+    },
+    {
+      "args": [
+        "$.a.b"
+      ],
+      "result": [
+        {
+          "kind": "name",
+          "name": "a"
+        },
+        {
+          "kind": "name",
+          "name": "b"
+        }
+      ]
+    },
+    {
+      "args": [
+        "$['a b'][0][-1][*].*"
+      ],
+      "result": [
+        {
+          "kind": "name",
+          "name": "a b"
+        },
+        {
+          "kind": "index",
+          "index": 0
+        },
+        {
+          "kind": "index",
+          "index": -1
+        },
+        {
+          "kind": "wildcard"
+        },
+        {
+          "kind": "wildcard"
+        }
+      ]
+    },
+    {
+      "name": "escapes in quoted names",
+      "args": [
+        "$[\"\\u00e9\\n\"]"
+      ],
+      "result": [
+        {
+          "kind": "name",
+          "name": "\u00e9\n"
+        }
+      ]
+    },
+    {
+      "name": "non-ASCII member names",
+      "args": [
+        "$.\u00e9t\u00e9"
+      ],
+      "result": [
+        {
+          "kind": "name",
+          "name": "\u00e9t\u00e9"
+        }
+      ]
+    },
+    {
+      "name": "blanks inside brackets",
+      "args": [
+        "$[ 'a' ]"
+      ],
+      "result": [
+        {
+          "kind": "name",
+          "name": "a"
+        }
+      ]
+    },
+    {
+      "args": [
+        "a"
+      ],
+      "error": {
+        "code": "core.path_invalid",
+        "issues": [
+          {
+            "path": "",
+            "code": "path_invalid",
+            "message": "invalid JSONPath \"a\" at position 0: must start with \"$\""
+          }
+        ]
+      }
+    },
+    {
+      "args": [
+        "$..a"
+      ],
+      "error": {
+        "code": "core.path_invalid"
+      }
+    },
+    {
+      "args": [
+        "$[?@.a]"
+      ],
+      "error": {
+        "code": "core.path_invalid"
+      }
+    },
+    {
+      "args": [
+        "$[0:1]"
+      ],
+      "error": {
+        "code": "core.path_invalid"
+      }
+    },
+    {
+      "args": [
+        "$['a',1]"
+      ],
+      "error": {
+        "code": "core.path_invalid"
+      }
+    },
+    {
+      "args": [
+        "$['a"
+      ],
+      "error": {
+        "code": "core.path_invalid",
+        "issues": [
+          {
+            "path": "",
+            "code": "path_invalid",
+            "message": "invalid JSONPath \"$['a\" at position 2: unterminated string"
+          }
+        ]
+      }
+    },
+    {
+      "args": [
+        "$[01]"
+      ],
+      "error": {
+        "code": "core.path_invalid"
+      }
+    },
+    {
+      "args": [
+        "$[9007199254740992]"
+      ],
+      "error": {
+        "code": "core.path_invalid"
+      }
+    },
+    {
+      "args": [
+        "$['\\ud800']"
+      ],
+      "error": {
+        "code": "core.path_invalid"
+      }
+    }
+  ]
+}

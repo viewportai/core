@@ -1,0 +1,277 @@
+{
+  "description": "Load-time checks: mixed keys, typos, renamed operators, unsafe integers",
+  "cases": [
+    {
+      "name": "mixed operator and field keys",
+      "spec": {
+        "equals": 1,
+        "contans": 2
+      },
+      "issues": [
+        {
+          "path": "expect.output.contans",
+          "code": "mixed_keys",
+          "message": "not an operator; an object that uses operators cannot also list fields (wrap fields in `fields`)",
+          "suggestion": "contains"
+        }
+      ],
+      "at": "expect.output"
+    },
+    {
+      "name": "mixed keys with renamed operator",
+      "spec": {
+        "gt": 1,
+        "type": "string"
+      },
+      "issues": [
+        {
+          "path": "type",
+          "code": "mixed_keys",
+          "message": "not an operator; an object that uses operators cannot also list fields (wrap fields in `fields`)",
+          "suggestion": "is"
+        }
+      ]
+    },
+    {
+      "name": "misspelled operator in a pattern",
+      "spec": {
+        "contans": "x"
+      },
+      "issues": [
+        {
+          "path": "contans",
+          "code": "suspicious_key",
+          "message": "looks like a misspelled operator; to match a field named \"contans\", use { fields: { contans: ... } }",
+          "suggestion": "contains"
+        }
+      ]
+    },
+    {
+      "name": "renamed operator type in a pattern",
+      "spec": {
+        "args": {
+          "type": "string"
+        }
+      },
+      "issues": [
+        {
+          "path": "args.type",
+          "code": "suspicious_key",
+          "message": "\"type\" is a field pattern here, but its value looks like the operator \"is\"; to match a field named \"type\", use { fields: { type: ... } }",
+          "suggestion": "is"
+        }
+      ]
+    },
+    {
+      "name": "renamed operator length",
+      "spec": {
+        "length": {
+          "min": 1
+        }
+      },
+      "issues": [
+        {
+          "path": "length",
+          "code": "suspicious_key",
+          "message": "\"length\" is a field pattern here, but its value looks like the operator \"len\"; to match a field named \"length\", use { fields: { length: ... } }",
+          "suggestion": "len"
+        }
+      ]
+    },
+    {
+      "name": "renamed operator path",
+      "spec": {
+        "path": {
+          "$.a": 1
+        }
+      },
+      "issues": [
+        {
+          "path": "path",
+          "code": "suspicious_key",
+          "message": "\"path\" is a field pattern here, but its value looks like the operator \"jsonpath\"; to match a field named \"path\", use { fields: { path: ... } }",
+          "suggestion": "jsonpath"
+        }
+      ]
+    },
+    {
+      "name": "renamed operator schema",
+      "spec": {
+        "schema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      "issues": [
+        {
+          "path": "schema",
+          "code": "suspicious_key",
+          "message": "\"schema\" is a field pattern here, but its value looks like the operator \"json_schema\"; to match a field named \"schema\", use { fields: { schema: ... } }",
+          "suggestion": "json_schema"
+        }
+      ]
+    },
+    {
+      "name": "type as a field with a non-type value is fine",
+      "spec": {
+        "type": "refund"
+      },
+      "value": {
+        "type": "refund"
+      },
+      "status": "pass"
+    },
+    {
+      "name": "length as a field with a number is fine",
+      "spec": {
+        "length": 3
+      },
+      "value": {
+        "length": 3
+      },
+      "status": "pass"
+    },
+    {
+      "name": "unsafe integer literal",
+      "spec": {
+        "a": 9007199254740992
+      },
+      "issues": [
+        {
+          "path": "a",
+          "code": "unsafe_integer",
+          "message": "integer outside +/-(2^53 - 1); quote it as a string"
+        }
+      ]
+    },
+    {
+      "name": "unsafe integer in equals",
+      "spec": {
+        "equals": [
+          1,
+          9007199254740992
+        ]
+      },
+      "issues": [
+        {
+          "path": "equals[1]",
+          "code": "unsafe_integer",
+          "message": "integer outside +/-(2^53 - 1); quote it as a string"
+        }
+      ]
+    },
+    {
+      "name": "1e300 is an unsafe integer",
+      "spec": {
+        "lt": 1e+300
+      },
+      "issues": [
+        {
+          "path": "lt",
+          "code": "unsafe_integer",
+          "message": "integer outside +/-(2^53 - 1); quote it as a string"
+        }
+      ]
+    },
+    {
+      "name": "gt needs a number",
+      "spec": {
+        "gt": "1"
+      },
+      "issues": [
+        {
+          "path": "gt",
+          "code": "type",
+          "message": "expected number, got string"
+        }
+      ]
+    },
+    {
+      "name": "gt rejects boolean",
+      "spec": {
+        "gt": true
+      },
+      "issues": [
+        {
+          "path": "gt",
+          "code": "type",
+          "message": "expected number, got boolean"
+        }
+      ]
+    },
+    {
+      "name": "exists needs boolean",
+      "spec": {
+        "exists": "yes"
+      },
+      "issues": [
+        {
+          "path": "exists",
+          "code": "type",
+          "message": "expected boolean, got string"
+        }
+      ]
+    },
+    {
+      "name": "icontains needs string",
+      "spec": {
+        "icontains": 1
+      },
+      "issues": [
+        {
+          "path": "icontains",
+          "code": "type",
+          "message": "expected string, got number"
+        }
+      ]
+    },
+    {
+      "name": "several issues are all reported",
+      "spec": {
+        "a": {
+          "gt": "x"
+        },
+        "b": {
+          "regex": "("
+        },
+        "c": {
+          "is": "str"
+        }
+      },
+      "issues": [
+        {
+          "path": "when.a.gt",
+          "code": "type",
+          "message": "expected number, got string"
+        },
+        {
+          "path": "when.b.regex",
+          "code": "regex_invalid"
+        },
+        {
+          "path": "when.c.is",
+          "code": "enum",
+          "message": "expected one of \"string\", \"number\", \"integer\", \"boolean\", \"object\", \"array\", \"null\""
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "fields skips typo detection",
+      "spec": {
+        "fields": {
+          "contans": 1
+        },
+        "contans": 2
+      },
+      "issues": [
+        {
+          "path": "contans",
+          "code": "mixed_keys",
+          "message": "not an operator; an object that uses operators cannot also list fields (wrap fields in `fields`)",
+          "suggestion": "contains"
+        }
+      ]
+    }
+  ]
+}

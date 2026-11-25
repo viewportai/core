@@ -1,0 +1,241 @@
+{
+  "description": "String operators apply to strings only and never stringify",
+  "cases": [
+    {
+      "name": "contains substring",
+      "spec": {
+        "contains": "fund"
+      },
+      "value": "refund",
+      "status": "pass"
+    },
+    {
+      "name": "contains is case sensitive",
+      "spec": {
+        "contains": "Fund"
+      },
+      "value": "refund",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "contains",
+          "status": "fail",
+          "message": "expected to contain \"Fund\", got \"refund\""
+        }
+      ],
+      "message": "expected to contain \"Fund\", got \"refund\""
+    },
+    {
+      "name": "contains on number is undecidable",
+      "spec": {
+        "contains": "42"
+      },
+      "value": 42,
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "contains",
+          "status": "unknown",
+          "message": "expected a string or array, got 42"
+        }
+      ],
+      "message": "expected a string or array, got 42 (undecidable)"
+    },
+    {
+      "name": "contains with non-string needle in a string",
+      "spec": {
+        "contains": 4
+      },
+      "value": "42",
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "contains",
+          "status": "unknown",
+          "message": "expected a string to look for in a string, got 4"
+        }
+      ],
+      "message": "expected a string to look for in a string, got 4 (undecidable)"
+    },
+    {
+      "name": "not_contains on string",
+      "spec": {
+        "not_contains": "error"
+      },
+      "value": "all good",
+      "status": "pass"
+    },
+    {
+      "name": "not_contains fails",
+      "spec": {
+        "not_contains": "err"
+      },
+      "value": "error",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "not_contains",
+          "status": "fail",
+          "message": "expected not to contain \"err\", got \"error\""
+        }
+      ],
+      "message": "expected not to contain \"err\", got \"error\""
+    },
+    {
+      "name": "icontains folds case",
+      "spec": {
+        "icontains": "REFUND"
+      },
+      "value": "Refund issued",
+      "status": "pass"
+    },
+    {
+      "name": "icontains sharp s is not ss (simple folding)",
+      "spec": {
+        "icontains": "STRASSE"
+      },
+      "value": "straße",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "icontains",
+          "status": "fail",
+          "message": "expected to contain \"STRASSE\" ignoring case, got \"straße\""
+        }
+      ],
+      "message": "expected to contain \"STRASSE\" ignoring case, got \"straße\""
+    },
+    {
+      "name": "icontains capital sharp s folds to sharp s",
+      "spec": {
+        "icontains": "ẞ"
+      },
+      "value": "straße",
+      "status": "pass"
+    },
+    {
+      "name": "icontains Turkish dotted I does not fold to i",
+      "spec": {
+        "icontains": "İ"
+      },
+      "value": "istanbul",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "icontains",
+          "status": "fail",
+          "message": "expected to contain \"İ\" ignoring case, got \"istanbul\""
+        }
+      ],
+      "message": "expected to contain \"İ\" ignoring case, got \"istanbul\""
+    },
+    {
+      "name": "icontains Greek final sigma",
+      "spec": {
+        "icontains": "Σ"
+      },
+      "value": "σ",
+      "status": "pass"
+    },
+    {
+      "name": "icontains Kelvin sign",
+      "spec": {
+        "icontains": "k"
+      },
+      "value": "K",
+      "status": "pass"
+    },
+    {
+      "name": "icontains on number",
+      "spec": {
+        "icontains": "a"
+      },
+      "value": 1,
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "icontains",
+          "status": "unknown",
+          "message": "expected a string, got 1"
+        }
+      ],
+      "message": "expected a string, got 1 (undecidable)"
+    },
+    {
+      "name": "starts_with",
+      "spec": {
+        "starts_with": "A-"
+      },
+      "value": "A-1001",
+      "status": "pass"
+    },
+    {
+      "name": "starts_with fail",
+      "spec": {
+        "starts_with": "B-"
+      },
+      "value": "A-1001",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "starts_with",
+          "status": "fail",
+          "message": "expected to start with \"B-\", got \"A-1001\""
+        }
+      ],
+      "message": "expected to start with \"B-\", got \"A-1001\""
+    },
+    {
+      "name": "ends_with",
+      "spec": {
+        "ends_with": ".py"
+      },
+      "value": "x.py",
+      "status": "pass"
+    },
+    {
+      "name": "ends_with on array",
+      "spec": {
+        "ends_with": "x"
+      },
+      "value": [
+        "x"
+      ],
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "ends_with",
+          "status": "unknown",
+          "message": "expected a string, got [\"x\"]"
+        }
+      ],
+      "message": "expected a string, got [\"x\"] (undecidable)"
+    },
+    {
+      "name": "long values are truncated by code points",
+      "spec": {
+        "equals": "short"
+      },
+      "value": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "equals",
+          "status": "fail",
+          "message": "expected \"short\", got \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀..."
+        }
+      ],
+      "message": "expected \"short\", got \"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀..."
+    }
+  ]
+}

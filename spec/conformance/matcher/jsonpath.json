@@ -1,0 +1,297 @@
+{
+  "description": "JSONPath subset; strings holding JSON are parsed",
+  "cases": [
+    {
+      "name": "simple path",
+      "spec": {
+        "jsonpath": {
+          "$.order.id": "A-1"
+        }
+      },
+      "value": {
+        "order": {
+          "id": "A-1"
+        }
+      },
+      "status": "pass"
+    },
+    {
+      "name": "bracket name and index",
+      "spec": {
+        "jsonpath": {
+          "$['items'][0].sku": "X"
+        }
+      },
+      "value": {
+        "items": [
+          {
+            "sku": "X"
+          }
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "name": "negative index",
+      "spec": {
+        "jsonpath": {
+          "$.items[-1]": 3
+        }
+      },
+      "value": {
+        "items": [
+          1,
+          2,
+          3
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "name": "wildcard every node must match",
+      "spec": {
+        "jsonpath": {
+          "$.items[*].qty": {
+            "gt": 0
+          }
+        }
+      },
+      "value": {
+        "items": [
+          {
+            "qty": 1
+          },
+          {
+            "qty": 0
+          }
+        ]
+      },
+      "status": "fail",
+      "failures": [
+        {
+          "path": "items[1].qty",
+          "operator": "gt",
+          "status": "fail",
+          "message": "expected > 0, got 0"
+        }
+      ],
+      "message": "items[1].qty: expected > 0, got 0"
+    },
+    {
+      "name": "wildcard over object members",
+      "spec": {
+        "jsonpath": {
+          "$.*": {
+            "is": "number"
+          }
+        }
+      },
+      "value": {
+        "a": 1,
+        "b": "x"
+      },
+      "status": "fail",
+      "failures": [
+        {
+          "path": "b",
+          "operator": "is",
+          "status": "fail",
+          "message": "expected number, got string"
+        }
+      ],
+      "message": "b: expected number, got string"
+    },
+    {
+      "name": "nothing selected is missing",
+      "spec": {
+        "jsonpath": {
+          "$.nope": 1
+        }
+      },
+      "value": {
+        "a": 1
+      },
+      "status": "fail",
+      "failures": [
+        {
+          "path": "nope",
+          "operator": "exists",
+          "status": "fail",
+          "message": "missing"
+        }
+      ],
+      "message": "nope: missing"
+    },
+    {
+      "name": "nothing selected with exists false",
+      "spec": {
+        "jsonpath": {
+          "$.nope": {
+            "exists": false
+          }
+        }
+      },
+      "value": {
+        "a": 1
+      },
+      "status": "pass"
+    },
+    {
+      "name": "wildcard selecting nothing",
+      "spec": {
+        "jsonpath": {
+          "$.items[*]": {
+            "exists": false
+          }
+        }
+      },
+      "value": {
+        "items": []
+      },
+      "status": "pass"
+    },
+    {
+      "name": "string holding JSON is parsed",
+      "spec": {
+        "jsonpath": {
+          "$.ok": true
+        }
+      },
+      "value": "{\"ok\": true}",
+      "status": "pass"
+    },
+    {
+      "name": "invalid JSON string is undecidable",
+      "spec": {
+        "jsonpath": {
+          "$.ok": true
+        }
+      },
+      "value": "{oops",
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "jsonpath",
+          "status": "unknown",
+          "message": "expected JSON, got \"{oops\""
+        }
+      ],
+      "message": "expected JSON, got \"{oops\" (undecidable)"
+    },
+    {
+      "name": "root path",
+      "spec": {
+        "jsonpath": {
+          "$": {
+            "is": "array"
+          }
+        }
+      },
+      "value": [],
+      "status": "pass"
+    },
+    {
+      "name": "quoted name with escapes",
+      "spec": {
+        "jsonpath": {
+          "$[\"a\\\"b\"]": 1
+        }
+      },
+      "value": {
+        "a\"b": 1
+      },
+      "status": "pass"
+    },
+    {
+      "name": "filters are rejected",
+      "spec": {
+        "jsonpath": {
+          "$.items[?(@.qty > 1)]": 1
+        }
+      },
+      "issues": [
+        {
+          "path": "jsonpath[\"$.items[?(@.qty > 1)]\"]",
+          "code": "path_invalid",
+          "message": "invalid JSONPath \"$.items[?(@.qty > 1)]\" at position 8: expected an index, a quoted name or *"
+        }
+      ]
+    },
+    {
+      "name": "descendant segment is rejected",
+      "spec": {
+        "jsonpath": {
+          "$..id": 1
+        }
+      },
+      "issues": [
+        {
+          "path": "jsonpath[\"$..id\"]",
+          "code": "path_invalid",
+          "message": "invalid JSONPath \"$..id\" at position 2: expected a member name or * after ."
+        }
+      ]
+    },
+    {
+      "name": "slices are rejected",
+      "spec": {
+        "jsonpath": {
+          "$.a[0:2]": 1
+        }
+      },
+      "issues": [
+        {
+          "path": "jsonpath[\"$.a[0:2]\"]",
+          "code": "path_invalid",
+          "message": "invalid JSONPath \"$.a[0:2]\" at position 5: slices are not supported"
+        }
+      ]
+    },
+    {
+      "name": "unions are rejected",
+      "spec": {
+        "jsonpath": {
+          "$.a[0,1]": 1
+        }
+      },
+      "issues": [
+        {
+          "path": "jsonpath[\"$.a[0,1]\"]",
+          "code": "path_invalid",
+          "message": "invalid JSONPath \"$.a[0,1]\" at position 5: unions are not supported"
+        }
+      ]
+    },
+    {
+      "name": "must start with dollar",
+      "spec": {
+        "jsonpath": {
+          "a.b": 1
+        }
+      },
+      "issues": [
+        {
+          "path": "jsonpath[\"a.b\"]",
+          "code": "path_invalid",
+          "message": "invalid JSONPath \"a.b\" at position 0: must start with \"$\""
+        }
+      ]
+    },
+    {
+      "name": "negative zero index",
+      "spec": {
+        "jsonpath": {
+          "$.a[-0]": 1
+        }
+      },
+      "issues": [
+        {
+          "path": "jsonpath[\"$.a[-0]\"]",
+          "code": "path_invalid",
+          "message": "invalid JSONPath \"$.a[-0]\" at position 4: expected an index, a quoted name or *"
+        }
+      ]
+    }
+  ]
+}

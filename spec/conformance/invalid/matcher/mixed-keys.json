@@ -1,0 +1,15 @@
+{
+  "description": "mixed keys",
+  "document": {
+    "equals": 1,
+    "contans": 2
+  },
+  "issues": [
+    {
+      "path": "contans",
+      "code": "mixed_keys",
+      "message": "not an operator; an object that uses operators cannot also list fields (wrap fields in `fields`)",
+      "suggestion": "contains"
+    }
+  ]
+}

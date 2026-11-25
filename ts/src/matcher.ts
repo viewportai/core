@@ -191,7 +191,7 @@ export interface CompiledMatcher {
   readonly spec: Matcher;
   /** True when the spec contains a `judge` operator, so only `matchAsync` can evaluate it. */
   readonly usesJudge: boolean;
-  /** Synchronous match. Throws `core.matcher_async` when `usesJudge`. */
+  /** Synchronous match. `undefined` is a missing value, as for object keys. Throws `core.matcher_async` when `usesJudge`. */
   match(value: unknown): MatchResult;
   matchAsync(value: unknown, options?: MatchOptions): Promise<MatchResult>;
 }
@@ -558,7 +558,7 @@ function* evalNode(node: Node, v: Value, at: PathSegment[], out: Failures): Eval
       if (v === MISSING) return record(out, at, "exists", "fail", "missing");
       if (!Array.isArray(v)) return record(out, at, "array", "unknown", `expected an array, got ${formatValue(v)}`);
       if (v.length !== node.items.length)
-        return record(out, at, "array", "fail", `expected ${formatNumber(node.items.length)} items, got ${formatNumber(v.length)}`);
+        return record(out, at, "array", "fail", `expected ${formatNumber(node.items.length)} item${node.items.length === 1 ? "" : "s"}, got ${formatNumber(v.length)}`);
       let status: MatchStatus = "pass";
       for (let i = 0; i < node.items.length; i++) status = and(status, yield* evalNode(node.items[i] as Node, v[i], [...at, i], out));
       return status;
@@ -781,14 +781,14 @@ class Compiled implements CompiledMatcher {
   match(value: unknown): MatchResult {
     if (this.usesJudge) throw new ViewportError("core.matcher_async", "this matcher uses `judge`; call matchAsync() with a judge");
     const out: Failures = [];
-    const step = evalNode(this.root, value, [], out).next();
+    const step = evalNode(this.root, value === undefined ? MISSING : value, [], out).next();
     if (!step.done) throw new ViewportError("core.matcher_async", "this matcher uses `judge`; call matchAsync() with a judge");
     return result(step.value, out);
   }
 
   async matchAsync(value: unknown, options: MatchOptions = {}): Promise<MatchResult> {
     const out: Failures = [];
-    const gen = evalNode(this.root, value, [], out);
+    const gen = evalNode(this.root, value === undefined ? MISSING : value, [], out);
     let step = gen.next();
     while (!step.done) {
       const { request } = step.value;

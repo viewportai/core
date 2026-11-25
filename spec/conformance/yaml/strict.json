@@ -1,0 +1,252 @@
+{
+  "description": "Strictness errors carry a path, a line and a column",
+  "cases": [
+    {
+      "name": "duplicate key",
+      "text": "a: 1\nb: 2\na: 3\n",
+      "issue": {
+        "path": "a",
+        "code": "duplicate_key",
+        "message": "duplicate key \"a\" (first at line 1)",
+        "line": 3,
+        "column": 1
+      }
+    },
+    {
+      "name": "duplicate key nested",
+      "text": "x:\n  y: 1\n  y: 2\n",
+      "issue": {
+        "path": "x.y",
+        "code": "duplicate_key",
+        "message": "duplicate key \"y\" (first at line 2)",
+        "line": 3,
+        "column": 3
+      }
+    },
+    {
+      "name": "duplicate key differs only by quoting",
+      "text": "a: 1\n'a': 2\n",
+      "issue": {
+        "path": "a",
+        "code": "duplicate_key",
+        "message": "duplicate key \"a\" (first at line 1)",
+        "line": 2,
+        "column": 1
+      }
+    },
+    {
+      "name": "merge key",
+      "text": "base: &b {x: 1}\nc:\n  <<: *b\n",
+      "issue": {
+        "path": "c[\"<<\"]",
+        "code": "merge_key",
+        "message": "merge keys (<<) are not supported; repeat the fields or use an alias",
+        "line": 3,
+        "column": 3
+      }
+    },
+    {
+      "name": "custom tag",
+      "text": "a: !python/object 1\n",
+      "issue": {
+        "path": "a",
+        "code": "unsupported_tag",
+        "message": "unsupported tag !python/object",
+        "line": 1,
+        "column": 19
+      }
+    },
+    {
+      "name": "custom tag on a mapping",
+      "text": "a: !thing {x: 1}\n",
+      "issue": {
+        "path": "a",
+        "code": "unsupported_tag",
+        "message": "unsupported tag !thing",
+        "line": 1,
+        "column": 11
+      }
+    },
+    {
+      "name": "complex key",
+      "text": "? [1, 2]\n: x\n",
+      "issue": {
+        "path": "",
+        "code": "complex_key",
+        "message": "keys must be scalars",
+        "line": 1,
+        "column": 3
+      }
+    },
+    {
+      "name": "positive infinity",
+      "text": "a: .inf\n",
+      "issue": {
+        "path": "a",
+        "code": "not_json",
+        "message": ".inf is not representable in JSON",
+        "line": 1,
+        "column": 4
+      }
+    },
+    {
+      "name": "not a number",
+      "text": "a: .NaN\n",
+      "issue": {
+        "path": "a",
+        "code": "not_json",
+        "message": ".NaN is not representable in JSON",
+        "line": 1,
+        "column": 4
+      }
+    },
+    {
+      "name": "negative infinity",
+      "text": "a: [-.inf]\n",
+      "issue": {
+        "path": "a[0]",
+        "code": "not_json",
+        "message": "-.inf is not representable in JSON",
+        "line": 1,
+        "column": 5
+      }
+    },
+    {
+      "name": "unsafe integer",
+      "text": "a: 9007199254740992\n",
+      "issue": {
+        "path": "a",
+        "code": "unsafe_integer",
+        "message": "integer outside +/-(2^53 - 1); quote it as a string",
+        "line": 1,
+        "column": 4
+      }
+    },
+    {
+      "name": "unsafe negative integer",
+      "text": "a:\n  - -9007199254740993\n",
+      "issue": {
+        "path": "a[0]",
+        "code": "unsafe_integer",
+        "message": "integer outside +/-(2^53 - 1); quote it as a string",
+        "line": 2,
+        "column": 5
+      }
+    },
+    {
+      "name": "unsafe hex integer",
+      "text": "a: 0x20000000000000\n",
+      "issue": {
+        "path": "a",
+        "code": "unsafe_integer",
+        "message": "integer outside +/-(2^53 - 1); quote it as a string",
+        "line": 1,
+        "column": 4
+      }
+    },
+    {
+      "name": "unsafe integral float",
+      "text": "a: 1e300\n",
+      "issue": {
+        "path": "a",
+        "code": "unsafe_integer",
+        "message": "integer outside +/-(2^53 - 1); quote it as a string",
+        "line": 1,
+        "column": 4
+      }
+    },
+    {
+      "name": "multiple documents",
+      "text": "a: 1\n---\nb: 2\n",
+      "issue": {
+        "path": "",
+        "code": "multiple_documents",
+        "message": "expected one YAML document",
+        "line": 2,
+        "column": 1
+      }
+    },
+    {
+      "name": "tag mismatch int",
+      "text": "a: !!int abc\n",
+      "issue": {
+        "path": "a",
+        "code": "tag_mismatch",
+        "message": "\"abc\" is not a valid !!int",
+        "line": 1,
+        "column": 10
+      }
+    },
+    {
+      "name": "tag mismatch bool",
+      "text": "a: !!bool yes\n",
+      "issue": {
+        "path": "a",
+        "code": "tag_mismatch",
+        "message": "\"yes\" is not a valid !!bool",
+        "line": 1,
+        "column": 11
+      }
+    },
+    {
+      "name": "tag mismatch null",
+      "text": "a: !!null x\n",
+      "issue": {
+        "path": "a",
+        "code": "tag_mismatch",
+        "message": "\"x\" is not a valid !!null",
+        "line": 1,
+        "column": 11
+      }
+    },
+    {
+      "name": "unsupported core tag",
+      "text": "a: !!binary aGk=\n",
+      "issue": {
+        "path": "a",
+        "code": "unsupported_tag",
+        "message": "unsupported tag !!binary",
+        "line": 1,
+        "column": 13
+      }
+    },
+    {
+      "name": "unsupported tag on a sequence",
+      "text": "a: !!set [1]\n",
+      "issue": {
+        "path": "a",
+        "code": "unsupported_tag",
+        "message": "unsupported tag !!set",
+        "line": 1,
+        "column": 10
+      }
+    },
+    {
+      "name": "syntax error: bad indentation",
+      "text": "a:\n  b: 1\n c: 2\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "line": 3
+      }
+    },
+    {
+      "name": "syntax error: unclosed flow",
+      "text": "a: [1, 2\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "line": 2
+      }
+    },
+    {
+      "name": "syntax error: unknown alias",
+      "text": "a: *nope\n",
+      "issue": {
+        "path": "a",
+        "code": "yaml_syntax",
+        "line": 1
+      }
+    }
+  ]
+}

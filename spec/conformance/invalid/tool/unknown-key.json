@@ -1,0 +1,16 @@
+{
+  "description": "unknown key",
+  "document": {
+    "name": "x",
+    "input_schema": {},
+    "inputSchema": {}
+  },
+  "issues": [
+    {
+      "path": "inputSchema",
+      "code": "unknown_key",
+      "message": "unknown key",
+      "suggestion": "input_schema"
+    }
+  ]
+}

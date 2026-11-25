@@ -1,0 +1,25 @@
+{
+  "description": "attributes not object",
+  "document": {
+    "attributes": [],
+    "events": [
+      {
+        "type": "agent",
+        "name": "a",
+        "attributes": "x"
+      }
+    ]
+  },
+  "issues": [
+    {
+      "path": "attributes",
+      "code": "type",
+      "message": "expected object, got array"
+    },
+    {
+      "path": "events[0].attributes",
+      "code": "type",
+      "message": "expected object, got string"
+    }
+  ]
+}

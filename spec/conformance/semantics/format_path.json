@@ -1,0 +1,59 @@
+{
+  "fn": "format_path",
+  "description": "Issue and failure path notation",
+  "cases": [
+    {
+      "args": [
+        [
+          "a",
+          "b",
+          0,
+          "c"
+        ]
+      ],
+      "result": "a.b[0].c"
+    },
+    {
+      "args": [
+        []
+      ],
+      "result": ""
+    },
+    {
+      "args": [
+        [
+          0,
+          "x"
+        ]
+      ],
+      "result": "[0].x"
+    },
+    {
+      "args": [
+        [
+          "odd key",
+          "$ref",
+          "_ok1"
+        ]
+      ],
+      "result": "[\"odd key\"][\"$ref\"]._ok1"
+    },
+    {
+      "args": [
+        [
+          "a\"b"
+        ]
+      ],
+      "result": "[\"a\\\"b\"]"
+    },
+    {
+      "name": "non-ASCII keys are quoted",
+      "args": [
+        [
+          "\u00e9"
+        ]
+      ],
+      "result": "[\"\u00e9\"]"
+    }
+  ]
+}

@@ -1,0 +1,132 @@
+{
+  "fn": "deep_equal",
+  "description": "Key order irrelevant, array order relevant, null is not missing, 1 == 1.0, booleans never numbers",
+  "cases": [
+    {
+      "name": "1 == 1.0",
+      "args": [
+        1,
+        1.0
+      ],
+      "result": true
+    },
+    {
+      "name": "true is not 1",
+      "args": [
+        true,
+        1
+      ],
+      "result": false
+    },
+    {
+      "name": "false is not 0",
+      "args": [
+        false,
+        0
+      ],
+      "result": false
+    },
+    {
+      "name": "key order irrelevant",
+      "args": [
+        {
+          "a": 1,
+          "b": 2
+        },
+        {
+          "b": 2,
+          "a": 1
+        }
+      ],
+      "result": true
+    },
+    {
+      "name": "array order matters",
+      "args": [
+        [
+          1,
+          2
+        ],
+        [
+          2,
+          1
+        ]
+      ],
+      "result": false
+    },
+    {
+      "name": "null is not missing",
+      "args": [
+        {
+          "a": null
+        },
+        {}
+      ],
+      "result": false
+    },
+    {
+      "name": "null equals null",
+      "args": [
+        null,
+        null
+      ],
+      "result": true
+    },
+    {
+      "name": "nested",
+      "args": [
+        {
+          "a": [
+            1,
+            {
+              "b": 2.0
+            }
+          ]
+        },
+        {
+          "a": [
+            1,
+            {
+              "b": 2
+            }
+          ]
+        }
+      ],
+      "result": true
+    },
+    {
+      "name": "string is not number",
+      "args": [
+        "1",
+        1
+      ],
+      "result": false
+    },
+    {
+      "name": "empty array is not empty object",
+      "args": [
+        [],
+        {}
+      ],
+      "result": false
+    },
+    {
+      "name": "zero and negative zero",
+      "args": [
+        0,
+        {
+          "$special": "-0"
+        }
+      ],
+      "result": true
+    },
+    {
+      "name": "integers above 2^53 compare as their nearest double, as in JS",
+      "args": [
+        9007199254740992,
+        9007199254740993
+      ],
+      "result": true
+    }
+  ]
+}

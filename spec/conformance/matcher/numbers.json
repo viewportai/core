@@ -1,0 +1,176 @@
+{
+  "description": "gt/gte/lt/lte compare numbers only; booleans are never numbers",
+  "cases": [
+    {
+      "name": "gt pass",
+      "spec": {
+        "gt": 1
+      },
+      "value": 2,
+      "status": "pass"
+    },
+    {
+      "name": "gt equal fails",
+      "spec": {
+        "gt": 1
+      },
+      "value": 1,
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "gt",
+          "status": "fail",
+          "message": "expected > 1, got 1"
+        }
+      ],
+      "message": "expected > 1, got 1"
+    },
+    {
+      "name": "gte equal",
+      "spec": {
+        "gte": 1
+      },
+      "value": 1,
+      "status": "pass"
+    },
+    {
+      "name": "lt",
+      "spec": {
+        "lt": 0.5
+      },
+      "value": 0.25,
+      "status": "pass"
+    },
+    {
+      "name": "lte fail",
+      "spec": {
+        "lte": 100
+      },
+      "value": 100.5,
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "lte",
+          "status": "fail",
+          "message": "expected <= 100, got 100.5"
+        }
+      ],
+      "message": "expected <= 100, got 100.5"
+    },
+    {
+      "name": "range of operators",
+      "spec": {
+        "gte": 1,
+        "lt": 10
+      },
+      "value": 10,
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "lt",
+          "status": "fail",
+          "message": "expected < 10, got 10"
+        }
+      ],
+      "message": "expected < 10, got 10"
+    },
+    {
+      "name": "gt on string is undecidable",
+      "spec": {
+        "gt": 1
+      },
+      "value": "2",
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "gt",
+          "status": "unknown",
+          "message": "expected a number, got \"2\""
+        }
+      ],
+      "message": "expected a number, got \"2\" (undecidable)"
+    },
+    {
+      "name": "gt on boolean is undecidable",
+      "spec": {
+        "gt": 0
+      },
+      "value": true,
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "gt",
+          "status": "unknown",
+          "message": "expected a number, got true"
+        }
+      ],
+      "message": "expected a number, got true (undecidable)"
+    },
+    {
+      "name": "gt on null is undecidable",
+      "spec": {
+        "gt": 0
+      },
+      "value": null,
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "gt",
+          "status": "unknown",
+          "message": "expected a number, got null"
+        }
+      ],
+      "message": "expected a number, got null (undecidable)"
+    },
+    {
+      "name": "gt on missing fails",
+      "spec": {
+        "x": {
+          "gt": 0
+        }
+      },
+      "value": {},
+      "status": "fail",
+      "failures": [
+        {
+          "path": "x",
+          "operator": "exists",
+          "status": "fail",
+          "message": "missing"
+        }
+      ],
+      "message": "x: missing"
+    },
+    {
+      "name": "negative and float printing",
+      "spec": {
+        "lt": -1.5
+      },
+      "value": 1e-7,
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "lt",
+          "status": "fail",
+          "message": "expected < -1.5, got 1e-7"
+        }
+      ],
+      "message": "expected < -1.5, got 1e-7"
+    },
+    {
+      "name": "large exact integers",
+      "spec": {
+        "equals": 9007199254740991
+      },
+      "value": 9007199254740991,
+      "status": "pass"
+    }
+  ]
+}
