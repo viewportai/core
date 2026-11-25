@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import inspect
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -15,7 +16,7 @@ from pydantic import BaseModel
 from ._errors import ViewportError
 from ._generated import ErrorInfo, Event, Trajectory
 from ._recorder import MISSING, Missing
-from ._time import iso_timestamp
+from ._time import check_sleep_ms, iso_timestamp
 from ._tool import Tool, ToolContext
 from ._trajectory import TRAJECTORY_SCHEMA_URL
 
@@ -49,27 +50,60 @@ def _to_ms(t: float | str | datetime) -> float:
 
 class FakeClock:
     """A clock that only moves when told to. ``start`` is epoch milliseconds, an ISO 8601 string or a ``datetime``
-    (naive means UTC)."""
+    (naive means UTC).
 
-    __slots__ = ("_ms",)
+    ``sleep`` waits for ``advance()`` or ``set()`` to reach its due time; due sleepers wake in due-time order (ties in
+    the order they started). ``sleep(0)`` returns at once. A cancelled sleeper is dropped."""
+
+    __slots__ = ("_ms", "_seq", "_sleepers")
 
     def __init__(self, start: float | str | datetime = FAKE_EPOCH) -> None:
         self._ms = _to_ms(start)
+        self._seq = 0
+        self._sleepers: list[tuple[float, int, asyncio.Future[None]]] = []
 
     def now(self) -> float:
         """The current fake time in epoch milliseconds."""
         return self._ms
 
+    @property
+    def pending(self) -> int:
+        """Sleepers still waiting, so a test can check a timer is armed before it advances."""
+        return len(self._sleepers)
+
+    async def sleep(self, ms: float) -> None:
+        """Wait until this clock reaches ``now() + ms``."""
+        check_sleep_ms(ms)
+        if ms == 0:
+            return
+        entry = (self._ms + ms, self._seq, asyncio.get_running_loop().create_future())
+        self._seq += 1
+        self._sleepers.append(entry)
+        try:
+            await entry[2]
+        finally:
+            if entry in self._sleepers:
+                self._sleepers.remove(entry)
+
     def advance(self, ms: float) -> Self:
-        """Move forward by ``ms`` milliseconds. Raises ``ValueError`` for a negative or NaN step."""
+        """Move forward by ``ms`` milliseconds, waking every sleeper now due. Raises ``ValueError`` for a negative
+        or NaN step."""
         if not ms >= 0:
             raise ValueError("FakeClock.advance needs a non-negative number")
         self._ms += ms
-        return self
+        return self._wake()
 
     def set(self, to: float | str | datetime) -> Self:
-        """Jump to an instant."""
+        """Jump to an instant, waking every sleeper now due (a jump back wakes nothing)."""
         self._ms = _to_ms(to)
+        return self._wake()
+
+    def _wake(self) -> Self:
+        due = sorted((s for s in self._sleepers if s[0] <= self._ms), key=lambda s: (s[0], s[1]))
+        self._sleepers = [s for s in self._sleepers if s[0] > self._ms]
+        for _, _, future in due:
+            if not future.done():
+                future.set_result(None)
         return self
 
     def __repr__(self) -> str:

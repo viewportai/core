@@ -28,6 +28,7 @@ from typing import Final, Literal, TypeAlias, cast
 from ._errors import SpecError, SpecIssue, ViewportError
 from ._fold import fold_case
 from ._json import (
+    MISSING,
     as_number,
     deep_equal,
     format_number,
@@ -639,14 +640,7 @@ def _utf16_index(s: str, i: int) -> int:
 # ---------------------------------------------------------------- evaluation
 
 
-class _Missing:
-    __slots__ = ()
-
-    def __repr__(self) -> str:
-        return "MISSING"
-
-
-_MISSING: Final = _Missing()
+_MISSING: Final = MISSING
 
 _Eval: TypeAlias = Generator[JudgeRequest, JudgeVerdict, MatchStatus]
 

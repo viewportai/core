@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping, Sequence
+from enum import Enum
 from typing import Final, NoReturn, TypeAlias, cast
 
 from pydantic import BaseModel
@@ -243,6 +244,20 @@ def parse_json(text: str) -> tuple[bool, object]:
         return True, json.loads(text, parse_constant=_reject_constant)
     except (ValueError, RecursionError):
         return False, None
+
+
+class Missing(Enum):
+    """The type of ``MISSING``."""
+
+    MISSING = "MISSING"
+
+    def __repr__(self) -> str:
+        return "MISSING"
+
+
+MISSING: Final = Missing.MISSING
+"""The value is absent: not given, or no such field. Distinct from ``None``, which is JSON ``null``. What TypeScript
+writes as ``undefined``: ``match(spec, MISSING)`` reads "got nothing", and recorders leave the field out."""
 
 
 def to_json_value(value: object) -> object:

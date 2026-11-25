@@ -47,7 +47,9 @@ from ._generated import (
 )
 from ._json import (
     MAX_SAFE_INTEGER,
+    MISSING,
     JsonValue,
+    Missing,
     code_point_length,
     deep_equal,
     format_number,
@@ -101,6 +103,7 @@ from ._sink import (
     SpanHandle,
     current_clock,
     current_ids,
+    current_span_id,
     emit,
     has_sink,
     span,
@@ -150,6 +153,7 @@ __version__ = "0.1.0"
 __all__ = [
     "MATCHER_OPERATORS",
     "MAX_SAFE_INTEGER",
+    "MISSING",
     "SYSTEM_CLOCK",
     "TRAJECTORY_SCHEMA_URL",
     "AgentEvent",
@@ -177,6 +181,7 @@ __all__ = [
     "Matcher",
     "MatcherOperator",
     "MessageEvent",
+    "Missing",
     "ModelCallEvent",
     "PathNode",
     "PathSegment",
@@ -215,6 +220,7 @@ __all__ = [
     "compose",
     "current_clock",
     "current_ids",
+    "current_span_id",
     "deep_equal",
     "did_you_mean",
     "edit_distance",

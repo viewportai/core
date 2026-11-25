@@ -91,6 +91,12 @@ export const currentClock = (): Clock => scope()?.clock ?? systemClock;
 export const currentIds = (): IdGenerator => scope()?.ids ?? shared().ids;
 
 /** True when an emitted event would reach at least one sink. Cheap; lets emitters skip building events. */
+/**
+ * The id of the innermost open span (a `span()` or a recorded tool call), else `undefined`. Events emitted now get
+ * it as `parent_id`; HITL uses it to name the `tool_call` an approval is about.
+ */
+export const currentSpanId = (): string | undefined => scope()?.parentId;
+
 export const hasSink = (): boolean => (scope()?.sinks.length ?? 0) > 0;
 
 export interface EmitOptions {

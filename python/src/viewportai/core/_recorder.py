@@ -5,10 +5,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
-from enum import Enum
-from typing import TYPE_CHECKING, Any, Final, Literal, Self, cast
+from typing import TYPE_CHECKING, Any, Literal, Self, cast
 
 from ._generated import ErrorInfo, Event, Trajectory
+from ._json import MISSING, Missing
 from ._sink import InScope, coerce_event, current_scope, resolve_sink
 from ._time import SYSTEM_CLOCK, Clock, IdGenerator, UlidIds, iso_timestamp, round_ms
 from ._trajectory import TRAJECTORY_SCHEMA_URL, to_error_info
@@ -18,19 +18,6 @@ if TYPE_CHECKING:
     from types import TracebackType
 
 __all__ = ["MISSING", "Missing", "Trace", "TrajectoryRecorder", "trace"]
-
-
-class Missing(Enum):
-    """The type of ``MISSING``."""
-
-    MISSING = "MISSING"
-
-    def __repr__(self) -> str:
-        return "MISSING"
-
-
-MISSING: Final = Missing.MISSING
-"""Marks an argument that was not given, so an explicit ``None`` (JSON null) can still be recorded."""
 
 
 class TrajectoryRecorder:

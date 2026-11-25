@@ -1,12 +1,52 @@
 /** Injectable time and ids (FOUNDATIONS principle 6: deterministic by default). */
 
-/** A source of time. `now()` is epoch milliseconds, monotonic within a process, with sub-millisecond precision. */
+/**
+ * A source of time. `now()` is epoch milliseconds, monotonic within a process, with sub-millisecond precision.
+ * Every wait in Viewport goes through `sleep`, so a fake clock can run timeouts and expiries without real waiting.
+ */
 export interface Clock {
   now(): number;
+  /**
+   * Resolve after `ms` milliseconds of this clock's time. Rejects with `signal.reason` when the signal aborts (at
+   * once if it already has). `ms` must be a non-negative number; `Infinity` waits until aborted.
+   */
+  sleep(ms: number, signal?: AbortSignal): Promise<void>;
 }
 
-/** The real clock: `performance.timeOrigin + performance.now()`, so durations never go backwards. */
-export const systemClock: Clock = Object.freeze({ now: () => performance.timeOrigin + performance.now() });
+/** setTimeout's ceiling; longer waits are chained so they never fire early. */
+const MAX_TIMEOUT = 2 ** 31 - 1;
+
+/** @internal Throws the RangeError both clocks use for a bad `ms`. */
+export function checkSleepMs(ms: number): void {
+  if (!(ms >= 0)) throw new RangeError(`sleep needs a non-negative number of milliseconds, got ${String(ms)}`);
+}
+
+function realSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  checkSleepMs(ms);
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const due = performance.now() + ms;
+    const arm = () => {
+      const left = due - performance.now();
+      if (left <= 0) {
+        signal?.removeEventListener("abort", onAbort);
+        return resolve();
+      }
+      timer = setTimeout(arm, Math.min(left, MAX_TIMEOUT));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (ms === Number.POSITIVE_INFINITY) return; // only an abort ends it
+    arm();
+  });
+}
+
+/** The real clock: `performance.timeOrigin + performance.now()`, so durations never go backwards; real timers. */
+export const systemClock: Clock = Object.freeze({ now: () => performance.timeOrigin + performance.now(), sleep: realSleep });
 
 /** RFC 3339 UTC with millisecond precision: `2026-11-25T10:37:00.123Z`. Sub-millisecond time is floored. */
 export const isoTimestamp = (ms: number): string => new Date(Math.floor(ms)).toISOString();
@@ -22,7 +62,8 @@ export interface IdGenerator {
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 export interface UlidIdsOptions {
-  clock?: Clock;
+  /** Only `now()` is used. */
+  clock?: Pick<Clock, "now">;
   /** Fills a buffer with random bytes. Default: `crypto.getRandomValues`. */
   random?: (bytes: Uint8Array) => void;
 }
@@ -32,7 +73,7 @@ export interface UlidIdsOptions {
  * same millisecond increment the random part, so they sort in creation order.
  */
 export class UlidIds implements IdGenerator {
-  private readonly clock: Clock;
+  private readonly clock: Pick<Clock, "now">;
   private readonly random: (bytes: Uint8Array) => void;
   private lastTime = -1;
   private readonly last = new Uint8Array(10);

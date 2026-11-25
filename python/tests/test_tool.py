@@ -39,6 +39,9 @@ class Clock:
     def now(self) -> float:
         return self.ms
 
+    async def sleep(self, ms: float) -> None:
+        raise NotImplementedError
+
 
 @tool
 async def issue_refund(order_id: str, amount: float) -> dict[str, str]:

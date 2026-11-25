@@ -18,6 +18,9 @@ class Clock:
     def now(self) -> float:
         return self.ms
 
+    async def sleep(self, ms: float) -> None:
+        raise NotImplementedError
+
 
 class Ids:
     def __init__(self) -> None:

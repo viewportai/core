@@ -134,3 +134,80 @@ class TestUlidIds:
         assert a.startswith("trj_")
         assert ULID.fullmatch(a[4:])
         assert new_id("trj") != a
+
+
+# ---------------------------------------------------------------- Clock.sleep
+
+
+async def test_system_clock_sleep_waits_on_a_real_timer_and_cancels_with_its_task() -> None:
+    import asyncio
+    import math
+    import time as _t
+
+    from viewportai.core import SYSTEM_CLOCK
+
+    t0 = _t.perf_counter()
+    await SYSTEM_CLOCK.sleep(20)
+    assert (_t.perf_counter() - t0) * 1000 >= 19
+    await SYSTEM_CLOCK.sleep(0)
+    for ms in (60_000, math.inf):
+        task = asyncio.ensure_future(SYSTEM_CLOCK.sleep(ms))
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    for bad in (-1, math.nan):
+        with pytest.raises(ValueError, match="non-negative"):
+            await SYSTEM_CLOCK.sleep(bad)
+
+
+async def test_fake_clock_wakes_sleepers_in_due_order_ties_in_start_order() -> None:
+    import asyncio
+
+    from viewportai.core.testing import FAKE_EPOCH, FakeClock
+
+    clock = FakeClock()
+    woke: list[str] = []
+
+    async def nap(ms: float, name: str) -> None:
+        await clock.sleep(ms)
+        woke.append(f"{name}@{clock.now() - FAKE_EPOCH:g}")
+
+    tasks = [
+        asyncio.ensure_future(nap(ms, n)) for ms, n in ((30, "c"), (10, "a"), (20, "b1"), (20, "b2"), (50, "late"))
+    ]
+    await asyncio.sleep(0)
+    assert clock.pending == 5
+    clock.advance(9)
+    await asyncio.sleep(0)
+    assert woke == []
+    clock.advance(21)
+    await asyncio.gather(*tasks[:4])
+    assert woke == ["a@30", "b1@30", "b2@30", "c@30"]
+    clock.set(FAKE_EPOCH + 10)  # back in time wakes nothing
+    assert clock.pending == 1
+    clock.set(FAKE_EPOCH + 60)
+    await tasks[4]
+    assert woke[-1] == "late@60"
+
+
+async def test_fake_clock_sleep_zero_returns_and_cancelled_sleepers_are_dropped() -> None:
+    import asyncio
+    import math
+
+    from viewportai.core.testing import FakeClock
+
+    clock = FakeClock()
+    await clock.sleep(0)
+    forever = asyncio.ensure_future(clock.sleep(math.inf))
+    other = asyncio.ensure_future(clock.sleep(100))
+    await asyncio.sleep(0)
+    clock.advance(1e15)
+    await other
+    assert clock.pending == 1
+    forever.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await forever
+    assert clock.pending == 0
+    with pytest.raises(ValueError, match="non-negative"):
+        await clock.sleep(-1)

@@ -17,31 +17,74 @@ import type {
 import { isPlainObject } from "../json.js";
 import type { Sink } from "../sink.js";
 import type { Clock, IdGenerator } from "../time.js";
-import { isoTimestamp } from "../time.js";
+import { checkSleepMs, isoTimestamp } from "../time.js";
 import { defineTool, type Tool, type ToolContext } from "../tool.js";
 import { TRAJECTORY_SCHEMA_URL } from "../trajectory.js";
 
 /** The instant fakes start at: 2026-01-01T00:00:00.000Z. */
 export const FAKE_EPOCH = Date.UTC(2026, 0, 1);
 
-/** A clock that only moves when told to. */
+interface Sleeper {
+  due: number;
+  seq: number;
+  resolve: () => void;
+}
+
+/**
+ * A clock that only moves when told to. `sleep` waits for `advance()` or `set()` to reach its due time; due
+ * sleepers resolve in due-time order (ties in the order they started). `sleep(0)` resolves at once.
+ */
 export class FakeClock implements Clock {
   private ms: number;
+  private seq = 0;
+  private sleepers: Sleeper[] = [];
   constructor(start: number | string | Date = FAKE_EPOCH) {
     this.ms = toMs(start);
   }
   now(): number {
     return this.ms;
   }
-  /** Move forward by `ms` milliseconds. */
+  /** Sleepers still waiting, so a test can check a timer is armed before it advances. */
+  get pending(): number {
+    return this.sleepers.length;
+  }
+  sleep(ms: number, signal?: AbortSignal): Promise<void> {
+    checkSleepMs(ms);
+    return new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) return reject(signal.reason);
+      if (ms === 0) return resolve();
+      const sleeper: Sleeper = {
+        due: this.ms + ms,
+        seq: this.seq++,
+        resolve: () => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        },
+      };
+      const onAbort = () => {
+        this.sleepers = this.sleepers.filter((s) => s !== sleeper);
+        reject(signal?.reason);
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.sleepers.push(sleeper);
+    });
+  }
+  /** Move forward by `ms` milliseconds, waking every sleeper now due. */
   advance(ms: number): this {
     if (!(ms >= 0)) throw new RangeError("FakeClock.advance needs a non-negative number");
     this.ms += ms;
-    return this;
+    return this.wake();
   }
-  /** Jump to an instant. */
+  /** Jump to an instant, waking every sleeper now due (a jump back wakes nothing). */
   set(to: number | string | Date): this {
     this.ms = toMs(to);
+    return this.wake();
+  }
+  private wake(): this {
+    const due = this.sleepers.filter((s) => s.due <= this.ms).sort((a, b) => a.due - b.due || a.seq - b.seq);
+    if (due.length === 0) return this;
+    this.sleepers = this.sleepers.filter((s) => s.due > this.ms);
+    for (const s of due) s.resolve();
     return this;
   }
 }

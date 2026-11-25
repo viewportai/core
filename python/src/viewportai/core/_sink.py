@@ -169,6 +169,12 @@ def current_clock() -> Clock:
     return current_scope().clock or SYSTEM_CLOCK
 
 
+def current_span_id() -> str | None:
+    """The id of the innermost open span (a ``span()`` or a recorded tool call), else ``None``. Events emitted now
+    get it as ``parent_id``; HITL uses it to name the ``tool_call`` an approval is about."""
+    return current_scope().parent_id
+
+
 def current_ids() -> IdGenerator:
     """The id generator of the innermost ``trace()`` that set one, else ULIDs."""
     return current_scope().ids or DEFAULT_IDS

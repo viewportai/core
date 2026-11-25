@@ -305,3 +305,33 @@ def test_r2_depth_limit_has_its_own_message() -> None:
     r = match({"json_schema": {"items": {"$ref": "#"}}}, deep)
     assert r.status == "unknown"
     assert "could not decide: schema evaluation exceeded 256 levels" in r.message
+
+
+async def test_r2_current_span_id_is_the_innermost_open_span() -> None:
+    from viewportai.core import ToolCallEvent, current_span_id
+
+    seen: list[str | None] = [current_span_id()]
+
+    @tool
+    async def probe() -> str:
+        """Probe."""
+        seen.append(current_span_id())
+        return "ok"
+
+    async with trace() as t, span(AgentEvent(name="a")):
+        seen.append(current_span_id())
+        await probe()
+        seen.append(current_span_id())
+    call, agent = t.trajectory.events
+    assert isinstance(call, ToolCallEvent)
+    assert seen == [None, agent.id, call.id, agent.id]
+
+
+def test_r2_missing_is_one_public_sentinel() -> None:
+    from viewportai.core import MISSING, TrajectoryRecorder
+
+    r = match({"exists": False}, MISSING)
+    assert r.passed
+    assert match({"equals": 1}, MISSING).message == "missing"
+    assert match({"equals": 1}, None).message != "missing"
+    assert TrajectoryRecorder(input=MISSING).finish(output=MISSING).input is None

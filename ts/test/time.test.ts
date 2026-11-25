@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { FAKE_EPOCH, FakeClock } from "../src/testing/index.js";
 import { isoTimestamp, newId, roundMs, systemClock, UlidIds } from "../src/time.js";
 
@@ -121,5 +121,96 @@ describe("newId", () => {
     expect(new Set(made).size).toBe(50);
     expect([...made].sort()).toEqual(made);
     for (const id of made) expect(id.slice(4)).toMatch(CROCKFORD);
+  });
+});
+
+describe("Clock.sleep", () => {
+  it("systemClock.sleep waits on a real timer", async () => {
+    const t0 = performance.now();
+    await systemClock.sleep(20);
+    expect(performance.now() - t0).toBeGreaterThanOrEqual(19);
+    await systemClock.sleep(0);
+  });
+
+  it("systemClock.sleep rejects with the abort reason, at once when already aborted", async () => {
+    const c = new AbortController();
+    const p = systemClock.sleep(60_000, c.signal);
+    c.abort(new Error("stop"));
+    await expect(p).rejects.toThrow("stop");
+    await expect(systemClock.sleep(10, AbortSignal.abort("gone"))).rejects.toBe("gone");
+    const forever = new AbortController();
+    const q = systemClock.sleep(Number.POSITIVE_INFINITY, forever.signal);
+    forever.abort("done");
+    await expect(q).rejects.toBe("done");
+  });
+
+  it("rejects a negative or NaN duration", () => {
+    expect(() => systemClock.sleep(-1)).toThrow(RangeError);
+    expect(() => systemClock.sleep(Number.NaN)).toThrow(RangeError);
+  });
+
+  it("chains past setTimeout's 2^31 - 1 ceiling instead of firing early", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      let done = false;
+      void systemClock.sleep(2 ** 31 + 10).then(() => {
+        done = true;
+      });
+      await vi.advanceTimersByTimeAsync(2 ** 31 - 1);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(20);
+      expect(done).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("FakeClock.sleep", () => {
+  it("resolves sleepers when advance reaches them, in due order, ties in start order", async () => {
+    const clock = new FakeClock();
+    const woke: string[] = [];
+    const nap = (ms: number, name: string) => clock.sleep(ms).then(() => woke.push(`${name}@${clock.now() - FAKE_EPOCH}`));
+    const all = [nap(30, "c"), nap(10, "a"), nap(20, "b1"), nap(20, "b2"), nap(50, "late")];
+    expect(clock.pending).toBe(5);
+    clock.advance(9);
+    await Promise.resolve();
+    expect(woke).toEqual([]);
+    clock.advance(21);
+    await Promise.all(all.slice(0, 4));
+    expect(woke).toEqual(["a@30", "b1@30", "b2@30", "c@30"]);
+    expect(clock.pending).toBe(1);
+    clock.set(FAKE_EPOCH + 10); // back in time wakes nothing
+    expect(clock.pending).toBe(1);
+    clock.set(FAKE_EPOCH + 60);
+    await all[4];
+    expect(woke.at(-1)).toBe("late@60");
+  });
+
+  it("sleep(0) resolves at once; Infinity only ends on abort", async () => {
+    const clock = new FakeClock();
+    await clock.sleep(0);
+    const c = new AbortController();
+    const p = clock.sleep(Number.POSITIVE_INFINITY, c.signal);
+    clock.advance(1e15);
+    expect(clock.pending).toBe(1);
+    c.abort("stop");
+    await expect(p).rejects.toBe("stop");
+    expect(clock.pending).toBe(0);
+  });
+
+  it("an aborted sleeper is dropped and rejects with the reason; an already aborted one rejects at once", async () => {
+    const clock = new FakeClock();
+    const c = new AbortController();
+    const p = clock.sleep(100, c.signal);
+    const other = clock.sleep(100);
+    c.abort(new Error("cancelled"));
+    await expect(p).rejects.toThrow("cancelled");
+    expect(clock.pending).toBe(1);
+    clock.advance(100);
+    await other;
+    await expect(clock.sleep(5, AbortSignal.abort("no"))).rejects.toBe("no");
+    expect(clock.pending).toBe(0);
+    expect(() => clock.sleep(-1)).toThrow(RangeError);
   });
 });

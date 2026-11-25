@@ -2,9 +2,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Event } from "../src/generated/types.js";
 import { trace } from "../src/recorder.js";
-import { currentClock, currentIds, emit, hasSink, type Sink, span, withSink } from "../src/sink.js";
+import { currentClock, currentIds, currentSpanId, emit, hasSink, type Sink, span, withSink } from "../src/sink.js";
 import { collect, FakeClock, SequentialIds } from "../src/testing/index.js";
 import { systemClock } from "../src/time.js";
+import { defineTool } from "../src/tool.js";
 
 const KEY = Symbol.for("viewportai.sink");
 const approval = (fields: Partial<Event> = {}): Event => ({ type: "approval", decision: "allow", ...fields }) as Event;
@@ -346,5 +347,28 @@ describe("scope storage", () => {
       emit(approval());
     });
     expect(late.events).toEqual([]);
+  });
+});
+
+describe("currentSpanId", () => {
+  it("is the innermost open span, then the tool call, and undefined outside", async () => {
+    const seen: Array<string | undefined> = [currentSpanId()];
+    const probe = defineTool({
+      name: "probe",
+      input_schema: { type: "object" },
+      execute: async () => {
+        seen.push(currentSpanId());
+        return "ok";
+      },
+    });
+    const { trajectory } = await trace(() =>
+      span({ type: "agent", name: "a" }, async () => {
+        seen.push(currentSpanId());
+        await probe.execute({});
+        seen.push(currentSpanId());
+      }),
+    );
+    const [call, agent] = trajectory.events;
+    expect(seen).toEqual([undefined, agent?.id, call?.id, agent?.id]);
   });
 });

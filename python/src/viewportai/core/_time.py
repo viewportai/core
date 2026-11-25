@@ -6,6 +6,7 @@ a trajectory recorded in Python and one recorded in TypeScript with the same fak
 
 from __future__ import annotations
 
+import asyncio
 import math
 import os
 import threading
@@ -30,11 +31,29 @@ __all__ = [
 @runtime_checkable
 class Clock(Protocol):
     """A source of time. ``now()`` is epoch milliseconds, monotonic within a process, with sub-millisecond
-    precision."""
+    precision. Every wait in Viewport goes through ``sleep``, so a fake clock can run timeouts and expiries without
+    real waiting."""
 
     def now(self) -> float:
         """Epoch milliseconds."""
         ...
+
+    async def sleep(self, ms: float) -> None:
+        """Return after ``ms`` milliseconds of this clock's time. Cancel it by cancelling its task. ``ms`` must be a
+        non-negative number; ``math.inf`` waits until cancelled."""
+        ...
+
+
+class _HasNow(Protocol):
+    """What ``UlidIds`` needs from a clock: only ``now()``."""
+
+    def now(self) -> float: ...
+
+
+def check_sleep_ms(ms: float) -> None:
+    """Internal to core: the ``ValueError`` both clocks raise for a bad ``ms`` (TypeScript: ``RangeError``)."""
+    if not ms >= 0:
+        raise ValueError(f"sleep needs a non-negative number of milliseconds, got {ms!r}")
 
 
 class _SystemClock:
@@ -47,6 +66,12 @@ class _SystemClock:
 
     def now(self) -> float:
         return self._anchor + time.perf_counter() * 1000
+
+    async def sleep(self, ms: float) -> None:
+        check_sleep_ms(ms)
+        if math.isinf(ms):
+            await asyncio.get_running_loop().create_future()  # only cancellation ends it
+        await asyncio.sleep(ms / 1000)
 
     def __repr__(self) -> str:
         return "SYSTEM_CLOCK"
@@ -108,8 +133,8 @@ class UlidIds:
 
     __slots__ = ("_clock", "_last", "_last_time", "_lock", "_random")
 
-    def __init__(self, *, clock: Clock | None = None, random: Callable[[int], bytes] | None = None) -> None:
-        self._clock: Clock = clock if clock is not None else SYSTEM_CLOCK
+    def __init__(self, *, clock: _HasNow | None = None, random: Callable[[int], bytes] | None = None) -> None:
+        self._clock: _HasNow = clock if clock is not None else SYSTEM_CLOCK
         self._random: Callable[[int], bytes] = random if random is not None else os.urandom
         self._last_time = -1
         self._last = bytearray(_RANDOM_BYTES)

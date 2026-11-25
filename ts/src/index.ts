@@ -69,6 +69,7 @@ export { sha256Hex } from "./sha256.js";
 export {
   currentClock,
   currentIds,
+  currentSpanId,
   type EmitOptions,
   emit,
   hasSink,
