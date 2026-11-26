@@ -43,9 +43,15 @@ Notes:
 - A secret argument is declared with `writeOnly: true` in the input schema (pydantic's `SecretStr` and `SecretBytes`
   emit it). Middleware, gate digests and the tool get the real value; every recorded `tool_call` event holds
   `[redacted hmac:<first 12 hex of HMAC-SHA256(tenant key, value)>]` instead, the same marker HITL shows approvers.
-  Set the master key with `VIEWPORT_REDACT_KEY` (`hex:...`, `base64:...` or text; at least 32 bytes with 16 distinct
-  byte values; default a random key per process): each tenant's key is HMAC-SHA256(master, `viewport.redact:` +
+  Set the master key with `VIEWPORT_REDACT_KEY`, for example the output of `openssl rand -hex 32` as it is (64 hex
+  digits are read as hex, canonical base64 of 32 bytes or more as base64, `hex:` and `base64:` prefixes are explicit,
+  anything else is text of at least 32 bytes; default a random key per process): each tenant's key is HMAC-SHA256(master, `viewport.redact:` +
   (`t:` + tenant, or `none`)). `decodeRedactKey`, `deriveRedactKey` and `redactionMarker` (`decode_redact_key`,
   `derive_redact_key`, `redaction_marker` in Python) are what HITL uses too.
+- `withToolServer(server, fn)` (Python `with tool_server(server):`) answers tool calls instead of running the tools,
+  for replaying production runs in evals. It is asked where the tool body would run, after validation and inside
+  every middleware, so gates still decide first; the answer is `{ result }`, `{ error }` (recorded verbatim) or
+  `undefined` / `None` to run the tool. A served call records as a normal `tool_call` with the span attribute
+  `viewport.tool.served: true`. Outside a test runner the first use warns once (`warn: false` acknowledges it).
 - `compose(a, b)` applies `a` outermost: it sees the call first.
 - Invalid arguments raise `SpecError` with code `core.tool_args_invalid` and one issue per problem.

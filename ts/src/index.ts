@@ -89,13 +89,18 @@ export {
   defineTool,
   type FromJsonSchema,
   type JsonSchemaObject,
+  SPAN_ATTRIBUTES,
   type StandardJsonSchema,
   type Tool,
   type ToolCall,
   type ToolContext,
   type ToolMiddleware,
   type ToolNext,
+  type ToolServed,
+  type ToolServer,
+  type ToolServerCall,
   toolMiddleware,
+  withToolServer,
   wrapTool,
 } from "./tool.js";
 export {

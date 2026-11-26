@@ -45,6 +45,12 @@ overlaps a slow old process. A crash mid-write leaves a torn last line, which re
 implement `TrajectoryStore` (`append`, `read` with a cursor, `list`, `delete`); `append` must be idempotent per
 `(segment_id, seq)`, which makes at-least-once writes harmless. `redact` on the sink runs before every write.
 
+Segment `attributes` use pinned keys for where an episode ran, so stored runs, daemon sessions and eval runs read the
+same in every viewer: `host.name`, `process.pid`, `viewport.durable.workflow_id`, `viewport.durable.step_id` and
+`viewport.durable.recovery` (`SEGMENT_ATTRIBUTES` in `@viewportai/core/store` and `viewportai.core.store`).
+`durableTrace` sets `viewport.durable.recovery: true` on a segment that re-executes an episode already recorded; the
+host or runtime adapter sets the others, since only it knows them.
+
 ## Threads and tenants
 
 The ambient scope is a `ContextVar` / `AsyncLocalStorage`: a worker thread (a DBOS queue) does not see a caller's

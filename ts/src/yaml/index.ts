@@ -114,97 +114,62 @@ export function loadYaml<T = unknown>(source: string, options: LoadYamlOptions =
     root = parseYaml(text);
   } catch (err) {
     if (err instanceof YamlParseError) return fail({ path: "", code: err.code, message: err.message, ...pos(err.index) });
+    // The parser recurses about three frames per level: 256 levels fit any normal stack, but never escape as a crash.
+    if (err instanceof RangeError)
+      fail({ path: "", code: "nesting_limit", message: `nesting deeper than ${MAX_DEPTH} levels`, line: 1, column: 1 });
     throw err;
   }
 
-  const locations = new Map<string, { key?: SourcePosition; value: SourcePosition }>();
-  const anchors = new Map<string, YNode>();
-  const expanding = new Set<string>();
+  // Paths are linked from the node up and spelled out only for an issue, and locations form a tree that `locate`
+  // walks, so a long key or deep nesting costs linear time and memory, never path length times node count.
+  const located: Loc = { value: { line: 1, column: 1 } };
+  const expanding = new Set<YNode>();
   let aliased = 0;
+  const issue = (link: Link | undefined, code: string, message: string, at: SourcePosition) =>
+    new Fail({ path: formatPath(pathOf(link)), code, message, ...at });
 
-  const convert = (node: YNode, path: PathSegment[], alias: SourcePosition | undefined, depth: number): unknown => {
+  const convert = (node: YNode, link: Link | undefined, loc: Loc, alias: SourcePosition | undefined, depth: number): unknown => {
     const here = alias ?? pos(node.at);
+    loc.value = here;
     if ((node.kind === "map" || node.kind === "seq") && depth >= MAX_DEPTH)
-      throw new Fail({ path: formatPath(path), code: "nesting_limit", message: `nesting deeper than ${MAX_DEPTH} levels`, ...here });
-    const loc = locations.get(formatPath(path));
-    locations.set(formatPath(path), loc?.key ? { key: loc.key, value: here } : { value: here });
+      throw issue(link, "nesting_limit", `nesting deeper than ${MAX_DEPTH} levels`, here);
     if (alias !== undefined && ++aliased > MAX_ALIAS_NODES)
-      throw new Fail({
-        path: formatPath(path),
-        code: "alias_limit",
-        message: `aliases expand to more than ${MAX_ALIAS_NODES} nodes`,
-        ...here,
-      });
+      throw issue(link, "alias_limit", `aliases expand to more than ${MAX_ALIAS_NODES} nodes`, here);
     if (node.kind === "alias") {
-      const target = anchors.get(node.value);
-      if (!target) throw new Fail({ path: formatPath(path), code: "yaml_syntax", message: `unknown alias *${node.value}`, ...here });
-      if (expanding.has(node.value))
-        throw new Fail({
-          path: formatPath(path),
-          code: "alias_recursive",
-          message: `alias *${node.value} refers to a node that contains it`,
-          ...here,
-        });
-      expanding.add(node.value);
+      const target = node.target;
+      if (node.recursive || (target !== undefined && expanding.has(target)))
+        throw issue(link, "alias_recursive", `alias *${node.value} refers to a node that contains it`, here);
+      if (target === undefined) throw issue(link, "yaml_syntax", `unknown alias *${node.value}`, here);
+      expanding.add(target);
       try {
-        return convert(target, path, here, depth);
+        return convert(target, link, loc, here, depth);
       } finally {
-        expanding.delete(node.value);
+        expanding.delete(target);
       }
     }
-    if (node.anchor !== undefined && alias === undefined) anchors.set(node.anchor, node);
-    if (node.anchor !== undefined && alias === undefined && node.kind !== "scalar") {
-      expanding.add(node.anchor);
-      try {
-        return collection(node, path, alias, depth, here);
-      } finally {
-        expanding.delete(node.anchor);
-      }
-    }
-    return collection(node, path, alias, depth, here);
-  };
-
-  const collection = (
-    node: YNode,
-    path: PathSegment[],
-    alias: SourcePosition | undefined,
-    depth: number,
-    here: SourcePosition,
-  ): unknown => {
     const tag = node.tag;
     if (node.kind === "map") {
-      if (tag !== undefined && tag !== `${TAG}map`) throw unsupportedTag(tag, path, here);
+      if (tag !== undefined && tag !== `${TAG}map`) throw unsupportedTag(tag, pathOf(link), here);
       const out: Record<string, unknown> = {};
       const seen = new Map<string, SourcePosition>();
       for (let i = 0; i < node.items.length; i += 2) {
         const k = node.items[i] as YNode;
         const kpos = alias ?? pos(k.at);
-        if (k.kind !== "scalar") throw new Fail({ path: formatPath(path), code: "complex_key", message: "keys must be scalars", ...kpos });
+        if (k.kind !== "scalar") throw issue(link, "complex_key", "keys must be scalars", kpos);
         const key = k.value;
-        if (key === "" && k.plain)
-          throw new Fail({ path: formatPath(path), code: "yaml_syntax", message: "a key cannot be empty", ...kpos });
+        if (key === "" && k.plain) throw issue(link, "yaml_syntax", "a key cannot be empty", kpos);
+        const child: Link = { parent: link, seg: key };
         if ((k.plain && key === "<<" && k.tag === undefined) || k.tag === `${TAG}merge`)
-          throw new Fail({
-            path: formatPath([...path, key]),
-            code: "merge_key",
-            message: "merge keys (<<) are not supported; repeat the fields or use an alias",
-            ...kpos,
-          });
+          throw issue(child, "merge_key", "merge keys (<<) are not supported; repeat the fields or use an alias", kpos);
         const first = seen.get(key);
-        if (first)
-          throw new Fail({
-            path: formatPath([...path, key]),
-            code: "duplicate_key",
-            message: `duplicate key ${JSON.stringify(key)} (first at line ${first.line})`,
-            ...kpos,
-          });
+        if (first) throw issue(child, "duplicate_key", `duplicate key ${JSON.stringify(key)} (first at line ${first.line})`, kpos);
         seen.set(key, kpos);
-        const childPath = [...path, key];
-        locations.set(formatPath(childPath), { key: kpos, value: kpos });
-        if (k.anchor !== undefined && alias === undefined) anchors.set(k.anchor, k);
+        const at: Loc = { key: kpos, value: kpos };
+        // biome-ignore lint/suspicious/noAssignInExpressions: create the child table on first use
+        (loc.children ??= new Map()).set(key, at);
         // defineProperty, not assignment: `__proto__` is data here, never the object's prototype.
         Object.defineProperty(out, key, {
-          value: convert(node.items[i + 1] as YNode, childPath, alias, depth + 1),
+          value: convert(node.items[i + 1] as YNode, child, at, alias, depth + 1),
           enumerable: true,
           writable: true,
           configurable: true,
@@ -213,27 +178,54 @@ export function loadYaml<T = unknown>(source: string, options: LoadYamlOptions =
       return out;
     }
     if (node.kind === "seq") {
-      if (tag !== undefined && tag !== `${TAG}seq`) throw unsupportedTag(tag, path, here);
-      return node.items.map((item, i) => convert(item, [...path, i], alias, depth + 1));
+      if (tag !== undefined && tag !== `${TAG}seq`) throw unsupportedTag(tag, pathOf(link), here);
+      return node.items.map((item, i) => {
+        const at: Loc = { value: here };
+        // biome-ignore lint/suspicious/noAssignInExpressions: create the child table on first use
+        (loc.children ??= new Map()).set(i, at);
+        return convert(item, { parent: link, seg: i }, at, alias, depth + 1);
+      });
     }
-    return scalarValue(node, path, here);
+    return scalarValue(node, () => pathOf(link), here);
   };
 
   let value: unknown = null;
   try {
-    if (root !== null) value = convert(root, [], undefined, 0);
+    if (root !== null) value = convert(root, undefined, located, undefined, 0);
   } catch (err) {
     if (err instanceof Fail) fail(err.issue);
+    if (err instanceof RangeError)
+      fail({ path: "", code: "nesting_limit", message: `nesting deeper than ${MAX_DEPTH} levels`, line: 1, column: 1 });
     throw err;
   }
   return {
     value: value as T,
     ...(options.file !== undefined ? { file: options.file } : {}),
     locate(path, part = "value") {
-      const loc = locations.get(formatPath(path));
+      let loc: Loc | undefined = root === null ? undefined : located;
+      for (const seg of path) loc = loc?.children?.get(seg);
       return loc ? (part === "key" ? (loc.key ?? loc.value) : loc.value) : undefined;
     },
   };
+}
+
+/** Where a value (and its key) was written, and its children's locations. */
+interface Loc {
+  key?: SourcePosition;
+  value: SourcePosition;
+  children?: Map<PathSegment, Loc>;
+}
+
+/** A path as a chain from the node up to the root, spelled out only when an issue needs it. */
+interface Link {
+  parent: Link | undefined;
+  seg: PathSegment;
+}
+
+function pathOf(link: Link | undefined): PathSegment[] {
+  const out: PathSegment[] = [];
+  for (let x = link; x !== undefined; x = x.parent) out.push(x.seg);
+  return out.reverse();
 }
 
 /**
@@ -244,8 +236,8 @@ const UNSAFE = /[^\t\n\x20-\x7E\xA0-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]|[\u
 
 /**
  * Checks before parsing, identical in Python (`_prescan`): characters outside the allowed set, a byte order mark
- * anywhere (one leading one was already dropped), a tab anywhere (write `\t` in a double-quoted value), and nesting
- * past MAX_DEPTH counted cheaply on the raw text (every bracket, and the `-` indicators opening a line).
+ * anywhere (one leading one was already dropped), and a tab anywhere (write `\t` in a double-quoted value). The
+ * parser itself caps nesting at MAX_DEPTH.
  */
 function prescan(text: string): { index: number; code: string; message: string } | undefined {
   const bad = UNSAFE.exec(text);
@@ -262,16 +254,6 @@ function prescan(text: string): { index: number; code: string; message: string }
   const tab = text.indexOf("\t");
   if (tab >= 0)
     return { index: tab, code: "yaml_syntax", message: 'tabs are not allowed; use spaces, or write "\\t" in a double-quoted value' };
-  for (const m of text.matchAll(/^(?: *-(?= ))+/gm))
-    if (m[0].split("-").length - 1 > MAX_DEPTH)
-      return { index: m.index, code: "nesting_limit", message: `nesting deeper than ${MAX_DEPTH} levels` };
-  let depth = 0;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (c === "[" || c === "{") {
-      if (++depth > MAX_DEPTH) return { index: i, code: "nesting_limit", message: `nesting deeper than ${MAX_DEPTH} levels` };
-    } else if ((c === "]" || c === "}") && depth > 0) depth--;
-  }
   return undefined;
 }
 
@@ -283,25 +265,30 @@ const unsupportedTag = (tag: string, path: PathSegment[], at: SourcePosition) =>
     ...at,
   });
 
-function scalarValue(node: YNode, path: PathSegment[], at: SourcePosition): unknown {
+function scalarValue(node: YNode, path: () => PathSegment[], at: SourcePosition): unknown {
   const text = node.value;
   const tag = node.tag;
-  const where = formatPath(path);
-  const notJson = () => new Fail({ path: where, code: "not_json", message: `${text} is not representable in JSON`, ...at });
+  const where = () => formatPath(path());
+  const notJson = () => new Fail({ path: where(), code: "not_json", message: `${text} is not representable in JSON`, ...at });
   const number = (n: number) => {
     if (Number.isInteger(n) && Math.abs(n) > MAX_SAFE_INTEGER)
-      throw new Fail({ path: where, code: "unsafe_integer", message: "integer outside +/-(2^53 - 1); quote it as a string", ...at });
+      throw new Fail({ path: where(), code: "unsafe_integer", message: "integer outside +/-(2^53 - 1); quote it as a string", ...at });
     return n === 0 ? 0 : n; // no -0
   };
   const int = (): number | undefined => {
     if (INT10.test(text)) {
       const big = BigInt(text);
       if (big > BigInt(MAX_SAFE_INTEGER) || big < -BigInt(MAX_SAFE_INTEGER))
-        throw new Fail({ path: where, code: "unsafe_integer", message: "integer outside +/-(2^53 - 1); quote it as a string", ...at });
+        throw new Fail({ path: where(), code: "unsafe_integer", message: "integer outside +/-(2^53 - 1); quote it as a string", ...at });
       return number(Number(big));
     }
-    if (INT8.test(text)) return number(Number.parseInt(text.slice(2), 8));
-    if (INT16.test(text)) return number(Number.parseInt(text.slice(2), 16));
+    if (INT8.test(text) || INT16.test(text)) {
+      // BigInt, as for decimals: a long hex or octal number is unsafe, never Infinity.
+      const big = BigInt(text);
+      if (big > BigInt(MAX_SAFE_INTEGER))
+        throw new Fail({ path: where(), code: "unsafe_integer", message: "integer outside +/-(2^53 - 1); quote it as a string", ...at });
+      return number(Number(big));
+    }
     return undefined;
   };
   const float = (): number | undefined => {
@@ -320,7 +307,7 @@ function scalarValue(node: YNode, path: PathSegment[], at: SourcePosition): unkn
     return int() ?? float() ?? text;
   }
   const bad = (kind: string) =>
-    new Fail({ path: where, code: "tag_mismatch", message: `${JSON.stringify(text)} is not a valid !!${kind}`, ...at });
+    new Fail({ path: where(), code: "tag_mismatch", message: `${JSON.stringify(text)} is not a valid !!${kind}`, ...at });
   switch (tag) {
     case "!":
     case `${TAG}str`:
@@ -342,5 +329,5 @@ function scalarValue(node: YNode, path: PathSegment[], at: SourcePosition): unkn
       return n;
     }
   }
-  throw unsupportedTag(tag, path, at);
+  throw unsupportedTag(tag, path(), at);
 }

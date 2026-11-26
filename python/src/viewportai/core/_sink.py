@@ -91,6 +91,10 @@ class Scope:
     """Filled into events that have no ``tenant`` (FOUNDATIONS 12.2)."""
     recording: object | None = None
     """Identity of the tool whose call is being recorded, so one call is never recorded twice."""
+    tool_server: object | None = None
+    """The innermost tool server (``tool_server``), consulted where a tool body would run."""
+    served: list[bool] | None = None
+    """Set by the tool body when a server answered, so the recorded ``tool_call`` says the call never ran for real."""
 
 
 _LOG: Final = logging.getLogger("viewportai.core")

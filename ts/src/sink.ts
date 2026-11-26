@@ -37,6 +37,10 @@ interface Scope {
   readonly recording?: object;
   /** This call's validated arguments and the validator that produced them, so the tool body never re-validates them. */
   readonly validated?: { readonly parse: object; readonly args: unknown };
+  /** The innermost tool server (`withToolServer`), consulted where a tool body would run. */
+  readonly toolServer?: unknown;
+  /** Set by the tool body when a server answered, so the recorded `tool_call` says the call never ran for real. */
+  readonly served?: { served: boolean };
 }
 
 interface Storage {

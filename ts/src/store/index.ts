@@ -535,6 +535,19 @@ export function storeSink(store: TrajectoryStore, options: StoreSinkOptions): St
   };
 }
 
+/**
+ * Pinned attribute keys for where an episode ran, identical in Python (`SEGMENT_ATTRIBUTES`), so stored runs, daemon
+ * sessions and eval runs read the same in every viewer. `durableTrace` sets `recovery` (true on a segment that
+ * re-executes an episode already recorded); hosts and runtime adapters set the others on `attributes`.
+ */
+export const SEGMENT_ATTRIBUTES = {
+  host_name: "host.name",
+  process_pid: "process.pid",
+  workflow_id: "viewport.durable.workflow_id",
+  step_id: "viewport.durable.step_id",
+  recovery: "viewport.durable.recovery",
+} as const;
+
 export interface DurableTraceOptions<T> extends Omit<StoreSinkOptions, "trajectoryId" | "episodeId" | "ordinal"> {
   store: TrajectoryStore;
   trajectoryId: string;
@@ -564,7 +577,9 @@ export async function durableTrace<T>(fn: () => T | Promise<T>, options: Durable
   if (exclusive && records.length > 0)
     throw new ViewportError("core.trajectory_exists", `trajectory ${options.trajectoryId} already has records`);
   const ordinal = records.filter((r) => r.kind === "segment").length;
-  const sink = storeSink(store, { ...sinkOptions, ordinal });
+  const recovery = records.some((r) => r.kind === "segment" && r.episode_id === options.episodeId);
+  const attributes = recovery ? { ...(options.attributes ?? {}), [SEGMENT_ATTRIBUTES.recovery]: true } : options.attributes;
+  const sink = storeSink(store, { ...sinkOptions, ordinal, ...(attributes !== undefined ? { attributes } : {}) });
   const seeded = ids ?? new SeededIds(JSON.stringify([options.tenant ?? null, options.trajectoryId, options.episodeId]));
   const outcome = await withSink(sink, () =>
     traceSettled(fn, {

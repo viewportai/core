@@ -127,6 +127,7 @@ from ._time import (
     round_ms,
 )
 from ._tool import (
+    SPAN_ATTRIBUTES,
     FunctionTool,
     Tool,
     ToolCall,
@@ -134,9 +135,11 @@ from ._tool import (
     ToolDecorator,
     ToolMiddleware,
     ToolNext,
+    ToolServer,
     compose,
     tool,
     tool_middleware,
+    tool_server,
     wrap_tool,
 )
 from ._trajectory import (
@@ -158,6 +161,7 @@ __all__ = [
     "MATCHER_OPERATORS",
     "MAX_SAFE_INTEGER",
     "MISSING",
+    "SPAN_ATTRIBUTES",
     "SYSTEM_CLOCK",
     "TRAJECTORY_SCHEMA_URL",
     "AgentEvent",
@@ -208,6 +212,7 @@ __all__ = [
     "ToolDescriptor",
     "ToolMiddleware",
     "ToolNext",
+    "ToolServer",
     "Trace",
     "Trajectory",
     "TrajectoryRecorder",
@@ -270,6 +275,7 @@ __all__ = [
     "tool",
     "tool_calls",
     "tool_middleware",
+    "tool_server",
     "trace",
     "with_ids",
     "with_sink",

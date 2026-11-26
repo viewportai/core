@@ -21,6 +21,7 @@ import shutil
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal, NotRequired, Protocol, Required, TypedDict, cast
 
 from ._errors import ViewportError
@@ -37,6 +38,7 @@ if TYPE_CHECKING:
     from ._sink import InScope
 
 __all__ = [
+    "SEGMENT_ATTRIBUTES",
     "JsonlStore",
     "MemoryStore",
     "SeededIds",
@@ -57,6 +59,19 @@ __all__ = [
 ]
 
 _LOG: Final = logging.getLogger("viewportai.core")
+
+SEGMENT_ATTRIBUTES: Final = MappingProxyType(
+    {
+        "host_name": "host.name",
+        "process_pid": "process.pid",
+        "workflow_id": "viewport.durable.workflow_id",
+        "step_id": "viewport.durable.step_id",
+        "recovery": "viewport.durable.recovery",
+    }
+)
+"""Pinned attribute keys for where an episode ran, identical in TypeScript (``SEGMENT_ATTRIBUTES``), so stored runs,
+daemon sessions and eval runs read the same in every viewer. ``durable_trace`` sets ``recovery`` (true on a segment that
+re-executes an episode already recorded); hosts and runtime adapters set the others on ``attributes``."""
 
 RunStatus = Literal["running", "suspended", "completed", "failed", "interrupted"]
 TrajectoryRecord = dict[str, Any]
@@ -890,13 +905,16 @@ class DurableTrace:
         if self._trace is not None:
             raise RuntimeError("a durable_trace can be entered once; create a new one per with block")
         a = self._args
+        recovery = any(r["kind"] == "segment" and r.get("episode_id") == a["episode_id"] for r in records)
+        given: Mapping[str, Any] | None = a["attributes"]
+        attributes = {**(given or {}), SEGMENT_ATTRIBUTES["recovery"]: True} if recovery else given
         sink = store_sink(
             a["store"],
             trajectory_id=a["trajectory_id"],
             episode_id=a["episode_id"],
             tenant=a["tenant"],
             input=a["input"],
-            attributes=a["attributes"],
+            attributes=attributes,
             redact=a["redact"],
             clock=a["clock"],
             ordinal=sum(1 for r in records if r["kind"] == "segment"),

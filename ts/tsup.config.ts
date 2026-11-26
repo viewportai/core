@@ -9,6 +9,7 @@ export default defineConfig({
     "vitest/index": "src/vitest/index.ts",
     "invariants/index": "src/invariants/index.ts",
     "store/index": "src/store/index.ts",
+    "matcher/index": "src/matcher-entry/index.ts",
   },
   format: ["esm"],
   target: "es2022",

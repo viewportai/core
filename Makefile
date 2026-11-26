@@ -3,7 +3,7 @@ PNPM := corepack pnpm
 UV := uv
 .PHONY: setup setup-ts setup-py fix lint lint-ts lint-py types types-ts types-py test test-ts test-py \
         conformance conformance-ts conformance-py test-py-floor codegen codegen-check build build-ts build-py size \
-        examples docs check
+        examples docs check yaml-differential
 
 setup: setup-ts setup-py
 setup-ts:
@@ -64,3 +64,15 @@ docs:
 	node scripts/check-docs.mjs
 
 check: lint types test conformance build examples docs
+
+# The YAML differential harness (not part of `check`): our TS and Python loaders against each other, and both YAML
+# libraries as oracles. Fails on any TS/Python difference, a crash, or a value both libraries refuse. SEED, COUNT.
+YAML_DIFF := .yaml-differential
+SEED ?= 1
+COUNT ?= 50000
+yaml-differential: build-ts
+	mkdir -p $(YAML_DIFF)
+	cd python && $(UV) run python -I ../scripts/yaml-differential/gen.py ../$(YAML_DIFF)/corpus.json $(SEED) $(COUNT)
+	node scripts/yaml-differential/run.mjs $(YAML_DIFF)/corpus.json $(YAML_DIFF)/ts.json
+	cd python && $(UV) run python -I ../scripts/yaml-differential/run.py ../$(YAML_DIFF)/corpus.json ../$(YAML_DIFF)/py.json
+	cd python && $(UV) run python -I ../scripts/yaml-differential/compare.py ../$(YAML_DIFF)/corpus.json ../$(YAML_DIFF)/ts.json ../$(YAML_DIFF)/py.json

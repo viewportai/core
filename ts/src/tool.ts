@@ -8,8 +8,8 @@
  */
 
 import { jcs } from "./canonical.js";
-import { SpecError, type SpecIssue } from "./errors.js";
-import type { ToolCallEvent, ToolDescriptor } from "./generated/types.js";
+import { SpecError, type SpecIssue, ViewportError } from "./errors.js";
+import type { ErrorInfo, ToolCallEvent, ToolDescriptor } from "./generated/types.js";
 import { isPlainObject, typeName } from "./json.js";
 import { compileJsonSchema } from "./jsonschema.js";
 import { formatPath, type PathSegment } from "./path.js";
@@ -180,12 +180,67 @@ function jsonSchemaParser(name: string, schema: Record<string, unknown>, own = t
 const guarded = (tool: Tool, parse: ParseArgs): Tool => ({
   ...tool,
   execute: async (args: unknown, context?: ToolContext) => {
-    if (validated(args)) return tool.execute(args, context);
+    if (validated(args)) return serveOrRun(tool, args, context);
     const call = _scope.get()?.validated;
-    if (call !== undefined && call.parse === parse && sameArgs(args, call.args)) return tool.execute(call.args, context);
-    return tool.execute(await parse(args), context);
+    if (call !== undefined && call.parse === parse && sameArgs(args, call.args)) return serveOrRun(tool, call.args, context);
+    return serveOrRun(tool, await parse(args), context);
   },
 });
+
+/** The call a tool server answers: the validated arguments, where the tool body would run. */
+export interface ToolServerCall {
+  tool_name: string;
+  args: unknown;
+  call_id?: string;
+  tenant?: string;
+}
+
+/** What a tool server answers: a result, an error recorded verbatim, or `undefined` to run the tool. */
+export type ToolServed = { result: unknown } | { error: ErrorInfo };
+export type ToolServer = (call: ToolServerCall) => ToolServed | undefined | Promise<ToolServed | undefined>;
+
+/** Pinned span attribute keys, identical in Python (`SPAN_ATTRIBUTES`). */
+export const SPAN_ATTRIBUTES = { tool_served: "viewport.tool.served" } as const;
+
+let warnedServer = false;
+const underTest = () => {
+  const env = typeof process === "object" ? process.env : undefined;
+  return env !== undefined && (env.VITEST !== undefined || env.JEST_WORKER_ID !== undefined || env.NODE_ENV === "test");
+};
+
+/**
+ * Serve tool results instead of running tools inside `fn` (Evals replay serves what production recorded). The server
+ * is asked where the tool body would run: after argument validation, inside every middleware and the recording span,
+ * so gates still decide first and a served call records as an ordinary `tool_call`, plus the span attribute
+ * `viewport.tool.served`. The innermost server answers; `undefined` runs the tool. Outside a test runner the first
+ * use warns once, since it replaces real tools; `{ warn: false }` acknowledges it.
+ */
+export function withToolServer<T>(server: ToolServer, fn: () => T, options: { warn?: boolean } = {}): T {
+  if (options.warn !== false && !warnedServer && !underTest()) {
+    warnedServer = true;
+    console.warn("viewport: a tool server is answering tool calls instead of running the tools (withToolServer)");
+  }
+  return _scope.run({ ...(_scope.get() ?? { sinks: [] }), toolServer: server }, fn);
+}
+
+async function serveOrRun(tool: Tool, args: unknown, context: ToolContext | undefined): Promise<unknown> {
+  const s = _scope.get();
+  const server = s?.toolServer as ToolServer | undefined;
+  if (server !== undefined) {
+    const served = await server({
+      tool_name: tool.name,
+      args,
+      ...(context?.callId !== undefined ? { call_id: context.callId } : {}),
+      ...(s?.tenant !== undefined ? { tenant: s.tenant } : {}),
+    });
+    if (served !== undefined) {
+      if (s?.served !== undefined) s.served.served = true;
+      if ("error" in served) throw new ViewportError(served.error.type, served.error.message);
+      return served.result;
+    }
+  }
+  return tool.execute(args, context);
+}
 
 function sameArgs(a: unknown, b: unknown): boolean {
   try {
@@ -339,8 +394,11 @@ async function record(
   if (s?.parentId !== undefined) event.parent_id = s.parentId;
   if (s?.tenant !== undefined) event.tenant = s.tenant;
   if (context?.callId !== undefined) event.call_id = context.callId;
+  const served = { served: false };
+  const mark = (e: ToolCallEvent): ToolCallEvent =>
+    served.served ? { ...e, attributes: { ...(e.attributes ?? {}), [SPAN_ATTRIBUTES.tool_served]: true } } : e;
   const failed = (err: unknown) => {
-    _scope.deliverFinal(sinks, { ...event, error: toErrorInfo(err), latency_ms: roundMs(clock.now() - t0) });
+    _scope.deliverFinal(sinks, mark({ ...event, error: toErrorInfo(err), latency_ms: roundMs(clock.now() - t0) }));
     return err;
   };
   let input = args;
@@ -356,14 +414,21 @@ async function record(
   event.args = maskSecrets(raw.input_schema, input, deriveRedactKey(redactionKey(), s?.tenant));
   _scope.deliver(sinks, event, "start");
   if (invalid) throw failed(invalid.error);
-  const inner = { ...s, sinks, parentId: event.id as string, recording: origin, ...(parse ? { validated: { parse, args: input } } : {}) };
+  const inner = {
+    ...s,
+    sinks,
+    parentId: event.id as string,
+    recording: origin,
+    served,
+    ...(parse ? { validated: { parse, args: input } } : {}),
+  };
   let result: unknown;
   try {
     result = await _scope.run(inner, () => raw.execute(input, context));
   } catch (err) {
     throw failed(err);
   }
-  _scope.deliverFinal(sinks, { ...event, result, latency_ms: roundMs(clock.now() - t0) });
+  _scope.deliverFinal(sinks, mark({ ...event, result, latency_ms: roundMs(clock.now() - t0) }));
   return result;
 }
 

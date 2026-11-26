@@ -37,25 +37,45 @@ export function hmacSha256Hex(key: Uint8Array | string, message: string): string
   return sha256Hex(outer);
 }
 
-const invalidKey = (why: string) => new ViewportError("core.redact_key_invalid", `redaction key: ${why}`);
+const invalidKey = (why: string) =>
+  new ViewportError("core.redact_key_invalid", `redaction key: ${why}; generate one with: openssl rand -hex 32`);
+const HEX_KEY = /^(?:[0-9a-fA-F]{2})+$/;
+const BASE64_KEY = /^[A-Za-z0-9+/]*={0,2}$/;
+
+/** Canonical padded standard base64 (it re-encodes to the same text), decoded; else undefined. */
+function base64Bytes(text: string): Uint8Array | undefined {
+  if (!BASE64_KEY.test(text) || text.length % 4 !== 0) return undefined;
+  const raw = atob(text); // cannot throw: the alphabet and padding were checked
+  return btoa(raw) === text ? Uint8Array.from(raw, (c) => c.charCodeAt(0)) : undefined;
+}
 
 /**
- * A master redaction key from its text: `hex:` and an even number of hex digits, `base64:` and canonical padded
- * standard base64, else the text's UTF-8. At least 32 bytes with at least 16 distinct byte values.
+ * A master redaction key from its text, identical in Python (`decode_redact_key`):
+ * - `hex:` and an even number of hex digits, or `base64:` and canonical padded standard base64 (prefixes win);
+ * - unprefixed, at least 64 hex digits (what `openssl rand -hex 32` prints) are hex, and canonical base64 of at
+ *   least 32 bytes (`openssl rand -base64 32`) is base64;
+ * - anything else is the text's UTF-8, at least 32 bytes with at least 10 distinct byte values.
+ * Decoded keys need at least 32 bytes with at least 16 distinct byte values (random keys always have them).
  */
 export function decodeRedactKey(text: string): Uint8Array {
-  let bytes: Uint8Array;
+  let bytes: Uint8Array | undefined;
   if (text.startsWith("hex:")) {
-    const hex = text.slice(4);
-    if (!/^(?:[0-9a-fA-F]{2})+$/.test(hex)) throw invalidKey("hex: needs an even number of hex digits");
-    bytes = fromHex(hex);
+    if (!HEX_KEY.test(text.slice(4))) throw invalidKey("hex: needs an even number of hex digits");
+    bytes = fromHex(text.slice(4));
   } else if (text.startsWith("base64:")) {
-    const b64 = text.slice(7);
-    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64) || b64.length % 4 !== 0) throw invalidKey("base64: is not valid base64");
-    const raw = atob(b64); // cannot throw: the alphabet and padding were checked
-    if (btoa(raw) !== b64) throw invalidKey("base64: must be canonical padded standard base64");
-    bytes = Uint8Array.from(raw, (c) => c.charCodeAt(0));
-  } else bytes = encoder.encode(text);
+    bytes = base64Bytes(text.slice(7));
+    if (bytes === undefined) throw invalidKey("base64: needs canonical padded standard base64");
+  } else if (text.length >= 64 && HEX_KEY.test(text)) bytes = fromHex(text);
+  else {
+    const b64 = base64Bytes(text);
+    if (b64 !== undefined && b64.length >= 32) bytes = b64;
+  }
+  if (bytes === undefined) {
+    const utf8 = encoder.encode(text);
+    if (utf8.length < 32) throw invalidKey("needs at least 32 bytes");
+    if (new Set(utf8).size < 10) throw invalidKey("text needs at least 10 distinct characters");
+    return utf8;
+  }
   if (bytes.length < 32) throw invalidKey("needs at least 32 bytes");
   if (new Set(bytes).size < 16) throw invalidKey("needs at least 16 distinct byte values");
   return bytes;

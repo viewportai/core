@@ -16,6 +16,9 @@ import functools
 import inspect
 import json
 import math
+import os
+import sys
+import warnings
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -39,7 +42,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError, create_model
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaMode, JsonSchemaValue
 
 from ._canonical import jcs
-from ._errors import SpecError, SpecIssue
+from ._errors import SpecError, SpecIssue, ViewportError
 from ._generated import ToolCallEvent, ToolDescriptor
 from ._json import format_number, reveal_secrets, to_json_value
 from ._jsonschema import compile_json_schema
@@ -53,6 +56,7 @@ if TYPE_CHECKING:
     from pydantic_core import CoreSchema
 
 __all__ = [
+    "SPAN_ATTRIBUTES",
     "FunctionTool",
     "Tool",
     "ToolCall",
@@ -60,9 +64,11 @@ __all__ = [
     "ToolDecorator",
     "ToolMiddleware",
     "ToolNext",
+    "ToolServer",
     "compose",
     "tool",
     "tool_middleware",
+    "tool_server",
     "wrap_tool",
 ]
 
@@ -214,7 +220,7 @@ class Tool(Generic[R_co]):
             output_schema=output_schema,
             attributes=attributes,
             provider_options=provider_options,
-            run=_runner(execute, parse),
+            run=_runner(name, execute, parse),
             recorded=True,
             validate=_json_validator(parse),
         )
@@ -385,21 +391,86 @@ async def _record(tool: Tool[Any], args: object, context: ToolContext | None) ->
     data["args"] = mask_secrets(tool.input_schema, to_json_value(args), redact)
     event = ToolCallEvent.model_validate(data)
     deliver(sinks, event, start=True)
+    served = [False]
     mark = _CALL.set(None)
     try:
         # Arguments are validated before any middleware runs, so a gate sees exactly what the tool will get. The
         # trajectory keeps its own copy, so nothing the tool does to its arguments rewrites the audit trail.
         args = _validated(tool, args)
         event = event.model_copy(update={"args": copy.deepcopy(mask_secrets(tool.input_schema, args, redact))})
-        with InScope(replace(scope, sinks=sinks, parent_id=event.id, recording=tool._identity)):
+        with InScope(replace(scope, sinks=sinks, parent_id=event.id, recording=tool._identity, served=served)):
             result = await tool._run(args, context)
     except BaseException as err:
-        deliver_final(sinks, event.model_copy(update={"error": to_error_info(err), "latency_ms": _since(clock, t0)}))
+        failure = {"error": to_error_info(err), "latency_ms": _since(clock, t0)}
+        deliver_final(sinks, event.model_copy(update=_served(event, served, failure)))
         raise
     finally:
         _CALL.reset(mark)
-    deliver_final(sinks, event.model_copy(update={"result": result, "latency_ms": _since(clock, t0)}))
+    deliver_final(
+        sinks, event.model_copy(update=_served(event, served, {"result": result, "latency_ms": _since(clock, t0)}))
+    )
     return result
+
+
+SPAN_ATTRIBUTES: Final = MappingProxyType({"tool_served": "viewport.tool.served"})
+"""Pinned span attribute keys, identical in TypeScript (``SPAN_ATTRIBUTES``)."""
+
+ToolServer: TypeAlias = Callable[[dict[str, Any]], object]
+"""Answers a tool call (``{"tool_name", "args", "call_id"?, "tenant"?}``) with ``{"result": ...}``,
+``{"error": {"type", "message"}}`` (recorded verbatim) or ``None`` to run the tool; may be async."""
+
+_NOT_SERVED: Final = object()
+_warned_server = False
+
+
+def _under_test() -> bool:
+    return "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ or os.environ.get("NODE_ENV") == "test"
+
+
+def tool_server(server: ToolServer, *, warn: bool = True) -> InScope:
+    """Serve tool results instead of running tools inside a ``with`` / ``async with`` block (Evals replay serves what
+    production recorded). The server is asked where the tool body would run: after argument validation, inside every
+    middleware and the recording span, so gates still decide first and a served call records as an ordinary
+    ``tool_call``, plus the span attribute ``viewport.tool.served``. The innermost server answers; ``None`` runs the
+    tool. Outside a test runner the first use warns once, since it replaces real tools; ``warn=False`` acknowledges
+    it."""
+    global _warned_server  # noqa: PLW0603 - warn once per process
+    if warn and not _warned_server and not _under_test():
+        _warned_server = True
+        warnings.warn(
+            "viewport: a tool server is answering tool calls instead of running the tools (tool_server)",
+            stacklevel=2,
+        )
+    return InScope(replace(current_scope(), tool_server=server))
+
+
+async def _serve(name: str, args: object, context: ToolContext | None) -> object:
+    scope = current_scope()
+    server = scope.tool_server
+    if server is None:
+        return _NOT_SERVED
+    call: dict[str, Any] = {"tool_name": name, "args": args}
+    if context is not None and context.call_id is not None:
+        call["call_id"] = context.call_id
+    if scope.tenant is not None:
+        call["tenant"] = scope.tenant
+    out = cast("ToolServer", server)(call)
+    if inspect.isawaitable(out):
+        out = await out
+    if out is None:
+        return _NOT_SERVED
+    answer = cast("Mapping[str, Any]", out)
+    if scope.served is not None:
+        scope.served[0] = True
+    if "error" in answer:
+        raise ViewportError(str(answer["error"]["type"]), str(answer["error"]["message"]))
+    return answer.get("result")
+
+
+def _served(event: ToolCallEvent, served: list[bool], update: dict[str, Any]) -> dict[str, Any]:
+    if served[0]:
+        update["attributes"] = {**(event.attributes or {}), SPAN_ATTRIBUTES["tool_served"]: True}
+    return update
 
 
 def _validated(tool: Tool[Any], args: object) -> object:
@@ -448,11 +519,14 @@ def _same_args(a: object, b: object) -> bool:
         return False
 
 
-def _runner(execute: Callable[..., Any], parse: Callable[[object], object] | None) -> _Runner:
+def _runner(name: str, execute: Callable[..., Any], parse: Callable[[object], object] | None) -> _Runner:
     takes_context = _takes_context(execute)
 
     async def run(args: object, context: ToolContext | None) -> object:
         value = _parsed(parse, args) if parse is not None else args
+        served = await _serve(name, args, context)
+        if served is not _NOT_SERVED:
+            return served
         out = execute(value, context if context is not None else ToolContext()) if takes_context else execute(value)
         return await out if inspect.isawaitable(out) else out
 
@@ -709,6 +783,9 @@ def _function_tool(
 
     async def run(args: object, context: ToolContext | None) -> object:
         parsed = _parsed(parse, args)
+        served = await _serve(tool_name, args, context)
+        if served is not _NOT_SERVED:
+            return served
         ctx = context if context is not None else ToolContext()
         pos = [getattr(parsed, n) for n in positional_only]
         kw: dict[str, object] = {n: getattr(parsed, n) for n in names if n not in positional_only}

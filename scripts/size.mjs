@@ -10,9 +10,13 @@ const { build } = createRequire(join(ts, "package.json"))("esbuild");
 // adversarial-review fixes (strict JSON Schema, JSON-only frozen tool args, non-finite and depth guards) cost about
 // 2 KB, and the alternatives were shortening messages pinned by cross-language vectors or moving canonical JSON
 // out of the main entry, which breaks Evals, HITL and Context imports. Gzipped the entry is about 19 KB.
-// 55 KB (technical call, 2026-11-25; 53 KB approved by the owner earlier that day): recording now masks secret
-// arguments (`writeOnly` in the input schema) with keyed markers, so trajectories never hold the plaintext.
-const LIMIT = 55 * 1024;
+// 56 KB (technical calls, 2026-11-25; 53 KB approved by the owner earlier that day): recording masks secret
+// arguments (`writeOnly` in the input schema) with keyed markers, so trajectories never hold the plaintext (55 KB),
+// and reads the shared redaction key in every form people paste (`openssl rand -hex 32` as it is) (56 KB), and the
+// tool server Evals replays production runs with (57 KB). Next: a size pass before v0.1 (the matcher is 16 KB of it).
+const LIMIT = 57 * 1024;
+// Budgets per typical import set (KB, minified), measured 2026-11-25 with headroom; see `sets` below.
+const SET_BUDGETS = { defineTool: 28, trace: 9, matcher: 39, invariants: 46, store: 24, yaml: 24 };
 const entries = [
   "index.js",
   "testing/index.js",
@@ -21,6 +25,7 @@ const entries = [
   "vitest/index.js",
   "invariants/index.js",
   "store/index.js",
+  "matcher/index.js",
 ];
 const kb = (n) => `${(n / 1024).toFixed(1)} KB`;
 
@@ -39,7 +44,35 @@ for (const entry of entries) {
   console.log(`${entry.padEnd(18)} ${kb(code.length).padStart(9)} min ${kb(gzipSync(code).length).padStart(8)} gzip`);
   if (entry === "index.js" && code.length > LIMIT) over = true;
 }
-if (over) {
-  console.error(`the main entry is over the ${LIMIT / 1024} KB budget`);
-  process.exit(1);
+if (over) console.error(`the main entry is over the ${LIMIT / 1024} KB budget`);
+
+// What consumers actually pay: the package is `sideEffects: false` ESM, so a bundler keeps only what an app imports.
+// Each typical import set has its own budget (KB, minified), set from measurement with some headroom.
+const sets = [
+  { name: "defineTool", from: "index.js", names: ["defineTool"], budget: SET_BUDGETS.defineTool },
+  { name: "trace + withSink", from: "index.js", names: ["trace", "withSink"], budget: SET_BUDGETS.trace },
+  { name: "compileMatcher", from: "matcher/index.js", names: ["compileMatcher"], budget: SET_BUDGETS.matcher },
+  { name: "parseInvariants", from: "invariants/index.js", names: ["parseInvariants"], budget: SET_BUDGETS.invariants },
+  { name: "durable store", from: "store/index.js", names: ["durableTrace", "jsonl", "readTrajectory"], budget: SET_BUDGETS.store },
+  { name: "loadYaml", from: "yaml/index.js", names: ["loadYaml"], budget: SET_BUDGETS.yaml },
+];
+for (const set of sets) {
+  const out = await build({
+    stdin: {
+      contents: `export { ${set.names.join(", ")} } from ${JSON.stringify(join(ts, "dist", set.from))};`,
+      resolveDir: ts,
+      loader: "js",
+    },
+    bundle: true,
+    minify: true,
+    format: "esm",
+    write: false,
+    external: ["re2js", "yaml", "vitest"],
+    logLevel: "silent",
+  });
+  const code = out.outputFiles[0].contents;
+  const fits = code.length <= set.budget * 1024;
+  console.log(`import ${set.name.padEnd(18)} ${kb(code.length).padStart(9)} min (budget ${set.budget} KB)${fits ? "" : "  OVER"}`);
+  if (!fits) over = true;
 }
+if (over) process.exit(1);

@@ -12,6 +12,7 @@ import {
   jsonl,
   memory,
   readTrajectory,
+  SEGMENT_ATTRIBUTES,
   stitch,
   storeSink,
   type TrajectoryRecord,
@@ -260,5 +261,26 @@ describe("stitch rules", () => {
       },
     ]);
     expect((t.events[1] as { waited_ms?: number }).waited_ms).toBe(86_400_000);
+  });
+});
+
+describe("segment attributes", () => {
+  it("marks a recovery segment, and the attribute keys are pinned", async () => {
+    expect(SEGMENT_ATTRIBUTES).toEqual({
+      host_name: "host.name",
+      process_pid: "process.pid",
+      workflow_id: "viewport.durable.workflow_id",
+      step_id: "viewport.durable.step_id",
+      recovery: "viewport.durable.recovery",
+    });
+    const store = memory();
+    for (const episodeId of ["ep_1", "ep_1", "ep_2"])
+      await durableTrace(() => 1, { store, trajectoryId: "trj_r", episodeId, attributes: { "host.name": "h" } });
+    const { records } = await store.read({ trajectory_id: "trj_r" });
+    expect(records.filter((r) => r.kind === "segment").map((r) => (r as { attributes?: unknown }).attributes)).toEqual([
+      { "host.name": "h" },
+      { "host.name": "h", "viewport.durable.recovery": true },
+      { "host.name": "h" },
+    ]);
   });
 });

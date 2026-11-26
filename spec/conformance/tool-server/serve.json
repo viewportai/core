@@ -1,0 +1,55 @@
+{
+  "description": "Tool servers (withToolServer / tool_server). Each case runs the tool `lookup` (input_schema below, executing returns `executes`) inside the servers in `servers`, outermost first (each answers `{result}`, `{error}` or null), optionally behind a gate that denies with ViewportError hitl.denied. `expect` is the recorded final tool_call event without id, timestamps, latency and parent (`result` or `error`, and `attributes` only when served), and `asked` says which servers were consulted. A served call must record exactly like an executed one apart from the attribute viewport.tool.served.",
+  "input_schema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]},
+  "cases": [
+    {
+      "name": "executed, no server",
+      "args": {"id": "A-1"},
+      "executes": {"status": "ok", "id": "A-1"},
+      "servers": [],
+      "expect": {"type": "tool_call", "tool_name": "lookup", "args": {"id": "A-1"}, "result": {"status": "ok", "id": "A-1"}},
+      "asked": []
+    },
+    {
+      "name": "a served result records like the executed one, plus the served attribute",
+      "args": {"id": "A-1"},
+      "executes": {"status": "live"},
+      "servers": [{"result": {"status": "ok", "id": "A-1"}}],
+      "expect": {"type": "tool_call", "tool_name": "lookup", "args": {"id": "A-1"}, "result": {"status": "ok", "id": "A-1"}, "attributes": {"viewport.tool.served": true}},
+      "asked": [true]
+    },
+    {
+      "name": "a served error is recorded verbatim",
+      "args": {"id": "A-1"},
+      "executes": {"status": "live"},
+      "servers": [{"error": {"type": "stripe.card_declined", "message": "card declined"}}],
+      "expect": {"type": "tool_call", "tool_name": "lookup", "args": {"id": "A-1"}, "error": {"type": "stripe.card_declined", "message": "card declined"}, "attributes": {"viewport.tool.served": true}},
+      "asked": [true]
+    },
+    {
+      "name": "a server that answers null runs the tool",
+      "args": {"id": "A-1"},
+      "executes": {"status": "live"},
+      "servers": [null],
+      "expect": {"type": "tool_call", "tool_name": "lookup", "args": {"id": "A-1"}, "result": {"status": "live"}},
+      "asked": [true]
+    },
+    {
+      "name": "the innermost server answers; outer ones are not asked",
+      "args": {"id": "A-1"},
+      "executes": {"status": "live"},
+      "servers": [{"result": "outer"}, {"result": "inner"}],
+      "expect": {"type": "tool_call", "tool_name": "lookup", "args": {"id": "A-1"}, "result": "inner", "attributes": {"viewport.tool.served": true}},
+      "asked": [false, true]
+    },
+    {
+      "name": "a gate decides first: a denied call never reaches the server",
+      "args": {"id": "A-1"},
+      "executes": {"status": "live"},
+      "servers": [{"result": "served"}],
+      "gate": "deny",
+      "expect": {"type": "tool_call", "tool_name": "lookup", "args": {"id": "A-1"}, "error": {"type": "hitl.denied", "message": "denied"}},
+      "asked": [false]
+    }
+  ]
+}

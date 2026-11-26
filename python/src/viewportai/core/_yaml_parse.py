@@ -7,8 +7,11 @@ collections (JSON-compatible), plain, single- and double-quoted scalars, literal
 directives, explicit keys (``? ``), multiple documents, verbatim tags, block indentation indicators (``|2``).
 
 Bounded by construction: one pass with no backtracking (every regex is a single linear scan), nesting at most
-MAX_DEPTH, values at most MAX_SCALAR_LENGTH code points. The input is normalized by the loader first (LF line
-breaks, a final line break, no tabs, no BOM); NUL sentinels mark the end, which the loader never lets through.
+MAX_DEPTH, values at most MAX_SCALAR_LENGTH code points. The functions that nest are generators: each nested call is
+``yield``ed to a trampoline (``_steps.run``) that keeps the chain on an explicit stack, so the code reads line for
+line like the TypeScript and the depth never touches Python's recursion limit. The input is normalized by the loader
+first (LF line breaks, a final line break, no tabs, no BOM); NUL sentinels mark the end, which the loader never lets
+through.
 """
 
 from __future__ import annotations
@@ -17,6 +20,8 @@ import bisect
 import re
 from dataclasses import dataclass, field
 from typing import Final, Literal, NoReturn
+
+from ._steps import Step, run
 
 MAX_DEPTH: Final = 256
 """Deepest nesting of mappings and sequences a document may have."""
@@ -38,6 +43,10 @@ class YNode:
     """A plain scalar (resolved by the core schema); quoted and block scalars are strings."""
     items: list[YNode] = field(default_factory=list["YNode"])
     """A sequence's items, or a mapping's keys and values alternating."""
+    target: YNode | None = None
+    """An alias's node: the latest anchor of that name before it in the document (None: no such anchor)."""
+    recursive: bool = False
+    """An alias inside the node its anchor names (it would expand forever)."""
 
 
 class YamlParseError(Exception):
@@ -104,6 +113,10 @@ class _Parser:
         """Where the last flow collection or flow scalar ended."""
         self.cache_from = -2
         self.cache_to = 0
+        self.anchors: dict[str, YNode | object] = {}
+        """Each anchor name's latest definition: its node, or a token while that node is still being parsed."""
+        self.open: dict[str, list[object]] = {}
+        """Open definitions per name, innermost last."""
 
     def fail(self, at: int, message: str, code: str = "yaml_syntax") -> NoReturn:
         raise YamlParseError(at, message, code)
@@ -174,7 +187,42 @@ class _Parser:
     def scalar_node(self, at: int, value: str, plain: bool, tag: str | None = None, anchor: str | None = None) -> YNode:
         if len(value) > MAX_SCALAR_LENGTH:
             self.fail(at, f"a value longer than {MAX_SCALAR_LENGTH} characters", "size_limit")
-        return YNode("scalar", at, tag, anchor, value, plain)
+        return self.complete(YNode("scalar", at, tag, None, value, plain), anchor)
+
+    def define(self, name: str) -> None:
+        """An anchor seen: it names the node being parsed from here on (an alias inside that node is recursive)."""
+        token = object()
+        self.anchors[name] = token
+        self.open.setdefault(name, []).append(token)
+
+    def undefine(self, name: str | None) -> None:
+        """Forget an anchor seen while looking ahead (properties read again when a mapping starts)."""
+        if name is None:
+            return
+        stack = self.open.get(name)
+        token = stack.pop() if stack else None
+        if token is not None and self.anchors.get(name) is token:
+            del self.anchors[name]
+
+    def complete(self, n: YNode, name: str | None) -> YNode:
+        """The node an anchor names is done: later aliases expand to it, unless a newer anchor of that name came."""
+        if name is None:
+            return n
+        n.anchor = name
+        stack = self.open.get(name)
+        token = stack.pop() if stack else None
+        if token is not None and self.anchors.get(name) is token:
+            self.anchors[name] = n
+        return n
+
+    def alias_node(self, at: int, name: str) -> YNode:
+        out = YNode("alias", at, value=name)
+        target = self.anchors.get(name)
+        if isinstance(target, YNode):
+            out.target = target
+        elif target is not None:
+            out.recursive = True
+        return out
 
     def enter(self, at: int) -> None:
         self.depth += 1
@@ -190,7 +238,7 @@ class _Parser:
             return None
         if self.marker(j):
             self.fail(j, "a document end marker (...) needs a document before it")
-        root = self.block(j, -1, False, False)
+        root: YNode = run(self.block(j, -1, False, False))
         k = self.next_content(self.end)
         if k < self.len and self.marker(k) and self.s[k] == ".":
             k = self.next_content(self.end_or_fail(k + 3, "unexpected text after the document end marker"))
@@ -264,6 +312,7 @@ class _Parser:
                 if anchor is not None:
                     self.fail(j, "a node can have only one anchor")
                 anchor, j = self.anchor(j, flow)
+                self.define(anchor)
             else:
                 return tag, anchor, j
             j = self.spaces(j)
@@ -280,7 +329,7 @@ class _Parser:
         if c in "%@`,]}":
             self.fail(j, f"a value cannot start with {c}; quote it")
 
-    def block(self, p: int, n: int, inline: bool, compact: bool) -> YNode:
+    def block(self, p: int, n: int, inline: bool, compact: bool) -> Step:
         """A block node at ``p``, inside a block collection indented ``n``. ``inline``: it follows an indicator on its
         line (``key: `` or ``- ``); ``compact``: after ``- ``, where a mapping or sequence may start on the same
         line."""
@@ -288,7 +337,9 @@ class _Parser:
         keyed = not inline or compact
         tag, anchor, j = self.props(p, False)
         if j != p and self.end_of_line(j) >= 0:
-            # Properties, then the line ends: the node follows on the next lines.
+            # Properties, then the line ends: the node follows on the next lines. A tag must stay with its value.
+            if tag is not None:
+                self.fail(p, "a tag must sit on the same line as its value")
             if not inline:
                 self.fail(p, "an anchor cannot sit alone on its line")
             e = self.end_of_line(j)
@@ -296,9 +347,9 @@ class _Parser:
             child: YNode | None = None
             if q < self.len and not self.marker(q):
                 if self.col(q) > n:
-                    child = self.block(q, n, False, False)
+                    child = yield self.block(q, n, False, False)
                 elif not compact and self.col(q) == n and s[q] == "-" and self.sep(q + 1):
-                    child = self.seq(q, n)
+                    child = yield self.seq(q, n)
             if child is None:
                 self.end = e
                 return self.scalar_node(j, "", True, tag, anchor)
@@ -306,15 +357,14 @@ class _Parser:
                 self.fail(q, "an alias cannot have an anchor")
             if child.anchor is not None:
                 self.fail(q, "a node can have only one anchor")
-            child.anchor = anchor
-            return child
+            return self.complete(child, anchor)
         c = s[j]
         if c == "-" and self.sep(j + 1):
             if j != p:
                 self.fail(p, "a tag or anchor cannot come before - on the same line")
             if not compact and inline:
                 self.fail(j, "a block sequence cannot start on the line of its key; move it to the next line")
-            return self.seq(j, self.col(j))
+            return (yield self.seq(j, self.col(j)))
         if c == "?" and self.sep(j + 1) and keyed:
             self.fail(j, _EXPLICIT)
         if c in "|>":
@@ -324,9 +374,8 @@ class _Parser:
         if c in "[{":
             if tag == "!":
                 self.fail(p, "the ! tag applies only to a scalar")
-            flow = self.flow(j, n)
+            flow = self.complete((yield self.flow(j, n)), anchor)
             flow.tag = tag
-            flow.anchor = anchor
             if s[self.spaces(self.stop)] == ":":
                 self.fail(j, "a flow collection cannot be a key")
             self.end = self.end_or_fail(self.stop, "unexpected text after the flow collection")
@@ -341,7 +390,8 @@ class _Parser:
                     self.fail(k, _NESTED)
                 if multiline:
                     self.fail(j, "a key must fit on one line")
-                return self.map(p)
+                self.undefine(anchor)
+                return (yield self.map(p))
             self.end = self.end_or_fail(after, "unexpected text after the quoted value")
             return self.scalar_node(j, value, False, tag, anchor)
         if c == "*":
@@ -352,18 +402,20 @@ class _Parser:
             if s[k] == ":" and self.sep(k + 1):
                 if not keyed:
                     self.fail(k, _NESTED)
-                return self.map(p)
+                self.undefine(anchor)
+                return (yield self.map(p))
             self.end = self.end_or_fail(after, "unexpected text after the alias")
-            return YNode("alias", j, value=name)
+            return self.alias_node(j, name)
         self.plain_start(j, keyed)
         stop = j + _match_len(_BLOCK_PLAIN, s, j)
         if s[stop] == ":":
             if not keyed:
                 self.fail(stop, _NESTED)
-            return self.map(p)
+            self.undefine(anchor)
+            return (yield self.map(p))
         return self.plain(j, n, tag, anchor)
 
-    def map(self, p: int) -> YNode:
+    def map(self, p: int) -> Step:
         """A block mapping whose first entry starts at ``p``."""
         m = self.col(p)
         self.enter(p)
@@ -371,7 +423,8 @@ class _Parser:
         q = p
         while True:
             key, colon = self.key(q)
-            out.items.extend((key, self.map_value(colon + 1, m)))
+            value = yield self.map_value(colon + 1, m)
+            out.items.extend((key, value))
             r = self.next_content(self.end)
             if r >= self.len or self.marker(r):
                 break
@@ -405,7 +458,7 @@ class _Parser:
             if j != q:
                 self.fail(q, "an alias cannot have a tag or anchor")
             name, after = self.alias(j, False)
-            key = YNode("alias", j, value=name)
+            key = self.alias_node(j, name)
             k = self.spaces(after)
             if s[k] != ":" or not self.sep(k + 1):
                 self.fail(k, 'expected ":" after the key')
@@ -425,22 +478,22 @@ class _Parser:
             key = self.scalar_node(j, s[j:k].rstrip(" "), True, tag, anchor)
         return key, k
 
-    def map_value(self, i: int, m: int) -> YNode:
+    def map_value(self, i: int, m: int) -> Step:
         """The value after a block mapping key's ``:`` at ``i - 1``, in a mapping indented ``m``."""
         j = self.spaces(i)
         e = self.end_of_line(j)
         if e < 0:
-            return self.block(j, m, True, False)
+            return (yield self.block(j, m, True, False))
         q = self.next_content(e)
         if q < self.len and not self.marker(q):
             if self.col(q) > m:
-                return self.block(q, m, False, False)
+                return (yield self.block(q, m, False, False))
             if self.col(q) == m and self.s[q] == "-" and self.sep(q + 1):
-                return self.seq(q, m)
+                return (yield self.seq(q, m))
         self.end = e
         return self.scalar_node(i, "", True)
 
-    def seq(self, p: int, m: int) -> YNode:
+    def seq(self, p: int, m: int) -> Step:
         """A block sequence whose first ``-`` is at ``p``, indented ``m``."""
         self.enter(p)
         out = YNode("seq", p)
@@ -449,11 +502,11 @@ class _Parser:
             k = self.spaces(q + 1)
             e = self.end_of_line(k)
             if e < 0:
-                out.items.append(self.block(k, m, True, True))
+                out.items.append((yield self.block(k, m, True, True)))
             else:
                 r = self.next_content(e)
                 if r < self.len and not self.marker(r) and self.col(r) > m:
-                    out.items.append(self.block(r, m, False, False))
+                    out.items.append((yield self.block(r, m, False, False)))
                 else:
                     self.end = e
                     out.items.append(self.scalar_node(q + 1, "", True))
@@ -613,8 +666,13 @@ class _Parser:
                         lead = f - st
                         lead_at = st
                     lines.append("")
+                elif f - st > indent:
+                    # Spaces past the indentation are text (a line of spaces), not an empty line.
+                    lines.append(s[st + indent : nl])
+                    last = len(lines) - 1
+                    last_end = nl
                 else:
-                    lines.append(s[st + indent : nl] if f - st > indent else "")
+                    lines.append("")
                 k = nl
                 continue
             width = f - st
@@ -695,7 +753,7 @@ class _Parser:
             else:
                 return i
 
-    def flow(self, p: int, n: int) -> YNode:
+    def flow(self, p: int, n: int) -> Step:
         """A flow collection at ``p`` inside a block collection indented ``n``; sets ``stop`` after its closing
         bracket."""
         s = self.s
@@ -714,7 +772,7 @@ class _Parser:
                 break
             if s[i] == ",":
                 self.fail(i, "a flow collection cannot have an empty entry")
-            i = self.flow_skip(self.flow_entry(i, n, seq, out), n)
+            i = self.flow_skip((yield self.flow_entry(i, n, seq, out)), n)
             if s[i] == ",":
                 i += 1
                 continue
@@ -729,10 +787,10 @@ class _Parser:
         self.stop = i
         return out
 
-    def flow_entry(self, i: int, n: int, seq: bool, out: YNode) -> int:
+    def flow_entry(self, i: int, n: int, seq: bool, out: YNode) -> Step:
         """One entry of a flow collection at ``i``: a value, or ``key: value`` (a one-pair mapping in a sequence)."""
         s = self.s
-        key, multiline, json = self.flow_node(i, n, True)
+        key, multiline, json = yield self.flow_node(i, n, True)
         end = self.stop
         k = self.spaces(end)
         if s[k] != ":":
@@ -755,7 +813,7 @@ class _Parser:
             value = self.scalar_node(k + 1, "", True)
             stop = v
         else:
-            value = self.flow_node(v, n, False)[0]
+            value = (yield self.flow_node(v, n, False))[0]
             stop = self.stop
         if seq:
             pair = YNode("map", i)
@@ -765,7 +823,7 @@ class _Parser:
             out.items.extend((key, value))
         return stop
 
-    def flow_node(self, i: int, n: int, keyed: bool) -> tuple[YNode, bool, bool]:
+    def flow_node(self, i: int, n: int, keyed: bool) -> Step:
         """A flow node at ``i``: (node, spans lines, JSON-like (quoted or a collection)); sets ``stop`` after it."""
         s = self.s
         tag, anchor, j = self.props(i, True)
@@ -773,9 +831,8 @@ class _Parser:
         if c in "[{":
             if tag == "!":
                 self.fail(i, "the ! tag applies only to a scalar")
-            flow = self.flow(j, n)
+            flow = self.complete((yield self.flow(j, n)), anchor)
             flow.tag = tag
-            flow.anchor = anchor
             return flow, False, True
         if c in "\"'":
             value, after, multiline = self.quoted(j, n)
@@ -786,7 +843,7 @@ class _Parser:
                 self.fail(i, "an alias cannot have a tag or anchor")
             name, after = self.alias(j, True)
             self.stop = after
-            return YNode("alias", j, value=name), False, False
+            return self.alias_node(j, name), False, False
         if c == "-" and (self.sep(j + 1) or s[j + 1] in ",]}"):
             self.fail(j, "a flow entry cannot be a lone -; quote it")
         if c in "|>":

@@ -792,3 +792,25 @@ def test_jsonl_read_requires_an_object_event_and_a_safe_integer_seq(tmp_path: Pa
     seqs = [r["seq"] for r in store.read(key)[0]]
     assert seqs == [0, 3, 4, 9007199254740991]
     assert all(type(s) is int for s in seqs)
+
+
+def test_a_recovery_segment_is_marked_and_the_attribute_keys_are_pinned() -> None:
+    from viewportai.core.store import SEGMENT_ATTRIBUTES
+
+    assert dict(SEGMENT_ATTRIBUTES) == {
+        "host_name": "host.name",
+        "process_pid": "process.pid",
+        "workflow_id": "viewport.durable.workflow_id",
+        "step_id": "viewport.durable.step_id",
+        "recovery": "viewport.durable.recovery",
+    }
+    store = memory()
+    for episode in ("ep_1", "ep_1", "ep_2"):
+        with durable_trace(store=store, trajectory_id="trj_r", episode_id=episode, attributes={"host.name": "h"}):
+            pass
+    segments = [r for r in store.read({"trajectory_id": "trj_r"})[0] if r["kind"] == "segment"]
+    assert [s["attributes"] for s in segments] == [
+        {"host.name": "h"},
+        {"host.name": "h", "viewport.durable.recovery": True},
+        {"host.name": "h"},
+    ]

@@ -22,11 +22,11 @@ def _issue(text: str) -> Any:
 
 
 def test_bom_is_allowed_only_at_the_start() -> None:
-    assert load_yaml("﻿a: 1\n").value == {"a": 1}
-    i = _issue("a: 1\n﻿b: 2\n")
+    assert load_yaml("\ufeffa: 1\n").value == {"a": 1}
+    i = _issue("a: 1\n\ufeffb: 2\n")
     assert (i.code, i.line, i.column) == ("yaml_syntax", 2, 1)
     assert "byte order mark" in i.message
-    assert _issue("a: ﻿1\n").column == 4
+    assert _issue("a: \ufeff1\n").column == 4
 
 
 def test_a_missing_final_newline_is_added() -> None:
@@ -39,8 +39,8 @@ def test_a_missing_final_newline_is_added() -> None:
 
 def test_compact_block_nesting_is_capped() -> None:
     assert load_yaml("- " * 10 + "x\n").value is not None
-    i = _issue("a: 1\n" + "- " * (MAX_DEPTH + 1) + "x\n")
-    assert (i.code, i.line, i.column) == ("nesting_limit", 2, 1)
+    i = _issue("a:\n" + "- " * (MAX_DEPTH + 1) + "x\n")
+    assert (i.code, i.line, i.column) == ("nesting_limit", 2, 2 * MAX_DEPTH - 1)  # at the dash past the cap
     assert _issue("  " + "- " * (MAX_DEPTH + 1) + "x").code == "nesting_limit"
 
 

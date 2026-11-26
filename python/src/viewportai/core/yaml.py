@@ -19,15 +19,14 @@ from __future__ import annotations
 import bisect
 import math
 import re
-import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from types import FrameType
 from typing import Any, Final, Generic, Literal, NoReturn, TypeVar
 
 from ._errors import SpecError, SpecIssue
 from ._json import MAX_SAFE_INTEGER, quote
 from ._path import PathSegment, format_path
+from ._steps import Step, run
 from ._yaml_parse import MAX_DEPTH, MAX_SCALAR_LENGTH, YamlParseError, YNode, parse_yaml
 
 __all__ = [
@@ -66,10 +65,34 @@ class SourcePosition:
     column: int
 
 
-@dataclass(frozen=True, slots=True)
-class _Location:
+@dataclass(slots=True)
+class _Loc:
+    """Where a value (and its key) was written, and its children's locations."""
+
     value: SourcePosition
     key: SourcePosition | None = None
+    children: dict[PathSegment, _Loc] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _Link:
+    """A path as a chain from the node up to the root, spelled out only when an issue needs it."""
+
+    parent: _Link | None
+    seg: PathSegment
+
+
+def _path_of(link: _Link | None) -> list[PathSegment]:
+    out: list[PathSegment] = []
+    while link is not None:
+        out.append(link.seg)
+        link = link.parent
+    out.reverse()
+    return out
+
+
+def _where(link: _Link | None) -> str:
+    return format_path(_path_of(link))
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,11 +104,15 @@ class YamlDocument(Generic[T]):
 
     value: T
     file: str | None = None
-    _locations: dict[str, _Location] = field(default_factory=dict[str, _Location], repr=False, compare=False)
+    _located: _Loc | None = field(default=None, repr=False, compare=False)
 
     def locate(self, path: Sequence[PathSegment], part: Literal["key", "value"] = "value") -> SourcePosition | None:
         """Where the value (or, with ``part="key"``, its mapping key) at ``path`` was written."""
-        loc = self._locations.get(format_path(path))
+        loc = self._located
+        for seg in path:
+            if loc is None or loc.children is None:
+                return None
+            loc = loc.children.get(seg)
         if loc is None:
             return None
         return (loc.key or loc.value) if part == "key" else loc.value
@@ -133,50 +160,30 @@ def load_yaml(text: str, *, file: str | None = None) -> YamlDocument[Any]:
         index, code, message = early
         where = pos(index)
         fail(SpecIssue(path="", code=code, message=message, line=where.line, column=where.column))
-    # The parser and the converter recurse at most four frames per nesting level, so MAX_DEPTH levels always fit on
-    # top of the caller's stack: the limit is raised for this call only (never lowered) and restored after it, so a
-    # document never fails here for a reason TypeScript does not have.
-    limit = sys.getrecursionlimit()
-    needed = _stack_depth() + 4 * MAX_DEPTH + 200
-    if needed > limit:
-        sys.setrecursionlimit(needed)
+    # The parser and the converter nest through generators on an explicit stack (``_steps``), never through Python
+    # recursion, so MAX_DEPTH levels load whatever the caller's stack depth or the interpreter's recursion limit.
     try:
-        try:
-            root = parse_yaml(text)
-        except YamlParseError as err:
-            where = pos(err.index)
-            fail(SpecIssue(path="", code=err.code, message=err.message, line=where.line, column=where.column))
-        converter = _Converter(pos)
-        try:
-            value = converter.convert(root, [], None) if root is not None else None
-        except _Fail as err:
-            fail(err.issue)
-    finally:
-        if needed > limit:
-            sys.setrecursionlimit(limit)
-    return YamlDocument(value=value, file=file, _locations=converter.locations)
-
-
-def _stack_depth() -> int:
-    frame: FrameType | None = sys._getframe()  # pyright: ignore[reportPrivateUsage]  # the cheap way to measure the stack
-    depth = 0
-    while frame is not None:
-        depth += 1
-        frame = frame.f_back
-    return depth
+        root = parse_yaml(text)
+    except YamlParseError as err:
+        where = pos(err.index)
+        fail(SpecIssue(path="", code=err.code, message=err.message, line=where.line, column=where.column))
+    converter = _Converter(pos)
+    try:
+        value = run(converter.convert(root, None, converter.located, None, 0)) if root is not None else None
+    except _Fail as err:
+        fail(err.issue)
+    return YamlDocument(value=value, file=file, _located=converter.located if root is not None else None)
 
 
 # YAML 1.2 c-printable minus the characters parsers treat differently as line breaks (U+0085, U+2028, U+2029), and
 # minus any carriage return left after CRLF became LF.
 _UNSAFE: Final = re.compile("[^\t\n\x20-\x7e\xa0-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]|[\u2028\u2029]")
-_COMPACT: Final = re.compile(r"^(?: *-(?= ))+", re.M)
 
 
 def _prescan(text: str) -> tuple[int, str, str] | None:
     """Checks before parsing, identical in TypeScript (``prescan``): characters outside the allowed set, a byte order
-    mark anywhere (one leading one was already dropped), a tab anywhere (write ``\\t`` in a double-quoted value),
-    and nesting past MAX_DEPTH counted cheaply on the raw text (every bracket, and the ``-`` indicators opening a
-    line)."""
+    mark anywhere (one leading one was already dropped), and a tab anywhere (write ``\\t`` in a double-quoted value).
+    The parser itself caps nesting at MAX_DEPTH."""
     bad = _UNSAFE.search(text)
     if bad is not None:
         return (
@@ -190,74 +197,44 @@ def _prescan(text: str) -> tuple[int, str, str] | None:
     tab = text.find("\t")
     if tab >= 0:
         return tab, "yaml_syntax", 'tabs are not allowed; use spaces, or write "\\t" in a double-quoted value'
-    for m in _COMPACT.finditer(text):
-        if m.group().count("-") > MAX_DEPTH:
-            return m.start(), "nesting_limit", f"nesting deeper than {MAX_DEPTH} levels"
-    depth = 0
-    for i, c in enumerate(text):
-        if c in "[{":
-            depth += 1
-            if depth > MAX_DEPTH:
-                return i, "nesting_limit", f"nesting deeper than {MAX_DEPTH} levels"
-        elif c in "]}" and depth > 0:
-            depth -= 1
     return None
 
 
 class _Converter:
+    """Paths are linked from the node up and spelled out only for an issue, and locations form a tree that ``locate``
+    walks, so a long key or deep nesting costs linear time and memory, never path length times node count."""
+
     def __init__(self, pos: Callable[[int], SourcePosition]) -> None:
         self.pos = pos
-        self.locations: dict[str, _Location] = {}
-        self.anchors: dict[str, YNode] = {}
-        self.expanding: set[str] = set()
+        self.located = _Loc(SourcePosition(1, 1))
+        self.expanding: set[int] = set()
         self.aliased = 0
 
-    def convert(self, node: YNode, path: list[PathSegment], alias: SourcePosition | None, depth: int = 0) -> object:
+    def convert(self, node: YNode, link: _Link | None, loc: _Loc, alias: SourcePosition | None, depth: int) -> Step:
         here = alias or self.pos(node.at)
-        where = format_path(path)
+        loc.value = here
         if node.kind in ("map", "seq") and depth >= MAX_DEPTH:
-            raise _Fail(_issue(where, "nesting_limit", f"nesting deeper than {MAX_DEPTH} levels", here))
-        loc = self.locations.get(where)
-        self.locations[where] = _Location(here, loc.key) if loc is not None and loc.key is not None else _Location(here)
+            raise _Fail(_issue(_where(link), "nesting_limit", f"nesting deeper than {MAX_DEPTH} levels", here))
         if alias is not None:
             self.aliased += 1
             if self.aliased > MAX_ALIAS_NODES:
-                raise _Fail(_issue(where, "alias_limit", f"aliases expand to more than {MAX_ALIAS_NODES} nodes", here))
+                message = f"aliases expand to more than {MAX_ALIAS_NODES} nodes"
+                raise _Fail(_issue(_where(link), "alias_limit", message, here))
         if node.kind == "alias":
-            name = node.value
-            target = self.anchors.get(name)
+            target = node.target
+            if node.recursive or (target is not None and id(target) in self.expanding):
+                message = f"alias *{node.value} refers to a node that contains it"
+                raise _Fail(_issue(_where(link), "alias_recursive", message, here))
             if target is None:
-                raise _Fail(_issue(where, "yaml_syntax", f"unknown alias *{name}", here))
-            if name in self.expanding:
-                raise _Fail(_issue(where, "alias_recursive", f"alias *{name} refers to a node that contains it", here))
-            self.expanding.add(name)
+                raise _Fail(_issue(_where(link), "yaml_syntax", f"unknown alias *{node.value}", here))
+            self.expanding.add(id(target))
             try:
-                return self.convert(target, path, here, depth)
+                return (yield self.convert(target, link, loc, here, depth))
             finally:
-                self.expanding.discard(name)
-        if node.anchor and alias is None:
-            self.anchors[node.anchor] = node
-        if node.anchor and node.kind in ("map", "seq") and alias is None:
-            self.expanding.add(node.anchor)
-            try:
-                return self._collection(node, path, alias=alias, depth=depth, here=here, where=where)
-            finally:
-                self.expanding.discard(node.anchor)
-        return self._collection(node, path, alias=alias, depth=depth, here=here, where=where)
-
-    def _collection(
-        self,
-        node: YNode,
-        path: list[PathSegment],
-        *,
-        alias: SourcePosition | None,
-        depth: int,
-        here: SourcePosition,
-        where: str,
-    ) -> object:
+                self.expanding.discard(id(target))
         if node.kind == "map":
             if node.tag is not None and node.tag != f"{_TAG}map":
-                raise _unsupported_tag(node.tag, where, here)
+                raise _unsupported_tag(node.tag, _where(link), here)
             out: dict[str, object] = {}
             seen: dict[str, SourcePosition] = {}
             pairs = node.items
@@ -265,41 +242,37 @@ class _Converter:
                 k = pairs[i]
                 kpos = alias or self.pos(k.at)
                 if k.kind != "scalar":
-                    raise _Fail(_issue(where, "complex_key", "keys must be scalars", kpos))
+                    raise _Fail(_issue(_where(link), "complex_key", "keys must be scalars", kpos))
                 key = k.value
                 if key == "" and k.plain:
-                    raise _Fail(_issue(where, "yaml_syntax", "a key cannot be empty", kpos))
-                child = [*path, key]
+                    raise _Fail(_issue(_where(link), "yaml_syntax", "a key cannot be empty", kpos))
+                child = _Link(link, key)
                 if (k.plain and key == "<<" and k.tag is None) or k.tag == f"{_TAG}merge":
-                    raise _Fail(
-                        _issue(
-                            format_path(child),
-                            "merge_key",
-                            "merge keys (<<) are not supported; repeat the fields or use an alias",
-                            kpos,
-                        )
-                    )
+                    message = "merge keys (<<) are not supported; repeat the fields or use an alias"
+                    raise _Fail(_issue(_where(child), "merge_key", message, kpos))
                 first = seen.get(key)
                 if first is not None:
-                    raise _Fail(
-                        _issue(
-                            format_path(child),
-                            "duplicate_key",
-                            f"duplicate key {quote(key)} (first at line {first.line})",
-                            kpos,
-                        )
-                    )
+                    message = f"duplicate key {quote(key)} (first at line {first.line})"
+                    raise _Fail(_issue(_where(child), "duplicate_key", message, kpos))
                 seen[key] = kpos
-                self.locations[format_path(child)] = _Location(kpos, kpos)
-                if k.anchor and alias is None:
-                    self.anchors[k.anchor] = k
-                out[key] = self.convert(pairs[i + 1], child, alias, depth + 1)
+                at = _Loc(kpos, kpos)
+                if loc.children is None:
+                    loc.children = {}
+                loc.children[key] = at
+                out[key] = yield self.convert(pairs[i + 1], child, at, alias, depth + 1)
             return out
         if node.kind == "seq":
             if node.tag is not None and node.tag != f"{_TAG}seq":
-                raise _unsupported_tag(node.tag, where, here)
-            return [self.convert(item, [*path, i], alias, depth + 1) for i, item in enumerate(node.items)]
-        return _scalar(node, where, here)
+                raise _unsupported_tag(node.tag, _where(link), here)
+            items: list[object] = []
+            for i, item in enumerate(node.items):
+                at = _Loc(here)
+                if loc.children is None:
+                    loc.children = {}
+                loc.children[i] = at
+                items.append((yield self.convert(item, _Link(link, i), at, alias, depth + 1)))
+            return items
+        return _scalar(node, lambda: _where(link), here)
 
 
 def _issue(path: str, code: str, message: str, at: SourcePosition) -> SpecIssue:
@@ -311,12 +284,12 @@ def _unsupported_tag(tag: str, path: str, at: SourcePosition) -> _Fail:
     return _Fail(_issue(path, "unsupported_tag", f"unsupported tag {shown}", at))
 
 
-def _scalar(node: YNode, where: str, at: SourcePosition) -> object:
+def _scalar(node: YNode, where: Callable[[], str], at: SourcePosition) -> object:
     text = node.value
     tag = node.tag
 
     def unsafe() -> _Fail:
-        return _Fail(_issue(where, "unsafe_integer", "integer outside +/-(2^53 - 1); quote it as a string", at))
+        return _Fail(_issue(where(), "unsafe_integer", "integer outside +/-(2^53 - 1); quote it as a string", at))
 
     def number(n: float) -> int | float:
         if isinstance(n, float) and n.is_integer() and abs(n) > MAX_SAFE_INTEGER:
@@ -341,14 +314,14 @@ def _scalar(node: YNode, where: str, at: SourcePosition) -> object:
         if _FLOAT.fullmatch(text):
             value = float(text)
             if math.isinf(value):
-                raise _Fail(_issue(where, "not_json", f"{text} is not representable in JSON", at))
+                raise _Fail(_issue(where(), "not_json", f"{text} is not representable in JSON", at))
             return number(int(value) if value.is_integer() and abs(value) <= MAX_SAFE_INTEGER else value)
         if _SPECIAL.fullmatch(text):
-            raise _Fail(_issue(where, "not_json", f"{text} is not representable in JSON", at))
+            raise _Fail(_issue(where(), "not_json", f"{text} is not representable in JSON", at))
         return None
 
     def mismatch(kind: str) -> _Fail:
-        return _Fail(_issue(where, "tag_mismatch", f"{quote(text)} is not a valid !!{kind}", at))
+        return _Fail(_issue(where(), "tag_mismatch", f"{quote(text)} is not a valid !!{kind}", at))
 
     if tag is None:
         if not node.plain:
@@ -384,7 +357,7 @@ def _scalar(node: YNode, where: str, at: SourcePosition) -> object:
         if n is None:
             raise mismatch("float")
         return n
-    raise _unsupported_tag(tag, where, at)
+    raise _unsupported_tag(tag, where(), at)
 
 
 def _checked(n: int, unsafe: Callable[[], _Fail]) -> int:

@@ -38,9 +38,16 @@ Both packages (`@viewportai/core` and `viewport-core`) are versioned in lockstep
   caller sent (Python no longer masks it as `"**********"`, which let an approval for one value redeem for any).
   Every recorded `tool_call` event, start and final, holds `[redacted hmac:<first 12 hex of HMAC-SHA256(tenant key,
   value)>]` instead, the marker HITL shows approvers. One master key for all packages, `VIEWPORT_REDACT_KEY`
-  (default random per process), and one derivation, HMAC-SHA256(master, "viewport.redact:" + tag): new exports
+  (`openssl rand -hex 32` pasted as it is works; default random per process), and one derivation, HMAC-SHA256(master, "viewport.redact:" + tag): new exports
   `decodeRedactKey`, `deriveRedactKey`, `redactionMarker`, `maskSecrets`, `redactionKey` (Python
   snake_case, from `viewportai.core`), error code `core.redact_key_invalid`, vectors in `spec/conformance/secrets/`.
+- Tool servers: `withToolServer` / `tool_server` answer tool calls inside the recording span and every middleware
+  (Evals replay); served calls carry `viewport.tool.served` (`SPAN_ATTRIBUTES`), errors are recorded verbatim, and
+  the first use outside a test runner warns once. Vectors in `spec/conformance/tool-server/`.
+- Store: `SEGMENT_ATTRIBUTES` pins `host.name`, `process.pid`, `viewport.durable.workflow_id`,
+  `viewport.durable.step_id` and `viewport.durable.recovery`; `durableTrace` marks recovery segments.
+- RE2 and glob errors read the same in both languages (re2js's wording), and a duplicate capture group name is
+  refused in Python too.
 - Tools: a transforming validator runs once per call. Args a middleware passes on that are canonically equal to the
   call's validated args go straight to the tool; different args are validated as input.
 - Durable store: records nested deeper than 256, or holding an integer past the double range, are skipped in both

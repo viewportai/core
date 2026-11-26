@@ -38,6 +38,14 @@ describe("shared redaction keys (core and HITL, both languages)", () => {
       expect(err).toBeInstanceOf(ViewportError);
       expect([(err as ViewportError).code, (err as ViewportError).message]).toEqual([c.code, c.message]);
     });
+  it("decodes generated keys every time (`openssl rand -hex 32` or `-base64 32`, pasted bare)", () => {
+    for (let i = 0; i < 1000; i++) {
+      const bytes = new Uint8Array(32);
+      crypto.getRandomValues(bytes);
+      expect(decodeRedactKey(_keyHex(bytes))).toHaveLength(32);
+      expect(decodeRedactKey(btoa(String.fromCharCode(...bytes)))).toHaveLength(32);
+    }
+  });
   it("derives tenant keys and markers", () => {
     for (const c of keys.derive) expect(_keyHex(deriveRedactKey(decodeRedactKey(c.master), c.tenant))).toBe(c.key_hex);
     for (const c of keys.markers) expect(redactionMarker(c.value, deriveRedactKey(decodeRedactKey(c.master), c.tenant))).toBe(c.marker);

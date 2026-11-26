@@ -34,32 +34,61 @@ _MAX_DEPTH: Final = 256
 _REF: Final = re.compile(r"#/(?:\$defs|definitions)/(.+)")
 _HEX: Final = re.compile(r"(?:[0-9a-fA-F]{2})+")
 _BASE64: Final = re.compile(r"[A-Za-z0-9+/]*={0,2}")
+_SURROGATE: Final = re.compile("[\ud800-\udfff]")
 _process_key: bytes | None = None
 
 
+def _utf8(text: str) -> bytes:
+    """UTF-8 as TypeScript's TextEncoder writes it: a lone surrogate becomes U+FFFD."""
+    return _SURROGATE.sub("\ufffd", text).encode("utf-8")
+
+
 def _invalid(why: str) -> ViewportError:
-    return ViewportError("core.redact_key_invalid", f"redaction key: {why}")
+    return ViewportError("core.redact_key_invalid", f"redaction key: {why}; generate one with: openssl rand -hex 32")
+
+
+def _base64_bytes(text: str) -> bytes | None:
+    """Canonical padded standard base64 (it re-encodes to the same text), decoded; else None."""
+    if _BASE64.fullmatch(text) is None or len(text) % 4 != 0:
+        return None
+    try:
+        raw = base64.b64decode(text, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    return raw if base64.b64encode(raw).decode("ascii") == text else None
 
 
 def decode_redact_key(text: str) -> bytes:
-    """A master redaction key from its text: ``hex:`` and an even number of hex digits, ``base64:`` and canonical
-    padded standard base64, else the text's UTF-8. At least 32 bytes with at least 16 distinct byte values."""
+    """A master redaction key from its text, identical in TypeScript (``decodeRedactKey``):
+
+    - ``hex:`` and an even number of hex digits, or ``base64:`` and canonical padded standard base64 (prefixes win);
+    - unprefixed, at least 64 hex digits (what ``openssl rand -hex 32`` prints) are hex, and canonical base64 of at
+      least 32 bytes (``openssl rand -base64 32``) is base64;
+    - anything else is the text's UTF-8, at least 32 bytes with at least 10 distinct byte values.
+
+    Decoded keys need at least 32 bytes with at least 16 distinct byte values (random keys always have them)."""
+    key: bytes | None = None
     if text.startswith("hex:"):
         if _HEX.fullmatch(text[4:]) is None:
             raise _invalid("hex: needs an even number of hex digits")
         key = bytes.fromhex(text[4:])
     elif text.startswith("base64:"):
-        b64 = text[7:]
-        if _BASE64.fullmatch(b64) is None or len(b64) % 4 != 0:
-            raise _invalid("base64: is not valid base64")
-        try:
-            key = base64.b64decode(b64, validate=True)
-        except (binascii.Error, ValueError) as err:
-            raise _invalid("base64: is not valid base64") from err
-        if base64.b64encode(key).decode("ascii") != b64:
-            raise _invalid("base64: must be canonical padded standard base64")
+        key = _base64_bytes(text[7:])
+        if key is None:
+            raise _invalid("base64: needs canonical padded standard base64")
+    elif len(text) >= 64 and _HEX.fullmatch(text) is not None:
+        key = bytes.fromhex(text)
     else:
-        key = text.encode("utf-8")
+        b64 = _base64_bytes(text)
+        if b64 is not None and len(b64) >= 32:
+            key = b64
+    if key is None:
+        utf8 = _utf8(text)
+        if len(utf8) < 32:
+            raise _invalid("needs at least 32 bytes")
+        if len(set(utf8)) < 10:
+            raise _invalid("text needs at least 10 distinct characters")
+        return utf8
     if len(key) < 32:
         raise _invalid("needs at least 32 bytes")
     if len(set(key)) < 16:
@@ -70,7 +99,7 @@ def decode_redact_key(text: str) -> bytes:
 def derive_redact_key(master: bytes | str, tenant: str | None = None) -> bytes:
     """A tenant's redaction key: HMAC-SHA256(master, "viewport.redact:" + ("t:" + tenant, or "none"))."""
     tag = "none" if tenant is None else f"t:{tenant}"
-    raw = master.encode("utf-8") if isinstance(master, str) else master
+    raw = _utf8(master) if isinstance(master, str) else master
     return hmac.new(raw, f"viewport.redact:{tag}".encode(), hashlib.sha256).digest()
 
 
@@ -88,8 +117,8 @@ def redaction_key() -> bytes:
 def redaction_marker(value: object, key: bytes | str) -> str:
     """The marker for one secret value: strings as their UTF-8, anything else as its JCS (RFC 8785) text."""
     text = value if isinstance(value, str) else jcs(value)
-    raw = key.encode("utf-8") if isinstance(key, str) else key
-    return f"[redacted hmac:{hmac.new(raw, text.encode('utf-8'), hashlib.sha256).hexdigest()[:12]}]"
+    raw = _utf8(key) if isinstance(key, str) else key
+    return f"[redacted hmac:{hmac.new(raw, _utf8(text), hashlib.sha256).hexdigest()[:12]}]"
 
 
 def mask_secrets(schema: object, value: object, key: bytes | str) -> object:

@@ -45,3 +45,12 @@ def test_derive_and_markers() -> None:
     for c in _KEYS["markers"]:
         key = derive_redact_key(decode_redact_key(c["master"]), c["tenant"])
         assert redaction_marker(c["value"], key) == c["marker"]
+
+
+def test_generated_keys_always_decode() -> None:
+    import base64
+    import secrets
+
+    for _ in range(1000):
+        assert len(decode_redact_key(secrets.token_hex(32))) == 32  # `openssl rand -hex 32`, pasted bare
+        assert len(decode_redact_key(base64.b64encode(secrets.token_bytes(32)).decode())) == 32  # `-base64 32`

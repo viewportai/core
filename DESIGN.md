@@ -243,46 +243,37 @@ LLM judges (Test owns them), pricing tables (Test), policies and approvals (HITL
 3. String operators (`contains`, `regex`, `starts_with`...) apply to strings only and never stringify other values.
 4. "Integers beyond +/-2^53": enforced for any integral number (so `1e300` is rejected in both languages, since JS
    cannot tell it from an integer). The YAML loader applies the same rule to every integer it reads.
-5. YAML: keys are always strings (the key's text; `1: a` gives `"1"`), complex keys, custom tags, `.inf`/`.nan`
-   and multiple documents are load errors. Merge keys are rejected when written as a plain `<<` key.
-   Before parsing, both loaders refuse the input the two parsers would read differently, scanning the raw text
-   without guessing where quoted values start: a tab anywhere (authoring note: write `\t` in a double-quoted value,
-   `"a\tb"`), a carriage return not followed by a line feed (CRLF files are fine), characters outside YAML 1.2
-   c-printable plus U+0085, U+2028 and U+2029, and flow nesting deeper than 256 counting every bracket. All are
-   `core.yaml_invalid` with a line and column. First, one leading byte order mark is dropped, CRLF becomes LF and a
-   missing final line break is added; positions are in that text. A byte order mark anywhere else is refused, and
-   compact block nesting (`- - - x`) is capped at 256 too.
-   After parsing, each loader refuses the malformed shapes one parser loads and the other refuses, so a document
-   never loads in only one language. It checks its own parser's tokens, with quoted values, block scalar bodies and
-   comments blanked, so prose inside a value never trips a rule, and every rule is a linear-time regex. Refused: `%`
-   directives, verbatim tags (`!<...>`), tags other than `!!name`, `!name` or a bare `!` on a scalar, tags and lone
-   anchors on a line of their own, flow collections as keys, explicit (`? `) and empty keys, keys spanning lines, a
-   value or flow entry starting with `?` or `:`, a lone `-` flow entry or value, `:` directly before `]`, `}` or
-   `,`, a plain key glued to `[` or `{` (`a:[x]`), a quoted key glued to its value inside a flow sequence (`["a":1]`),
-   `#` touching a token, a quote the parser closed early, an escaped line break before a blank line in double
-   quotes, quoted or flow continuation lines not indented past their block, a block scalar as the whole document,
-   off its key's line, with indentation indicators (`|2`) or with a leading whitespace-only line, and `...` with no
-   document. JSON-style flow (`{"a":[1,2]}`) loads. Authoring note: quote any unquoted value these rules refuse.
-   Technical calls (coordinator, 2026-11-25): `? key` explicit keys are refused (so `? [1, 2]` reports `explicit
-   keys`, not `complex_key`), and so is unquoted unusual punctuation, with "quote it".
-   An unclosed `[` or `{` is reported where it opens ("unclosed [; add the matching ]"), identically in both, by a
-   best-effort scan that runs only after the parser has refused the document.
-   Every documented case, plus each class a differential fuzz of both loaders found, is pinned in
-   `spec/conformance/yaml/strict.json`. On the final rules the fuzz found zero disagreements over 800,000 random
-   documents (500,000 LF, 100,000 CRLF, 100,000 with a byte order mark, 100,000 weighted to review findings).
-   Known over-refusals (valid YAML both refuse, quote the value to fix): a block scalar whose first line holds only
-   spaces (`a: |` then a line of spaces), `, :` and `,#` inside an unquoted value (`Thanks, :)`, `ops,#eng`).
-   Known limit (v0.1): TS (`yaml`) and Python (`ruamel.yaml`) are still different parsers, so error messages and
-   positions can differ for invalid input (the vectors pin the code there, and the message where both agree).
-   v0.2 plan: one Viewport YAML subset parser, implemented identically in TS and Python from one grammar, so
-   acceptance is identical by construction; each library stays only as a cross-check oracle in tests. The subset:
-   block mappings and sequences, JSON-compatible flow collections, single- and double-quoted scalars, plain scalars
-   with today's punctuation rules, literal and folded block scalars, `&anchor`/`*alias` on scalars and collections
-   (today's alias limit and recursion refusal, aliases as copies), and only the core-schema tags (`!!str`, `!!int`,
-   `!!float`, `!!bool`, `!!null`, `!!map`, `!!seq`, plus the bare `!` on a scalar that a vector pins), with
-   `unsupported_tag` for any other. No directives or explicit keys. It must pass every existing vector unchanged and
-   the differential fuzz harness (technical call, coordinator, 2026-11-25). Trigger: a new high or critical TS/Python
-   value disagreement in the closing review pulls it into v0.1.
+5. YAML: one parser for the Viewport YAML subset, written line for line in TS (`ts/src/yaml/parse.ts`) and Python
+   (`_yaml_parse.py`), so a document loads to the same value in both or is refused by both, with the same issue (pulled
+   into v0.1 when the closing review of the two-library design found new value disagreements; technical call,
+   coordinator, 2026-11-25). Neither package has a YAML library at runtime; `yaml` and `ruamel.yaml` are test-only
+   oracles in the differential harness (`make yaml-differential`).
+   - The subset: block mappings and sequences (compact and indentless forms), JSON-compatible flow collections,
+     plain, single- and double-quoted scalars, literal and folded block scalars, `&anchor`/`*alias` (an alias expands
+     to the latest anchor of that name before it in the document, as copies, capped at 10,000 aliased nodes; one
+     inside its own anchor is `alias_recursive`), and the core-schema tags (`!!str`, `!!int`, `!!float`, `!!bool`,
+     `!!null`, `!!map`, `!!seq`, a bare `!` on a scalar; any other tag is `unsupported_tag`). Keys are always strings
+     (the key's text; `1: a` gives `"1"`). Out: directives, explicit keys (`?` in any key position), complex keys,
+     multiple documents, verbatim tags, block indentation indicators (`|2`), merge keys (`<<`), `.inf`/`.nan`.
+   - Normalized first: one leading BOM dropped, CRLF read as LF, a final line break added; positions are in that text.
+     Refused before parsing: any other BOM, any other carriage return, tabs (write `\t` in a double-quoted value), and
+     characters outside YAML 1.2 c-printable plus U+0085, U+2028, U+2029.
+   - Bounded by construction: one linear pass with no backtracking, nesting at most 256 levels (block and flow
+     together), documents at most 2,097,152 and values at most 1,048,576 code points (`size_limit`). Python nests on an
+     explicit stack (generators and a trampoline), never on the interpreter's recursion limit; TS recurses about three
+     frames per level and maps a stack overflow to `nesting_limit` (at the default stack 256 levels load with room to
+     spare; a caller that has nearly exhausted the stack can see `nesting_limit` on a shallow document). The converter spells out a path only for an issue
+     and keeps locations as a tree, so cost is linear in the document whatever the key length or depth.
+   - Punctuation: an unquoted value may not start with `?`, `:`, `%`, `@`, a backtick, `,`, `]` or `}`, a flow entry
+     may not be a lone `-`, and a `:` in a flow collection needs a space after it unless the key is quoted ("quote
+     it"). A tag must have its value on the same line, so `!!map` and `!!seq` apply to flow collections; an anchor may
+     end a key's or dash's line (`base: &b` then the mapping) but not sit alone on a line. `--- value` on the marker
+     line and `---` followed only by `...` are refused. An alias is never a key: `{*a : 2}` is `complex_key`, also when
+   the anchor names a scalar (both libraries would load it as the scalar's text).
+   - Verified: every conformance vector, and 250,000 fuzzed documents with zero TS/Python differences, zero loads that
+     both libraries refuse, and zero values that differ where both libraries agree. Known difference from a library
+     reading: object key order, since a JS object lists integer-like keys first (`{"2": .., "b": ..}`); values are
+     equal and JSON object order carries no meaning.
 6. Events are ordered by completion; the `agent`-first ordering in the 2.3 example is illustrative. `model_call`
    and `agent` events may carry `error` (ErrorInfo), additive to 2.3.
 7. `trajectory/v1` requires only `events`; everything else is optional so hand-written fixtures stay small. Writers
@@ -339,6 +330,11 @@ whole = read_trajectory(store, "trj_booking_42", tenant="acme")
   `SeededIds(jcs([tenant, trajectoryId, episodeId]))` unless `ids` is given (`episodeId` is required) (the body must be deterministic, as durable
   runtimes already require), runs `fn`, and closes. `durableStep(key, fn)` runs `fn` under `SeededIds(jcs([tenant, key]))` and
   awaits the sink's `flush()` before returning, the rule that makes records durable before a step checkpoints.
+- **Segment attributes (evals, Console).** Pinned keys, `SEGMENT_ATTRIBUTES` in both languages: `host.name` and
+  `process.pid` (OTel resource conventions), `viewport.durable.workflow_id`, `viewport.durable.step_id`,
+  `viewport.durable.recovery`. `durableTrace` sets only `recovery` (true when the store already holds a segment of the
+  same episode), because it is the only one core knows deterministically; hosts and runtime adapters set the rest on
+  `attributes`. Setting host and pid by default would make recorded segments differ run to run.
 - **Ordering and dedupe (one rule for the recorder, the reader and Console).** Records order by (segment
   `ordinal`, `started_at`, `seq`), the ordinal being how many segments the log held when the segment opened. Events dedupe by `id`; the last finish wins at its own position (so completion order holds).
   Events key by (id, type, tool_name, call_id): the same id for a different operation is its own entry with a
@@ -397,6 +393,35 @@ whole = read_trajectory(store, "trj_booking_42", tenant="acme")
   `durableStep` then cannot collide with the body), `readTrajectory(..., { attempts: "all" })`, a `sqlite()`
   store, the `trajectory-record/v1` JSON Schema and reference Postgres DDL in `spec/store/`, and a worked DBOS
   example in CI (the acceptance test today uses a DBOS-like fixture, not DBOS itself).
+
+## Tool server (Evals replay, `replay.tools: recorded`; approved and built)
+
+Evals replays a production run by serving every tool the result production recorded (Evals DESIGN 20.3). Sinks only
+observe, and an Evals middleware only reaches tools Evals itself wraps, so core needs one scope-level hook.
+
+- **API.** TS: `withToolServer(server, fn)`, `type ToolServer = (call: ToolServerCall) => ToolServed | undefined |
+  Promise<ToolServed | undefined>`, `ToolServerCall = { tool_name, args, call_id?, tenant? }`, `ToolServed =
+  { result: unknown } | { error: ErrorInfo }`. Python: `with tool_server(server):` / `async with`, the same call as a
+  dict, returning a dict or `None` (sync or async). Exported from the main entry, about 300 bytes.
+- **Where.** Consulted in the innermost tool body: after argument validation, inside every middleware and inside the
+  recording span, exactly where `execute` would run. HITL gates still decide first, and a served call records as an
+  ordinary `tool_call` (same id, parent, `call_id`, masked args). `undefined` / `None` runs the tool as usual.
+- **Scope.** Ambient like the sink (`AsyncLocalStorage`, `contextvars`). Nested servers: the innermost one answers,
+  outer ones are not asked (a test can override part of a replay by serving `undefined` only where it wants the real
+  tool, so composition stays the caller's choice).
+- **Errors.** `{ error: ErrorInfo }` raises a `ViewportError` subclass carrying that `ErrorInfo`, and the recorder
+  writes it back verbatim, so a replayed failure records byte for byte like the original. A server that throws is a
+  tool failure, recorded as one.
+- **Covered tools.** Every tool core records: `defineTool` / `@tool`, `Tool(...)`, `wrapTool` / `wrap_tool` (adapter
+  and MCP tools included). A tool core never sees cannot be served; that is the adapter's job to wrap.
+- **Visible, not compared.** A served call's final `tool_call` carries the span attribute `viewport.tool.served: true`
+  (`SPAN_ATTRIBUTES.tool_served`), never anything in `args` or `result`, so replay comparisons stay identical while
+  Console, the evals viewer or Langfuse show the call never ran for real.
+- **No silent production use.** Outside a test runner (Vitest, Jest, `NODE_ENV=test`, pytest) the first server in a
+  process warns once; `{ warn: false }` / `warn=False` acknowledges it.
+- **Conformance.** `spec/conformance/tool-server/serve.json`, run by both languages: served and executed calls record
+  identically apart from the attribute; a served error is verbatim; `null` runs the tool; the innermost server
+  answers; a gate that denies first means the server is never asked.
 
 ## Amendments
 

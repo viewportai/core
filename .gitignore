@@ -16,3 +16,4 @@ htmlcov/
 .DS_Store
 examples/ts/.docs/
 python/.docs/
+.yaml-differential/

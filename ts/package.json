@@ -47,6 +47,10 @@
       "types": "./dist/store/index.d.ts",
       "default": "./dist/store/index.js"
     },
+    "./matcher": {
+      "types": "./dist/matcher/index.d.ts",
+      "default": "./dist/matcher/index.js"
+    },
     "./invariants": {
       "types": "./dist/invariants/index.d.ts",
       "default": "./dist/invariants/index.js"

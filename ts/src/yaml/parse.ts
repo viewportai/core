@@ -29,6 +29,10 @@ export interface YNode {
   plain: boolean;
   /** A sequence's items, or a mapping's keys and values alternating. */
   items: YNode[];
+  /** An alias's node: the latest anchor of that name before it in the document (undefined: no such anchor). */
+  target?: YNode;
+  /** An alias inside the node its anchor names (it would expand forever). */
+  recursive?: boolean;
 }
 
 export class YamlParseError extends Error {
@@ -123,6 +127,10 @@ class Parser {
   private stop = 0;
   private cacheFrom = -2;
   private cacheTo = 0;
+  /** Each anchor name's latest definition: its node, or a token while that node is still being parsed. */
+  private readonly anchors = new Map<string, YNode | object>();
+  /** Open definitions per name, innermost last. */
+  private readonly open = new Map<string, object[]>();
 
   constructor(text: string) {
     this.s = `${text}\0\0\0\0`; // lookahead never reads past the sentinels
@@ -206,7 +214,40 @@ class Parser {
   private scalarNode(at: number, value: string, plain: boolean, tag?: string, anchor?: string): YNode {
     if (value.length > MAX_SCALAR_LENGTH && codePoints(value) > MAX_SCALAR_LENGTH)
       this.fail(at, `a value longer than ${MAX_SCALAR_LENGTH} characters`, "size_limit");
-    return node("scalar", at, value, plain, tag, anchor);
+    return this.complete(node("scalar", at, value, plain, tag), anchor);
+  }
+
+  /** An anchor seen: it names the node being parsed from here on (an alias inside that node is recursive). */
+  private define(name: string): void {
+    const token = {};
+    this.anchors.set(name, token);
+    const stack = this.open.get(name);
+    if (stack) stack.push(token);
+    else this.open.set(name, [token]);
+  }
+
+  /** Forget an anchor seen while looking ahead (properties read again when a mapping starts). */
+  private undefine(name: string | undefined): void {
+    if (name === undefined) return;
+    const token = this.open.get(name)?.pop();
+    if (token !== undefined && this.anchors.get(name) === token) this.anchors.delete(name);
+  }
+
+  /** The node an anchor names is done: later aliases expand to it, unless a newer anchor of that name came since. */
+  private complete(n: YNode, name: string | undefined): YNode {
+    if (name === undefined) return n;
+    n.anchor = name;
+    const token = this.open.get(name)?.pop();
+    if (token !== undefined && this.anchors.get(name) === token) this.anchors.set(name, n);
+    return n;
+  }
+
+  private aliasNode(at: number, name: string): YNode {
+    const out = node("alias", at, name);
+    const target = this.anchors.get(name);
+    if (target !== undefined && "kind" in target) out.target = target as YNode;
+    else if (target !== undefined) out.recursive = true;
+    return out;
   }
 
   private enter(at: number): void {
@@ -290,6 +331,7 @@ class Parser {
       } else if (c === "&") {
         if (anchor !== undefined) this.fail(j, "a node can have only one anchor");
         [anchor, j] = this.anchor(j, flow);
+        this.define(anchor);
       } else return [tag, anchor, j, tagAt];
       j = this.spaces(j);
     }
@@ -313,7 +355,8 @@ class Parser {
     const keyed = !inline || compact;
     const [tag, anchor, j] = this.props(p, false);
     if (j !== p && this.endOfLine(j) >= 0) {
-      // Properties, then the line ends: the node follows on the next lines.
+      // Properties, then the line ends: the node follows on the next lines. A tag must stay with its value.
+      if (tag !== undefined) this.fail(p, "a tag must sit on the same line as its value");
       if (!inline) this.fail(p, "an anchor cannot sit alone on its line");
       const e = this.endOfLine(j);
       const q = this.nextContent(e);
@@ -328,8 +371,7 @@ class Parser {
       }
       if (child.kind === "alias") this.fail(q, "an alias cannot have an anchor");
       if (child.anchor !== undefined) this.fail(q, "a node can have only one anchor");
-      child.anchor = anchor;
-      return child;
+      return this.complete(child, anchor);
     }
     const c = s[j] as string;
     if (c === "-" && this.sep(j + 1)) {
@@ -344,9 +386,8 @@ class Parser {
     }
     if (c === "[" || c === "{") {
       if (tag === "!") this.fail(p, "the ! tag applies only to a scalar");
-      const flow = this.flow(j, n);
+      const flow = this.complete(this.flow(j, n), anchor);
       flow.tag = tag;
-      flow.anchor = anchor;
       if (s[this.spaces(this.stop)] === ":") this.fail(j, "a flow collection cannot be a key");
       this.end = this.endOrFail(this.stop, "unexpected text after the flow collection");
       return flow;
@@ -358,6 +399,7 @@ class Parser {
         if (!this.sep(k + 1)) this.fail(k, 'a ":" after a key needs a space after it');
         if (!keyed) this.fail(k, NESTED);
         if (multiline) this.fail(j, "a key must fit on one line");
+        this.undefine(anchor);
         return this.map(p);
       }
       this.end = this.endOrFail(after, "unexpected text after the quoted value");
@@ -369,16 +411,18 @@ class Parser {
       const k = this.spaces(after);
       if (s[k] === ":" && this.sep(k + 1)) {
         if (!keyed) this.fail(k, NESTED);
+        this.undefine(anchor);
         return this.map(p);
       }
       this.end = this.endOrFail(after, "unexpected text after the alias");
-      return node("alias", j, name);
+      return this.aliasNode(j, name);
     }
     this.plainStart(j, keyed);
     BLOCK_PLAIN.lastIndex = j;
     const stop = j + (BLOCK_PLAIN.exec(s)?.[0].length ?? 0);
     if (s[stop] === ":") {
       if (!keyed) this.fail(stop, NESTED);
+      this.undefine(anchor);
       return this.map(p);
     }
     return this.plain(j, n, tag, anchor);
@@ -422,7 +466,7 @@ class Parser {
     } else if (c === "*") {
       if (j !== q) this.fail(q, "an alias cannot have a tag or anchor");
       const [name, after] = this.alias(j, false);
-      key = node("alias", j, name);
+      key = this.aliasNode(j, name);
       k = this.spaces(after);
       if (s[k] !== ":" || !this.sep(k + 1)) this.fail(k, 'expected ":" after the key');
     } else {
@@ -558,7 +602,8 @@ class Parser {
           continue;
         }
         const width = HEX_ESCAPES[d];
-        if (width === undefined) this.fail(i, d === "\0" ? `unterminated ${q} quote` : `invalid escape \\${d}`);
+        if (width === undefined)
+          this.fail(i, d === "\0" ? `unterminated ${q} quote` : `invalid escape \\${String.fromCodePoint(s.codePointAt(i + 1) as number)}`);
         const hex = s.slice(i + 2, i + 2 + width);
         if (hex.length !== width || !HEX.test(hex)) this.fail(i, `invalid escape \\${d}`);
         const cp = Number.parseInt(hex, 16);
@@ -631,7 +676,12 @@ class Parser {
             leadAt = st;
           }
           lines.push("");
-        } else lines.push(f - st > indent ? s.slice(st + indent, nl) : "");
+        } else if (f - st > indent) {
+          // Spaces past the indentation are text (a line of spaces), not an empty line.
+          lines.push(s.slice(st + indent, nl));
+          last = lines.length - 1;
+          lastEnd = nl;
+        } else lines.push("");
         k = nl;
         continue;
       }
@@ -779,9 +829,8 @@ class Parser {
     const c = s[j] as string;
     if (c === "[" || c === "{") {
       if (tag === "!") this.fail(i, "the ! tag applies only to a scalar");
-      const flow = this.flow(j, n);
+      const flow = this.complete(this.flow(j, n), anchor);
       flow.tag = tag;
-      flow.anchor = anchor;
       return [flow, false, true];
     }
     if (c === '"' || c === "'") {
@@ -793,7 +842,7 @@ class Parser {
       if (j !== i) this.fail(i, "an alias cannot have a tag or anchor");
       const [name, after] = this.alias(j, true);
       this.stop = after;
-      return [node("alias", j, name), false, false];
+      return [this.aliasNode(j, name), false, false];
     }
     if (c === "-" && (this.sep(j + 1) || ",]}".includes(s[j + 1] as string))) this.fail(j, "a flow entry cannot be a lone -; quote it");
     if (c === "|" || c === ">") this.fail(j, "a block scalar (| or >) cannot appear in a flow collection");

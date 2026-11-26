@@ -280,7 +280,7 @@
         "code": "nesting_limit",
         "message": "nesting deeper than 256 levels",
         "line": 1,
-        "column": 260
+        "column": 259
       }
     },
     {
@@ -391,18 +391,15 @@
         "code": "nesting_limit",
         "message": "nesting deeper than 256 levels",
         "line": 1,
-        "column": 260
+        "column": 259
       }
     },
     {
-      "name": "brackets count toward the nesting cap even inside quotes",
+      "name": "brackets inside a quoted value are text, not nesting",
       "text": "a: \"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[\"\n",
-      "issue": {
-        "path": "",
-        "code": "nesting_limit",
-        "message": "nesting deeper than 256 levels",
-        "line": 1,
-        "column": 261
+      "locate": [],
+      "value": {
+        "a": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[["
       }
     },
     {
@@ -424,7 +421,7 @@
         "code": "nesting_limit",
         "message": "nesting deeper than 256 levels",
         "line": 2,
-        "column": 260
+        "column": 259
       }
     },
     {
@@ -611,7 +608,7 @@
         "code": "nesting_limit",
         "message": "nesting deeper than 256 levels",
         "line": 3,
-        "column": 260
+        "column": 259
       }
     },
     {
@@ -691,7 +688,7 @@
         "code": "nesting_limit",
         "message": "nesting deeper than 256 levels",
         "line": 1,
-        "column": 1
+        "column": 513
       }
     },
     {
@@ -1350,6 +1347,230 @@
       "locate": [],
       "value": {
         "a": 1
+      }
+    },
+    {
+      "name": "a block scalar line of spaces past the indentation is text",
+      "text": "a: |\n  x\n   \nb: 1\n",
+      "locate": [],
+      "value": {
+        "a": "x\n \n",
+        "b": 1
+      }
+    },
+    {
+      "name": "a folded line of spaces past the indentation keeps its breaks",
+      "text": "a: >\n  x\n   \n  y\n",
+      "locate": [],
+      "value": {
+        "a": "x\n \ny\n"
+      }
+    },
+    {
+      "name": "an invalid escape names its whole character",
+      "text": "a: \"x\\😀\"\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "invalid escape \\😀",
+        "line": 1,
+        "column": 6
+      }
+    },
+    {
+      "name": "a raw escape control character is refused (evals)",
+      "text": "a: x\u001by\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "character U+001B is not allowed in YAML here; escape it in a double-quoted string",
+        "line": 1,
+        "column": 5
+      }
+    },
+    {
+      "name": "U+FFFE is refused (evals)",
+      "text": "a: x￾y\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "character U+FFFE is not allowed in YAML here; escape it in a double-quoted string",
+        "line": 1,
+        "column": 5
+      }
+    },
+    {
+      "name": "a raw NUL is refused",
+      "text": "a: \u0000\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "character U+0000 is not allowed in YAML here; escape it in a double-quoted string",
+        "line": 1,
+        "column": 4
+      }
+    },
+    {
+      "name": "a raw DEL is refused",
+      "text": "a: \n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "character U+007F is not allowed in YAML here; escape it in a double-quoted string",
+        "line": 1,
+        "column": 4
+      }
+    },
+    {
+      "name": "an alias expands to the anchor before it in the document",
+      "text": "x: &a 1\ny: &b [*a]\nw: &a 2\nz: *b\n",
+      "locate": [],
+      "value": {
+        "x": 1,
+        "y": [
+          1
+        ],
+        "w": 2,
+        "z": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "an alias in a flow mapping binds in document order",
+      "text": "x: &a 1\ny: &b {k: *a}\nw: &a 2\nz: *b\n",
+      "locate": [],
+      "value": {
+        "x": 1,
+        "y": {
+          "k": 1
+        },
+        "w": 2,
+        "z": {
+          "k": 1
+        }
+      }
+    },
+    {
+      "name": "a reused anchor name inside a mapping is not recursion",
+      "text": "a: &a\n  b: &a 1\n  c: *a\n",
+      "locate": [],
+      "value": {
+        "a": {
+          "b": 1,
+          "c": 1
+        }
+      }
+    },
+    {
+      "name": "a reused anchor name inside a sequence is not recursion",
+      "text": "a: &a [&a 1, *a]\n",
+      "locate": [],
+      "value": {
+        "a": [
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "name": "a reused anchor name after its alias is not recursion",
+      "text": "x: &a 1\ny: &b [*a]\nz: &a [*b]\n",
+      "locate": [],
+      "value": {
+        "x": 1,
+        "y": [
+          1
+        ],
+        "z": [
+          [
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "name": "an alias inside its own anchor is recursion",
+      "text": "a: &a [*a]\n",
+      "issue": {
+        "path": "a[0]",
+        "code": "alias_recursive",
+        "message": "alias *a refers to a node that contains it",
+        "line": 1,
+        "column": 8
+      }
+    },
+    {
+      "name": "a huge hex integer is unsafe, never Infinity",
+      "text": "a: 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\n",
+      "issue": {
+        "path": "a",
+        "code": "unsafe_integer",
+        "message": "integer outside +/-(2^53 - 1); quote it as a string",
+        "line": 1,
+        "column": 4
+      }
+    },
+    {
+      "name": "a huge octal integer is unsafe",
+      "text": "a: 0o7777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777\n",
+      "issue": {
+        "path": "a",
+        "code": "unsafe_integer",
+        "message": "integer outside +/-(2^53 - 1); quote it as a string",
+        "line": 1,
+        "column": 4
+      }
+    },
+    {
+      "name": "brackets inside a comment are not nesting",
+      "text": "# {{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{\na: 1\n",
+      "locate": [],
+      "value": {
+        "a": 1
+      }
+    },
+    {
+      "name": "dashes inside a block scalar are not nesting",
+      "text": "a: |\n  - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - \n",
+      "locate": [],
+      "value": {
+        "a": "- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - \n"
+      }
+    },
+    {
+      "name": "a tag before an anchor at the end of a line is refused (its value would lose the tag)",
+      "text": "k: !!str &a\n  12\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "a tag must sit on the same line as its value",
+        "line": 1,
+        "column": 4
+      }
+    },
+    {
+      "name": "an anchor before a tag at the end of a line is refused too",
+      "text": "k: &a !!int\n  \"12\"\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "a tag must sit on the same line as its value",
+        "line": 1,
+        "column": 7
+      }
+    },
+    {
+      "name": "an anchor at the end of a key line still names the mapping below",
+      "text": "base: &b\n  x: 1\ncopy: *b\n",
+      "locate": [],
+      "value": {
+        "base": {
+          "x": 1
+        },
+        "copy": {
+          "x": 1
+        }
       }
     }
   ]

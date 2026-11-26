@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SpecError, type SpecIssue } from "../src/errors.js";
-import { loadYaml, MAX_ALIAS_NODES } from "../src/yaml/index.js";
+import { loadYaml, MAX_ALIAS_NODES, MAX_DEPTH } from "../src/yaml/index.js";
 
 const value = (text: string) => loadYaml(text).value;
 
@@ -272,5 +272,31 @@ describe("YamlDocument.locate", () => {
     const d = loadYaml("base: &b\n  retries: 3\ncopy: *b\n");
     expect(d.locate(["copy", "retries"])).toEqual({ line: 3, column: 7 });
     expect(d.locate(["base", "retries"])).toEqual({ line: 2, column: 12 });
+  });
+});
+
+describe("loadYaml at the nesting cap", () => {
+  const shapes: Record<string, (n: number) => string> = {
+    block: (n) => `${Array.from({ length: n - 1 }, (_, i) => `${"  ".repeat(i)}a:\n`).join("")}${"  ".repeat(n - 1)}a: x\n`,
+    compact: (n) => `${"- ".repeat(n)}x\n`,
+    flow: (n) => `${"[".repeat(n)}${"]".repeat(n)}`,
+  };
+  for (const [name, make] of Object.entries(shapes))
+    it(`${name}: ${MAX_DEPTH} levels load and one more is refused`, () => {
+      expect(() => loadYaml(make(MAX_DEPTH))).not.toThrow();
+      expect(issue(make(MAX_DEPTH + 1)).code).toBe("nesting_limit");
+    });
+});
+
+describe("loadYaml cost", () => {
+  it("is linear for long keys and deep nesting", () => {
+    const longKey = `"${"k ".repeat(5000)}":\n${"- 1\n".repeat(20_000)}`;
+    const deep = `${"[".repeat(255)}${"1,".repeat(20_000)}1${"]".repeat(255)}`;
+    for (const text of [longKey, deep]) {
+      const start = performance.now();
+      const doc = loadYaml(text);
+      expect(performance.now() - start).toBeLessThan(5000); // was quadratic: a 100 KB key document ran for minutes
+      expect(doc.locate([])).toBeDefined();
+    }
   });
 });

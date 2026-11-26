@@ -272,6 +272,468 @@
           "suggestion": "contains"
         }
       ]
+    },
+    {
+      "name": "regex error text: (",
+      "spec": {
+        "regex": "("
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: missing closing ): `(`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: )",
+      "spec": {
+        "regex": ")"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: unexpected ): `)`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: [",
+      "spec": {
+        "regex": "["
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: missing closing ]: `[`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: [z-a]",
+      "spec": {
+        "regex": "[z-a]"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: invalid character class range: `z-a`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: a**",
+      "spec": {
+        "regex": "a**"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: invalid nested repetition operator: `**`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: *",
+      "spec": {
+        "regex": "*"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: missing argument to repetition operator: `*`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: a{2,1}",
+      "spec": {
+        "regex": "a{2,1}"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: invalid repeat count: `{2,1}`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: a{1001}",
+      "spec": {
+        "regex": "a{1001}"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: invalid repeat count: `{1001}`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: \\",
+      "spec": {
+        "regex": "\\"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: trailing backslash at end of expression"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: \\q",
+      "spec": {
+        "regex": "\\q"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: invalid escape sequence: `\\q`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: (?P<>a)",
+      "spec": {
+        "regex": "(?P<>a)"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: invalid named capture: `(?P<>`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: (?P<a>x)(?P<a>y)",
+      "spec": {
+        "regex": "(?P<a>x)(?P<a>y)"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: duplicate capture group name: `a`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: [[:foo:]]",
+      "spec": {
+        "regex": "[[:foo:]]"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: invalid character class range: `[:foo:]`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: \\pX",
+      "spec": {
+        "regex": "\\pX"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: invalid character class range: `\\pX`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: x{2}{3}",
+      "spec": {
+        "regex": "x{2}{3}"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: invalid nested repetition operator: `{2}{3}`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: (?i",
+      "spec": {
+        "regex": "(?i"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: invalid or unsupported Perl syntax: `(?i`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: (?z)",
+      "spec": {
+        "regex": "(?z)"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: invalid or unsupported Perl syntax: `(?z`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: \\8",
+      "spec": {
+        "regex": "\\8"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: invalid escape sequence: `\\8`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: a)",
+      "spec": {
+        "regex": "a)"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: unexpected ): `a)`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: [a",
+      "spec": {
+        "regex": "[a"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: missing closing ]: `[a`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: +a",
+      "spec": {
+        "regex": "+a"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: missing argument to repetition operator: `+`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: (?P<n",
+      "spec": {
+        "regex": "(?P<n"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: invalid named capture: `(?P<n`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: x(?=y)",
+      "spec": {
+        "regex": "x(?=y)"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: invalid or unsupported Perl syntax: `(?=`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: (?!y)",
+      "spec": {
+        "regex": "(?!y)"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: invalid or unsupported Perl syntax: `(?!`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: \\1",
+      "spec": {
+        "regex": "\\1"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: invalid escape sequence: `\\1`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: []a",
+      "spec": {
+        "regex": "[]a"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: missing closing ]: `[]a`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: \\p{Foo}",
+      "spec": {
+        "regex": "\\p{Foo}"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: invalid character class range: `\\p{Foo}`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: a{2,3}{4}",
+      "spec": {
+        "regex": "a{2,3}{4}"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: invalid nested repetition operator: `{2,3}{4}`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "regex error text: a\\C",
+      "spec": {
+        "regex": "a\\C"
+      },
+      "issues": [
+        {
+          "path": "when.regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: invalid escape sequence: `\\C`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "glob error text: [z-a]",
+      "spec": {
+        "glob": "[z-a]"
+      },
+      "issues": [
+        {
+          "path": "when.glob",
+          "code": "glob_invalid",
+          "message": "invalid glob: invalid RE2 pattern: invalid character class range: `z-a`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "glob error text: a[",
+      "spec": {
+        "glob": "a["
+      },
+      "issues": [
+        {
+          "path": "when.glob",
+          "code": "glob_invalid",
+          "message": "invalid glob: unclosed \"[\" at position 1"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "glob error text: [!z-a]x",
+      "spec": {
+        "glob": "[!z-a]x"
+      },
+      "issues": [
+        {
+          "path": "when.glob",
+          "code": "glob_invalid",
+          "message": "invalid glob: invalid RE2 pattern: invalid character class range: `z-a`"
+        }
+      ],
+      "at": "when"
+    },
+    {
+      "name": "glob error text: \\",
+      "spec": {
+        "glob": "\\"
+      },
+      "issues": [
+        {
+          "path": "when.glob",
+          "code": "glob_invalid",
+          "message": "invalid glob: trailing backslash"
+        }
+      ],
+      "at": "when"
     }
   ]
 }
