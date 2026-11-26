@@ -116,6 +116,11 @@ def load_yaml(text: str, *, file: str | None = None) -> YamlDocument[Any]:
             subject=file,
         )
 
+    early = _prescan(text)
+    if early is not None:
+        index, code, message = early
+        where = pos(index)
+        fail(SpecIssue(path="", code=code, message=message, line=where.line, column=where.column))
     try:
         docs = _build(text, pos)
     except RecursionError:
@@ -148,6 +153,55 @@ def load_yaml(text: str, *, file: str | None = None) -> YamlDocument[Any]:
     except _Fail as err:
         fail(err.issue)
     return YamlDocument(value, file, converter.locations)
+
+
+def _prescan(text: str) -> tuple[int, str, str] | None:
+    """Checks both loaders make before parsing, so they reject the same input the same way and fast: a tab outside a
+    quoted scalar or comment (YAML parsers disagree on tabs; quote the value instead), and flow collections nested
+    deeper than MAX_DEPTH (ruamel is super-linear on them). Identical in TypeScript (``prescan``)."""
+    depth = 0
+    quote: str | None = None
+    line_start = True
+    i = 0
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if quote is not None:
+            if quote == "'" and c == "'":
+                if i + 1 < n and text[i + 1] == "'":
+                    i += 1
+                else:
+                    quote = None
+            elif quote == '"' and c == "\\":
+                i += 1
+            elif quote == '"' and c == '"':
+                quote = None
+            i += 1
+            continue
+        if c == "\n":
+            line_start = True
+            i += 1
+            continue
+        prev = "\n" if i == 0 else text[i - 1]
+        if c == "#" and prev in " \t\n":
+            while i + 1 < n and text[i + 1] != "\n":
+                i += 1
+            i += 1
+            continue
+        if c == "\t":
+            return i, "yaml_syntax", "tabs are only allowed inside quoted values and comments; use spaces"
+        if c in "'\"" and (line_start or prev in " \t[{,:-?"):
+            quote = c
+        elif c in "[{":
+            depth += 1
+            if depth > MAX_DEPTH:
+                return i, "nesting_limit", f"nesting deeper than {MAX_DEPTH} levels"
+        elif c in "]}" and depth > 0:
+            depth -= 1
+        if c != " ":
+            line_start = False
+        i += 1
+    return None
 
 
 def _build(text: str, pos: Callable[[int], SourcePosition]) -> list[tuple[_Node | None, SourcePosition]]:

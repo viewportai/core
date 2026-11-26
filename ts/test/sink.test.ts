@@ -375,7 +375,7 @@ describe("currentSpanId", () => {
 
 describe("tenant and withIds", () => {
   it("trace(tenant) marks the trajectory and fills every event that has none", async () => {
-    const { withIds } = await import("../src/sink.js");
+    const { withIds } = await import("../src/store/index.js");
     const { SeededIds } = await import("../src/store/index.js");
     const { defineTool } = await import("../src/tool.js");
     const probe = defineTool({ name: "probe", input_schema: { type: "object" }, execute: async () => "ok" });

@@ -78,7 +78,6 @@ export {
   type SpanHandle,
   type SpanOptions,
   span,
-  withIds,
   withSink,
 } from "./sink.js";
 export { didYouMean, editDistance } from "./suggest.js";

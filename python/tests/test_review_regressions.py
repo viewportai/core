@@ -408,10 +408,12 @@ async def test_f_m4_replacing_the_schema_keeps_validation() -> None:
 
 
 def test_f_m5_huge_and_deep_values_are_unknown_not_crashes() -> None:
-    import json
 
     assert match({"amount": {"lte": 100}}, {"amount": 10**400}).status == "unknown"
-    deep = json.loads('{"amount": 5, "junk": ' + "[" * 1500 + "]" * 1500 + "}")
+    junk: Any = []
+    for _ in range(1500):  # built directly: Python 3.11's json.loads itself refuses this depth
+        junk = [junk]
+    deep = {"amount": 5, "junk": junk}
     assert match({"amount": {"gt": 100}}, deep).status == "unknown"
 
 

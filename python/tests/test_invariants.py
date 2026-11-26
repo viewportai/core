@@ -116,3 +116,39 @@ def test_reports_every_problem_with_file_and_position() -> None:
 )
 def test_rejects_bad_shapes(raw: Any, want: list[str]) -> None:
     assert _issues(raw) == want
+
+
+def test_null_is_present_never_absent() -> None:
+    assert _issues(
+        [
+            {"name": "a", "each": {"tool": "send"}, "after": {"approval": {"status": "approved"}}, "same": None},
+            {"name": "b", "never": {"tool": "x"}, "each": None},
+            {"name": "c", "never": {"tool": "x"}, "scope": None, "effect": None},
+            {"name": "d", "after": None, "never": {"tool": "x"}},
+        ]
+    ) == [
+        "[0].same type",
+        "[1].each unexpected",
+        "[2].scope enum",
+        "[2].effect enum",
+        "[3] operator_ambiguous",
+    ]
+
+
+def test_a_limit_max_beyond_a_double_is_a_type_issue_not_an_overflow() -> None:
+    assert _issues([{"name": "a", "each": {"tool": "x"}, "limit": {"max": 10**400}}]) == ["[0].limit.max type"]
+    assert _issues([{"name": "a", "each": {"tool": "x"}, "limit": {"max": 10**400, "sum": "$.n"}}]) == [
+        "[0].limit.max type"
+    ]
+
+
+def test_a_matcher_nested_too_deeply_is_an_issue() -> None:
+    deep: Any = {"equals": 1}
+    for _ in range(100_000):
+        deep = {"not": deep}
+    issues: list[tuple[str, str, str]] = []
+    try:
+        parse_invariants([{"name": "a", "never": {"tool": "x", "args": deep}}])
+    except SpecError as e:
+        issues = [(i.path, i.code, i.message) for i in e.issues]
+    assert issues == [("[0].never.args", "nesting_limit", "nested too deeply to check")]

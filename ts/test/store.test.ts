@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -73,20 +73,47 @@ for (const [name, make] of [
   });
 }
 
+const hex = (x: string) => Buffer.from(x, "utf8").toString("hex");
+
 describe("jsonl files", () => {
-  it("ignores a torn final line of a crashed segment and refuses a bad line elsewhere", async () => {
+  it("skips a torn line, starts the next write on a new line, and keeps every later record", async () => {
     const dir = tmp();
     const store = jsonl(dir);
     const key = { trajectory_id: "trj_1" };
-    await store.append(key, [
-      { trajectory_id: "trj_1", segment_id: "seg_a", seq: 0, kind: "segment", started_at: "2026-01-01T00:00:00.000Z" },
-    ]);
-    const file = join(dir, "_", "trj_1", "seg_a.records.jsonl");
-    writeFileSync(file, `${(await import("node:fs")).readFileSync(file, "utf8")}{"trajectory_id":"trj_1","seg`);
-    expect((await store.read(key)).records).toHaveLength(1);
-    writeFileSync(file, `not json\n${(await import("node:fs")).readFileSync(file, "utf8")}`);
-    expect(() => store.read(key)).toThrow(/not a JSON record/);
-    expect(() => jsonl(dir).append({ trajectory_id: "../escape" }, [])).toThrow(ViewportError);
+    const rec = (seq: number): TrajectoryRecord =>
+      seq === 0
+        ? { trajectory_id: "trj_1", segment_id: "seg_a", seq, kind: "segment", started_at: "2026-01-01T00:00:00.000Z" }
+        : { trajectory_id: "trj_1", segment_id: "seg_a", seq, kind: "event", event: { type: "message", id: `e${seq}` } as never };
+    await store.append(key, [rec(0)]);
+    const file = join(dir, "_", hex("trj_1"), `${hex("seg_a")}.records.jsonl`);
+    writeFileSync(file, `${readFileSync(file, "utf8")}{"trajectory_id":"trj_1","seg`); // a crash mid-write
+    await jsonl(dir).append(key, [rec(1), rec(2)]);
+    expect((await store.read(key)).records.map((r) => r.seq)).toEqual([0, 1, 2]);
+    expect(() => jsonl(dir).append({ trajectory_id: "" }, [])).toThrow(ViewportError);
+    expect(() => jsonl(dir).append({ tenant: "", trajectory_id: "x" }, [])).toThrow(ViewportError);
+  });
+
+  it("keeps tenants and ids apart on a case-insensitive filesystem, and '_' is just another tenant", async () => {
+    const dir = tmp();
+    const store = jsonl(dir);
+    const seg = (tenant: string | undefined, segment_id: string): TrajectoryRecord => ({
+      trajectory_id: "trj_1",
+      segment_id,
+      seq: 0,
+      kind: "segment",
+      started_at: "2026-01-01T00:00:00.000Z",
+      ...(tenant !== undefined ? { tenant } : {}),
+    });
+    await store.append({ tenant: "acme", trajectory_id: "trj_1" }, [seg("acme", "seg_a")]);
+    expect((await store.read({ tenant: "ACME", trajectory_id: "trj_1" })).records).toEqual([]);
+    expect(() => store.append({ tenant: "ACME", trajectory_id: "trj_1" }, [seg("ACME", "seg_x")])).toThrow(/another tenant/);
+    expect(() => store.append({ tenant: "_", trajectory_id: "trj_1" }, [seg("_", "seg_y")])).toThrow(/another tenant/);
+    expect(() => store.append({ trajectory_id: "trj_1" }, [seg(undefined, "seg_z")])).toThrow(/another tenant/);
+    expect(() => store.append({ tenant: "acme", trajectory_id: "trj_1" }, [seg("globex", "seg_w")])).toThrow(
+      /another trajectory or tenant/,
+    );
+    writeFileSync(join(dir, ".DS_Store"), "");
+    expect((await store.list()).map((x) => [x.tenant, x.trajectory_id])).toEqual([["acme", "trj_1"]]);
   });
 });
 
@@ -130,15 +157,18 @@ describe("durableTrace, durableStep and readTrajectory", () => {
     expect(attrs.episodes[1]?.segments[1]?.recovery_of).toBeDefined();
     expect(t.events.map((e) => [e.type, e.episode_id, (e as { error?: { type: string } }).error?.type])).toEqual([
       ["message", "ep_1", undefined],
-      ["tool_call", "ep_2", undefined],
       ["tool_call", "ep_2", "core.interrupted"],
+      ["tool_call", "ep_2", undefined],
     ]);
   });
 
   it("exclusive refuses an existing trajectory", async () => {
     const store = memory();
-    await durableTrace(() => 1, { store, trajectoryId: "trj_1" });
-    await expect(durableTrace(() => 1, { store, trajectoryId: "trj_1", exclusive: true })).rejects.toThrow(/already has records/);
+    await durableTrace(() => 1, { store, trajectoryId: "trj_1", episodeId: "ep_1" });
+    await expect(durableTrace(() => 1, { store, trajectoryId: "trj_1", episodeId: "ep_2", exclusive: true })).rejects.toThrow(
+      /already has records/,
+    );
+    await expect(durableTrace(() => 1, { store, trajectoryId: "trj_1" } as never)).rejects.toThrow(/episodeId/);
   });
 
   it("a crash mid-step in one process and recovery in another give one trajectory with no duplicates", () => {
@@ -165,7 +195,7 @@ describe("durableTrace, durableStep and readTrajectory", () => {
     const crashed = run({ CRASH_AT: "step2" });
     expect(crashed.status, crashed.stderr).toBe(9);
     expect(run({}).status).toBe(0);
-    expect(readdirSync(join(dir, "acme", "trj_booking_1"))).toHaveLength(2);
+    expect(readdirSync(join(dir, `t${hex("acme")}`, hex("trj_booking_1")))).toHaveLength(2);
     return readTrajectory(jsonl(dir), "trj_booking_1", { tenant: "acme" }).then((t) => {
       const ids = t.events.map((e) => e.id);
       expect(new Set(ids).size).toBe(ids.length);

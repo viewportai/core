@@ -1,0 +1,248 @@
+{
+  "description": "json_schema and jsonpath with and without reading string values as JSON (compile option parseJsonStrings / parse_json_strings; false is the HITL policy default).",
+  "cases": [
+    {
+      "name": "parsed: a plain string against type string",
+      "spec": {
+        "json_schema": {
+          "type": "string"
+        }
+      },
+      "value": "hello",
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "json_schema",
+          "status": "unknown",
+          "message": "expected JSON, got \"hello\""
+        }
+      ]
+    },
+    {
+      "name": "parsed: a string holding a JSON object against type object",
+      "spec": {
+        "json_schema": {
+          "type": "object"
+        }
+      },
+      "value": "{\"a\":1}",
+      "status": "pass",
+      "failures": []
+    },
+    {
+      "name": "parsed: a string holding a JSON object against type string",
+      "spec": {
+        "json_schema": {
+          "type": "string"
+        }
+      },
+      "value": "{\"a\":1}",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "json_schema",
+          "status": "fail",
+          "message": "does not match the schema: expected string, got object"
+        }
+      ]
+    },
+    {
+      "name": "parsed: a string holding invalid JSON against type string",
+      "spec": {
+        "json_schema": {
+          "type": "string"
+        }
+      },
+      "value": "{not json",
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "json_schema",
+          "status": "unknown",
+          "message": "expected JSON, got \"{not json\""
+        }
+      ]
+    },
+    {
+      "name": "parsed: a string holding a JSON number against a maximum",
+      "spec": {
+        "json_schema": {
+          "maximum": 10
+        }
+      },
+      "value": "500",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "json_schema",
+          "status": "fail",
+          "message": "does not match the schema: expected <= 10"
+        }
+      ]
+    },
+    {
+      "name": "parsed: jsonpath into a string holding JSON",
+      "spec": {
+        "jsonpath": {
+          "$.a": 1
+        }
+      },
+      "value": "{\"a\":1}",
+      "status": "pass",
+      "failures": []
+    },
+    {
+      "name": "parsed: jsonpath $ over a plain string",
+      "spec": {
+        "jsonpath": {
+          "$": "hello"
+        }
+      },
+      "value": "hello",
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "jsonpath",
+          "status": "unknown",
+          "message": "expected JSON, got \"hello\""
+        }
+      ]
+    },
+    {
+      "name": "parsed: an object value is unaffected",
+      "spec": {
+        "json_schema": {
+          "type": "object",
+          "required": [
+            "a"
+          ]
+        }
+      },
+      "value": {
+        "a": 1
+      },
+      "status": "pass",
+      "failures": []
+    },
+    {
+      "name": "not parsed: a plain string against type string",
+      "spec": {
+        "json_schema": {
+          "type": "string"
+        }
+      },
+      "value": "hello",
+      "parse_json_strings": false,
+      "status": "pass",
+      "failures": []
+    },
+    {
+      "name": "not parsed: a string holding a JSON object against type object",
+      "spec": {
+        "json_schema": {
+          "type": "object"
+        }
+      },
+      "value": "{\"a\":1}",
+      "parse_json_strings": false,
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "json_schema",
+          "status": "fail",
+          "message": "does not match the schema: expected object, got string (JSON text, not parsed here)"
+        }
+      ]
+    },
+    {
+      "name": "not parsed: a string holding a JSON object against type string",
+      "spec": {
+        "json_schema": {
+          "type": "string"
+        }
+      },
+      "value": "{\"a\":1}",
+      "parse_json_strings": false,
+      "status": "pass",
+      "failures": []
+    },
+    {
+      "name": "not parsed: a string holding invalid JSON against type string",
+      "spec": {
+        "json_schema": {
+          "type": "string"
+        }
+      },
+      "value": "{not json",
+      "parse_json_strings": false,
+      "status": "pass",
+      "failures": []
+    },
+    {
+      "name": "not parsed: a string holding a JSON number against a maximum",
+      "spec": {
+        "json_schema": {
+          "maximum": 10
+        }
+      },
+      "value": "500",
+      "parse_json_strings": false,
+      "status": "pass",
+      "failures": []
+    },
+    {
+      "name": "not parsed: jsonpath into a string holding JSON",
+      "spec": {
+        "jsonpath": {
+          "$.a": 1
+        }
+      },
+      "value": "{\"a\":1}",
+      "parse_json_strings": false,
+      "status": "fail",
+      "failures": [
+        {
+          "path": "a",
+          "operator": "exists",
+          "status": "fail",
+          "message": "missing"
+        }
+      ]
+    },
+    {
+      "name": "not parsed: jsonpath $ over a plain string",
+      "spec": {
+        "jsonpath": {
+          "$": "hello"
+        }
+      },
+      "value": "hello",
+      "parse_json_strings": false,
+      "status": "pass",
+      "failures": []
+    },
+    {
+      "name": "not parsed: an object value is unaffected",
+      "spec": {
+        "json_schema": {
+          "type": "object",
+          "required": [
+            "a"
+          ]
+        }
+      },
+      "value": {
+        "a": 1
+      },
+      "parse_json_strings": false,
+      "status": "pass",
+      "failures": []
+    }
+  ]
+}

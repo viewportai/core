@@ -9,12 +9,13 @@ import inspect
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Final, Generic, Literal, Self, TypeVar, cast, overload
+from typing import Any, Final, Generic, Literal, Protocol, Self, TypeVar, cast, overload
 
 from pydantic import BaseModel
 
 from ._errors import ViewportError
 from ._generated import ErrorInfo, Event, Trajectory
+from ._matcher import match
 from ._recorder import MISSING, Missing
 from ._time import check_sleep_ms, iso_timestamp
 from ._tool import Tool, ToolContext
@@ -23,6 +24,8 @@ from ._trajectory import TRAJECTORY_SCHEMA_URL
 __all__ = [
     "FAKE_EPOCH",
     "CollectingSink",
+    "CrashAdapter",
+    "CrashResult",
     "FakeClock",
     "FakeTool",
     "FakeToolCall",
@@ -31,6 +34,7 @@ __all__ = [
     "collect",
     "fake_tool",
     "normalize",
+    "run_crash_scenarios",
     "trajectory",
 ]
 
@@ -390,3 +394,65 @@ def fake_tool(
     )
     fake.calls = calls
     return fake
+
+
+# ---------------------------------------------------------------- crash conformance (FOUNDATIONS 12.3)
+
+
+@dataclass(frozen=True, slots=True)
+class CrashResult:
+    """One scenario case: whether it passed, and one line per failed step or final expectation."""
+
+    name: str
+    passed: bool
+    failures: tuple[str, ...]
+
+
+class CrashAdapter(Protocol):
+    """A package's durable boundaries for ``run_crash_scenarios``. ``reset`` empties the durable state,
+    ``process(name)`` builds fresh in-memory objects over it, ``ops`` run steps (sync or async), and ``final``
+    returns what a case's ``expect`` is matched against."""
+
+    def reset(self) -> object: ...
+    def process(self, name: str) -> object: ...
+    @property
+    def ops(self) -> Mapping[str, Callable[[Any, Mapping[str, Any]], object]]: ...
+    def final(self) -> object: ...
+
+
+async def run_crash_scenarios(doc: Mapping[str, Any], adapter: CrashAdapter) -> list[CrashResult]:
+    """The shared crash-conformance harness, the twin of TypeScript's ``runCrashScenarios``. A scenario is data:
+    steps run by named processes that share only durable state; switching to a new process name is a crash of the
+    previous one. Step and case ``expect`` values are Matcher specs. Never raises for a scenario failure."""
+
+    async def resolve(v: object) -> object:
+        return await v if inspect.isawaitable(v) else v
+
+    results: list[CrashResult] = []
+    for case in doc["cases"]:
+        failures: list[str] = []
+        await resolve(adapter.reset())
+        current: tuple[str, object] | None = None
+        for i, step in enumerate(case["steps"]):
+            name = step.get("process") or (current[0] if current else "A")
+            if current is None or current[0] != name:
+                current = (name, await resolve(adapter.process(name)))
+            op = adapter.ops.get(step["do"])
+            if op is None:
+                failures.append(f"step {i} ({step['do']}): no such operation")
+                break
+            try:
+                result = await resolve(op(current[1], step))
+            except Exception as err:
+                code = getattr(err, "code", None)
+                result = {"error": code if isinstance(code, str) else str(err)}
+            if "expect" in step:
+                r = match(step["expect"], result)
+                if not r.passed:
+                    failures.append(f"step {i} ({step['do']} in {name}): {r.message}")
+        if "expect" in case and hasattr(adapter, "final"):
+            r = match(case["expect"], await resolve(adapter.final()))
+            if not r.passed:
+                failures.append(f"final: {r.message}")
+        results.append(CrashResult(case["name"], not failures, tuple(failures)))
+    return results

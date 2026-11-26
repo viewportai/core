@@ -38,3 +38,15 @@ cases:
       - { path: "invariants[0].efect", code: unknown_key, suggestion: effect }
       - { path: "invariants[0].limit.pre", code: unknown_key, suggestion: per }
       - { path: "invariants[0].scope", code: enum, suggestion: session }
+  - name: null is present, never absent (an empty same must not silently drop correlation)
+    invariants:
+      - { name: a, each: { tool: send }, after: { approval: { status: approved } }, same: null }
+      - { name: b, never: { tool: x }, each: null }
+      - { name: c, never: { tool: x }, scope: null, effect: null }
+      - { name: d, after: null, never: { tool: x } }
+    issues:
+      - { path: "invariants[0].same", code: type }
+      - { path: "invariants[1].each", code: unexpected }
+      - { path: "invariants[2].scope", code: enum }
+      - { path: "invariants[2].effect", code: enum }
+      - { path: "invariants[3]", code: operator_ambiguous }

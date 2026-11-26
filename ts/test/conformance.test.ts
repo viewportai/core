@@ -212,6 +212,7 @@ describe("matcher", () => {
           const opts = {
             ...(c.at !== undefined ? { at: c.at as string } : {}),
             ...(c.operators !== undefined ? { operators: c.operators as MatcherOperator[] } : {}),
+            ...(c.parse_json_strings !== undefined ? { parseJsonStrings: c.parse_json_strings as boolean } : {}),
           };
           if ("issues" in c) {
             let err: unknown;

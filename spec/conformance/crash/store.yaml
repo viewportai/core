@@ -1,0 +1,80 @@
+name: durable trajectory store, crashes at every record boundary
+# Run by runCrashScenarios / run_crash_scenarios with core's store adapter (see ts/test/crash.test.ts and
+# python/tests/test_crash.py). A new process name is a crash of the previous process: its sinks are gone and only
+# the store survives. `open` starts a segment (a durableTrace execution), `start` and `event` write a span's start and
+# finished records, `end` closes the segment. The final expectation is a Matcher spec over the stitched trajectory.
+cases:
+  - name: crash before the first span; the recovery runs everything
+    steps:
+      - { process: A, do: open, episode: ep_1 }
+      - { process: A, do: event, id: e0, tool: lookup }
+      - { process: B, do: open, episode: ep_1 }
+      - { process: B, do: start, id: e1, tool: charge }
+      - { process: B, do: event, id: e1, tool: charge }
+      - { process: B, do: end, output: booked }
+    expect:
+      output: booked
+      attributes: { status: completed }
+      events: [{ id: e0, tool_name: lookup }, { id: e1, tool_name: charge }]
+  - name: crash after the start record; the recovery's finish replaces the open span
+    steps:
+      - { process: A, do: open, episode: ep_1 }
+      - { process: A, do: start, id: e1, tool: charge }
+      - { process: B, do: open, episode: ep_1 }
+      - { process: B, do: event, id: e1, tool: charge }
+      - { process: B, do: end }
+    expect:
+      attributes: { status: completed, episodes: [{ segments: [{ status: interrupted }, { status: ended }] }] }
+      events: [{ id: e1, error: { exists: false } }]
+  - name: crash after the finish record; an identical replay is recorded once
+    steps:
+      - { process: A, do: open, episode: ep_1 }
+      - { process: A, do: event, id: e1, tool: charge }
+      - { process: B, do: open, episode: ep_1 }
+      - { process: B, do: event, id: e1, tool: charge }
+      - { process: B, do: end }
+    expect:
+      attributes: { status: completed, diagnostics: { exists: false } }
+      events: [{ id: e1, attributes: { exists: false } }]
+  - name: a span left open by a crash stays open until its own episode recovers (episodes may run concurrently)
+    steps:
+      - { process: A, do: open, episode: ep_1 }
+      - { process: A, do: start, id: e1, tool: charge }
+      - { process: B, do: open, episode: ep_2 }
+      - { process: B, do: end }
+    expect:
+      attributes: { status: completed, episodes: [{ id: ep_1, status: running }, { id: ep_2, status: completed }] }
+      events: [{ id: e1, error: { exists: false } }]
+  - name: the same span is interrupted once a recovery of its episode exists
+    steps:
+      - { process: A, do: open, episode: ep_1 }
+      - { process: A, do: start, id: e1, tool: charge }
+      - { process: B, do: open, episode: ep_1 }
+      - { process: B, do: end }
+    expect:
+      attributes: { status: completed }
+      events: [{ id: e1, error: { type: core.interrupted } }]
+  - name: a retry with another outcome is counted and named
+    steps:
+      - { process: A, do: open, episode: ep_1 }
+      - { process: A, do: event, id: e1, tool: charge, error: payments.timeout }
+      - { process: B, do: open, episode: ep_1 }
+      - { process: B, do: event, id: e1, tool: charge }
+      - { process: B, do: end }
+    expect:
+      attributes: { status: completed, diagnostics: [{ code: core.id_replaced, id: e1 }] }
+      events: [{ id: e1, error: { exists: false }, attributes: { attempts: 2 } }]
+  - name: a suspended episode, then a crash and a recovery that resumes it
+    steps:
+      - { process: A, do: open, episode: ep_1 }
+      - { process: A, do: suspend, id: s1, wait: apr_1 }
+      - { process: A, do: end }
+      - { do: advance, ms: 3600000 }
+      - { process: B, do: open, episode: ep_2 }
+      - { process: C, do: open, episode: ep_2 }
+      - { process: C, do: resume, id: r1, wait: apr_1 }
+      - { process: C, do: end, output: done }
+    expect:
+      output: done
+      attributes: { status: completed, episodes: [{ id: ep_1, status: completed }, { id: ep_2, status: completed }] }
+      events: [{ id: s1 }, { id: r1, waited_ms: { gte: 3600000, lte: 3600010 } }]

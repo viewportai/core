@@ -3,6 +3,7 @@ dist/
 coverage/
 ts/schemas/
 .venv/
+.venv-py311/
 __pycache__/
 *.pyc
 .pytest_cache/

@@ -103,6 +103,7 @@ def parse_invariants(
     file: str | None = None,
     at: Sequence[PathSegment] = (),
     locate: Callable[[Sequence[PathSegment]], Any] | None = None,
+    parse_json_strings: bool = True,
 ) -> list[ParsedInvariant]:
     """Validate an ``invariants:`` list and return it normalized. Raises ``SpecError`` (``core.invariant_invalid``)
     listing every problem; warnings (``invariant.uncorrelated``) are returned on each invariant, never raised.
@@ -165,9 +166,17 @@ def parse_invariants(
 
     def matcher(v: object, path: list[PathSegment]) -> None:
         try:
-            compile_matcher(cast("Any", v), at=format_path(path), operators=_OPERATORS, file=file)
+            compile_matcher(
+                cast("Any", v),
+                at=format_path(path),
+                operators=_OPERATORS,
+                file=file,
+                parse_json_strings=parse_json_strings,
+            )
         except SpecError as e:
             issues.extend(e.issues)
+        except RecursionError:
+            add(path, "nesting_limit", "nested too deeply to check")
 
     def json_path(v: object, path: list[PathSegment]) -> str | None:
         if not isinstance(v, str) or not v.startswith("$"):
@@ -266,7 +275,7 @@ def parse_invariants(
             add([*path, "name"], "duplicate_name", f'invariant "{name}" is defined twice')
         else:
             seen.add(name)
-        kinds = [k for k in INVARIANT_KINDS if inv.get(k) is not None]
+        kinds = [k for k in INVARIANT_KINDS if k in inv]  # null is present, never absent
         if len(kinds) != 1:
             add(
                 path,
@@ -276,11 +285,11 @@ def parse_invariants(
             continue
         kind = cast("InvariantKind", kinds[0])
         each = inv.get("each")
-        if kind == "never" and each is not None:
+        if kind == "never" and "each" in inv:
             add([*path, "each"], "unexpected", "never selects its own events; drop each")
-        if kind != "never" and each is None:
+        if kind != "never" and "each" not in inv:
             add([*path, "each"], "required", f"{kind} needs each: the guarded events")
-        if kind != "never" and each is not None:
+        if kind != "never" and "each" in inv:
             selector(each, [*path, "each"])
 
         within_ms: int | None = None
@@ -301,13 +310,16 @@ def parse_invariants(
                             ("max", "by", "per", "sum"),
                         )
                 mx = lm.get("max")
-                bad_max = (
-                    isinstance(mx, bool)
-                    or not isinstance(mx, (int, float))
-                    or not math.isfinite(mx)
-                    or mx < 0
-                    or ("sum" not in lm and not float(mx).is_integer())
-                )
+                try:
+                    bad_max = (
+                        isinstance(mx, bool)
+                        or not isinstance(mx, (int, float))
+                        or not math.isfinite(mx)
+                        or mx < 0
+                        or ("sum" not in lm and not float(mx).is_integer())
+                    )
+                except OverflowError:  # an integer too large for a double is not a finite number
+                    bad_max = True
                 if bad_max:
                     add([*path, "limit", "max"], "type", "expected a number >= 0 (an integer when counting)")
                 by = json_path(lm["by"], [*path, "limit", "by"]) if "by" in lm else None
@@ -337,17 +349,17 @@ def parse_invariants(
                 gp = json_path(g, [*path, "same", g]) or g
                 op = json_path(o, [*path, "same", g]) or str(o)
                 same.append(Correlation(gp, op))
-        elif raw_same is not None:
+        elif "same" in inv:
             for j, p in enumerate(names(raw_same, [*path, "same"], "a JSONPath, a list of them, or a map") or []):
                 v = json_path(p, [*path, "same", j] if isinstance(raw_same, list) else [*path, "same"]) or p
                 same.append(Correlation(v, v))
-        if raw_same is not None and kind not in ("after", "not_after", "followed_by"):
+        if "same" in inv and kind not in ("after", "not_after", "followed_by"):
             add([*path, "same"], "unexpected", "same correlates after, not_after and followed_by")
         scope = inv.get("scope")
-        if scope is not None and scope not in INVARIANT_SCOPES:
+        if "scope" in inv and scope not in INVARIANT_SCOPES:
             enum_issue([*path, "scope"], scope, f"expected {', '.join(INVARIANT_SCOPES)}", INVARIANT_SCOPES)
         effect = inv.get("effect")
-        if effect is not None and effect not in ("deny", "ask"):
+        if "effect" in inv and effect not in ("deny", "ask"):
             enum_issue([*path, "effect"], effect, "expected deny or ask", ("deny", "ask"))
 
         line, column = where(path)
@@ -368,7 +380,7 @@ def parse_invariants(
                 name=name if isinstance(name, str) else "",
                 kind=kind,
                 doc=inv,
-                each=cast("Selector", each) if kind != "never" and each is not None else None,
+                each=cast("Selector", each) if kind != "never" and "each" in inv else None,
                 target=target,
                 within_ms=within_ms,
                 limit=limit,

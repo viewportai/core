@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal, Self, cast
 
 from ._errors import ViewportError
 from ._generated import ErrorInfo, Event, Trajectory
-from ._json import MISSING, Missing
+from ._json import MISSING, Missing, stable_json
 from ._sink import InScope, coerce_event, current_scope, resolve_sink
 from ._time import SYSTEM_CLOCK, Clock, IdGenerator, UlidIds, iso_timestamp, round_ms
 from ._trajectory import TRAJECTORY_SCHEMA_URL, to_error_info
@@ -58,14 +58,22 @@ class TrajectoryRecorder:
 
     def emit(self, event: Event | Mapping[str, Any], /) -> None:
         """Record a finished event, giving it an ``evt_`` id (from the ids in scope) when it has none. A repeated id
-        (a step that re-executed with seeded ids) replaces the earlier event, which moves to the new position: the
-        last finish wins at its own place in completion order, the rule ``read_trajectory`` uses too."""
+        (a step that re-executed with seeded ids) is recorded once: an identical re-run (only timing differs) keeps its
+        first place, a different outcome of the same operation (a retry) replaces it at the new place, and a different
+        event reusing the id is kept alongside. ``read_trajectory`` uses the same rule."""
         e = coerce_event(event)
         if e.id is None:
             e = e.model_copy(update={"id": (current_scope().ids or self._ids).next("evt")})
         key = cast("str", e.id)
         if key in self._seen:
-            self._events[:] = [x for x in self._events if x.id != key]
+            data = e.to_dict()
+            same_id = [(x, x.to_dict()) for x in self._events if x.id == key]
+            if any(_replay(d, data) for _, d in same_id):
+                return  # an identical re-run keeps its place
+            # A retry of the same operation replaces it at the new place; a different event reusing the id is kept too.
+            retried = [x for x, d in same_id if _same_operation(d, data)]
+            if retried:
+                self._events[:] = [x for x in self._events if not any(x is y for y in retried)]
         self._seen.add(key)
         self._events.append(e)
 
@@ -95,6 +103,21 @@ class TrajectoryRecorder:
             data["tenant"] = self.tenant
         data["events"] = list(self._events)
         return Trajectory.model_validate(data)
+
+
+def _replay(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+    """The same event emitted again by a re-run (only timing differs)."""
+
+    def strip(e: Mapping[str, Any]) -> str:
+        return stable_json({k: v for k, v in e.items() if k not in ("started_at", "latency_ms")})
+
+    return strip(a) == strip(b)
+
+
+def _same_operation(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+    """The same operation (type, tool, call) finishing again, as opposed to a different event reusing an id."""
+    missing = object()
+    return all(a.get(k, missing) == b.get(k, missing) for k in ("type", "tool_name", "call_id"))
 
 
 def _error_info(error: object) -> ErrorInfo:

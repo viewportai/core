@@ -81,6 +81,22 @@
       "result": [
         "0_NAZFM7V6E6ZHB94ZJ42NEQTK3C"
       ]
+    },
+    {
+      "name": "a lone-surrogate seed hashes as JSON.stringify escapes it (lowercase \\ud800), in both languages",
+      "args": [
+        "a\ud800b\u00e9",
+        [
+          "evt",
+          "evt",
+          "trj"
+        ]
+      ],
+      "result": [
+        "evt_K6T1CW11JYX6W3M5AWRXFQFE0Z",
+        "evt_5N12S105KJCHCHNH7AY8RJWQ78",
+        "trj_W0RE3GYVVCEWDS154PAAWJSYQP"
+      ]
     }
   ]
 }

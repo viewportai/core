@@ -2,7 +2,7 @@
 PNPM := corepack pnpm
 UV := uv
 .PHONY: setup setup-ts setup-py fix lint lint-ts lint-py types types-ts types-py test test-ts test-py \
-        conformance conformance-ts conformance-py codegen codegen-check build build-ts build-py size \
+        conformance conformance-ts conformance-py test-py-floor codegen codegen-check build build-ts build-py size \
         examples docs check
 
 setup: setup-ts setup-py
@@ -29,11 +29,14 @@ types-ts:
 types-py:
 	cd python && $(UV) run pyright && $(UV) run mypy --strict src/viewportai/core
 
-test: test-ts test-py
+test: test-ts test-py test-py-floor
 test-ts:
 	cd ts && $(PNPM) exec vitest run --coverage
 test-py:
 	cd python && $(UV) run pytest -q
+# The Python floor (3.11) in its own venv inside the repo, so make check catches what only the oldest version rejects.
+test-py-floor:
+	cd python && UV_PROJECT_ENVIRONMENT=.venv-py311 $(UV) run --python 3.11 pytest -q --no-cov
 
 conformance: conformance-ts conformance-py
 conformance-ts:

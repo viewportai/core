@@ -59,6 +59,19 @@ class Fail extends Error {
 
 /** Parse one YAML document. Throws `SpecError` (`core.yaml_invalid`) with line and column. */
 export function loadYaml<T = unknown>(text: string, options: LoadYamlOptions = {}): YamlDocument<T> {
+  const early = prescan(text);
+  if (early) {
+    const before = text.slice(0, early.index);
+    const line = before.split("\n").length;
+    const column = Array.from(before.slice(before.lastIndexOf("\n") + 1)).length + 1;
+    throw new SpecError(
+      [{ path: "", code: early.code, message: early.message, line, column, ...(options.file !== undefined ? { file: options.file } : {}) }],
+      {
+        code: "core.yaml_invalid",
+        ...(options.file !== undefined ? { subject: options.file } : {}),
+      },
+    );
+  }
   const lines = new LineCounter();
   const fail = (issue: Omit<SpecIssue, "file">): never => {
     throw new SpecError([{ ...issue, ...(options.file !== undefined ? { file: options.file } : {}) }], {
@@ -235,6 +248,45 @@ export function loadYaml<T = unknown>(text: string, options: LoadYamlOptions = {
       return loc ? (part === "key" ? (loc.key ?? loc.value) : loc.value) : undefined;
     },
   };
+}
+
+/**
+ * Checks both loaders make before parsing, so they reject the same input the same way and fast: a tab outside a
+ * quoted scalar or comment (YAML parsers disagree on tabs; quote the value instead), and flow collections nested
+ * deeper than MAX_DEPTH (some parsers are super-linear on them). Identical in Python (`_prescan`).
+ */
+function prescan(text: string): { index: number; code: string; message: string } | undefined {
+  let depth = 0;
+  let quote: string | undefined;
+  let lineStart = true;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i] as string;
+    if (quote !== undefined) {
+      if (quote === "'" && c === "'") {
+        if (text[i + 1] === "'") i++;
+        else quote = undefined;
+      } else if (quote === '"' && c === "\\") i++;
+      else if (quote === '"' && c === '"') quote = undefined;
+      continue;
+    }
+    if (c === "\n") {
+      lineStart = true;
+      continue;
+    }
+    const prev = i === 0 ? "\n" : (text[i - 1] as string);
+    if (c === "#" && (prev === " " || prev === "\t" || prev === "\n")) {
+      while (i + 1 < text.length && text[i + 1] !== "\n") i++;
+      continue;
+    }
+    if (c === "\t")
+      return { index: i, code: "yaml_syntax", message: "tabs are only allowed inside quoted values and comments; use spaces" };
+    if ((c === "'" || c === '"') && (lineStart || " \t[{,:-?".includes(prev))) quote = c;
+    else if (c === "[" || c === "{") {
+      if (++depth > MAX_DEPTH) return { index: i, code: "nesting_limit", message: `nesting deeper than ${MAX_DEPTH} levels` };
+    } else if ((c === "]" || c === "}") && depth > 0) depth--;
+    if (c !== " ") lineStart = false;
+  }
+  return undefined;
 }
 
 const unsupportedTag = (tag: string, path: PathSegment[], at: SourcePosition) =>

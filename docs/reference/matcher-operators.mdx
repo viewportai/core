@@ -20,7 +20,7 @@ applied to a missing value fails, except `exists`, `not`, `any_of` and `all_of`,
 | `starts_with`, `ends_with` | string | prefix or suffix | not a string |
 | `regex` | pattern, or `{ pattern, flags }` with flags from `i`, `m`, `s` | RE2 search, unanchored | not a string |
 | `glob` | string | anchored: `*` any run, `?` one code point, `[a-z]`, `[!a-z]`, `\` escapes | not a string |
-| `json_schema` | JSON Schema 2020-12 (core's interpreter) | the value validates; a string is parsed as JSON first | a string that is not JSON |
+| `json_schema` | JSON Schema 2020-12 (core's interpreter) | the value validates; a string is parsed as JSON first (unless compiled with `parseJsonStrings: false`) | a string that is not JSON |
 | `jsonpath` | `{ "<path>": matcher }` | every selected node matches; nothing selected counts as missing | a string that is not JSON |
 | `any_of` | non-empty list | some matcher passes | none passes and some is unknown |
 | `all_of` | non-empty list | every matcher passes | none fails and some is unknown |

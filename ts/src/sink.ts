@@ -150,15 +150,6 @@ function deliverFinal(sinks: readonly Sink[], event: Event): void {
 const inScope = <E extends { tenant?: string }>(event: E, s: Scope | undefined): E =>
   s?.tenant !== undefined && event.tenant === undefined ? { ...event, tenant: s.tenant } : event;
 
-/**
- * Run `fn` with `ids` making every id in the scope. A durable host seeds each step with its execution identity,
- * `withIds(seededIds(`${workflowId}:${stepId}`), step)`, so a step that re-executes emits the same ids and readers
- * dedupe it (FOUNDATIONS 12.1).
- */
-export function withIds<T>(ids: IdGenerator, fn: () => T): T {
-  return runIn({ sinks: [], ...scope(), ids }, fn);
-}
-
 export function emit(event: Event, options: EmitOptions = {}): void {
   const s = scope();
   const sinks = options.sink ? [toSink(options.sink)] : s?.sinks;

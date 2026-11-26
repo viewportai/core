@@ -79,7 +79,7 @@ class ToolContext:
     """The provider's tool call id. Adapters set it; it is recorded as ``call_id``."""
     sink: SinkLike | None = None
     """Record this call here instead of the ambient scope."""
-    attributes: Mapping[str, Any] = field(default=_NO_ATTRIBUTES)
+    attributes: Mapping[str, Any] = field(default_factory=lambda: _NO_ATTRIBUTES)
     """Free-form data from the adapter or caller."""
 
 

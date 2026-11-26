@@ -7,7 +7,7 @@
 
 import { parseDuration } from "../duration.js";
 import { SpecError, type SpecIssue } from "../errors.js";
-import { isPlainObject } from "../json.js";
+import { hasLoneSurrogate, isPlainObject } from "../json.js";
 import { compileMatcher, globToRegex, MATCHER_OPERATORS, type Matcher, type MatcherOperator } from "../matcher.js";
 import { formatPath, type PathSegment, parsePath } from "../path.js";
 import { didYouMean } from "../suggest.js";
@@ -91,6 +91,8 @@ export interface ParseInvariantsOptions {
   at?: readonly PathSegment[];
   /** Maps a path to where it was written (a `YamlDocument.locate`), for issue positions. */
   locate?: (path: readonly PathSegment[]) => { line: number; column: number } | undefined;
+  /** Passed to the selector matchers (`args`, `where`); HITL uses `false` (see `CompileOptions.parseJsonStrings`). */
+  parseJsonStrings?: boolean;
 }
 
 const KEYS = ["name", "each", ...INVARIANT_KINDS, "same", "scope", "effect"];
@@ -130,14 +132,21 @@ export function parseInvariants(raw: unknown, options: ParseInvariantsOptions = 
   };
   const globs = (v: unknown, path: PathSegment[]) => {
     for (const p of names(v, path, "a tool name or glob") ?? []) {
-      const re = globToRegex(p);
+      // A lone surrogate cannot be a glob (RE2 needs well-formed text): the same message as Python.
+      const re = hasLoneSurrogate(p) ? "invalid glob: invalid RE2 pattern: lone surrogate" : globToRegex(p);
       if (typeof re === "string") add(path, "glob_invalid", re);
     }
   };
   const matcher = (v: unknown, path: PathSegment[]) => {
     try {
-      compileMatcher(v, { at: formatPath(path), operators: OPERATORS, ...(options.file !== undefined ? { file: options.file } : {}) });
+      compileMatcher(v, {
+        at: formatPath(path),
+        operators: OPERATORS,
+        ...(options.file !== undefined ? { file: options.file } : {}),
+        ...(options.parseJsonStrings !== undefined ? { parseJsonStrings: options.parseJsonStrings } : {}),
+      });
     } catch (e) {
+      if (e instanceof RangeError) return void add(path, "nesting_limit", "nested too deeply to check");
       if (!(e instanceof SpecError)) throw e;
       issues.push(...e.issues);
     }

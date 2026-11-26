@@ -127,7 +127,9 @@ const normalizeKey = (k: string) => k.toLowerCase().replace(/[_-]/g, "");
 const BY_NORMALIZED: ReadonlyMap<string, MatcherOperator> = new Map(MATCHER_OPERATORS.map((o) => [normalizeKey(o), o]));
 const WELL_FORMED = "expected a well-formed string";
 const notJson = (v: unknown) => `expected JSON, got ${formatValue(v)}`;
-const NEEDS_ASYNC = "this matcher uses `judge`; call matchAsync() with a judge";
+/** The tail of every "looks like an operator" hint. */
+const useFields = (key: string) => `; to match a field named "${key}", use { fields: { ${key}: ... } }`;
+const NEEDS_ASYNC = "uses judge: call matchAsync() with a judge";
 
 // ---------------------------------------------------------------- results and judges
 
@@ -191,6 +193,12 @@ export interface CompileOptions {
   operators?: Iterable<MatcherOperator>;
   /** Reported on issues, e.g. `evals/refund.yaml`. */
   file?: string;
+  /**
+   * `json_schema` and `jsonpath` read a string value as a JSON document (default `true`, what Evals wants for model
+   * output). `false` checks the string itself: the mode for HITL policy conditions, where a tool argument that
+   * happens to hold JSON text must not be read as an object. Fixed at compile time, so a policy digest covers it.
+   */
+  parseJsonStrings?: boolean;
 }
 
 export interface CompiledMatcher {
@@ -198,6 +206,8 @@ export interface CompiledMatcher {
   readonly spec: Matcher;
   /** True when the spec contains a `judge` operator, so only `matchAsync` can evaluate it. */
   readonly usesJudge: boolean;
+  /** The compile options that change outcomes (a policy digest covers them). */
+  readonly options: { readonly parseJsonStrings: boolean };
   /** Synchronous match. `undefined` is a missing value, as for object keys. Throws `core.matcher_async` when `usesJudge`. */
   match(value: unknown): MatchResult;
   matchAsync(value: unknown, options?: MatchOptions): Promise<MatchResult>;
@@ -223,8 +233,8 @@ type Op =
   | { op: "starts_with" | "ends_with"; text: string }
   | { op: "regex"; re: CompiledRegex }
   | { op: "glob"; pattern: string; re: CompiledRegex }
-  | { op: "json_schema"; schema: CompiledJsonSchema }
-  | { op: "jsonpath"; paths: Array<{ expr: string; selectors: JsonPathSelector[]; node: Node }> }
+  | { op: "json_schema"; schema: CompiledJsonSchema; parse: boolean }
+  | { op: "jsonpath"; paths: Array<{ expr: string; selectors: JsonPathSelector[]; node: Node }>; parse: boolean }
   | { op: "any_of" | "all_of"; nodes: Node[] }
   | { op: "not"; node: Node; raw: unknown }
   | { op: "judge"; spec: JudgeSpec };
@@ -235,6 +245,7 @@ class Compiler {
   constructor(
     private readonly at: string,
     private readonly allowed: ReadonlySet<string> | undefined,
+    readonly parse: boolean,
   ) {}
 
   private issue(segs: PathSegment[], code: string, message: string, suggestion?: string) {
@@ -301,20 +312,20 @@ class Compiler {
     const renamed = Object.hasOwn(OLD_NAMES, key) ? OLD_NAMES[key] : undefined;
     if (renamed !== undefined && oldNameShape(key, operand)) {
       return {
-        message: `"${key}" is a field pattern here, but its value looks like the operator "${renamed}"; to match a field named "${key}", use { fields: { ${key}: ... } }`,
+        message: `"${key}" is a field pattern here, but its value looks like the operator "${renamed}"` + useFields(key),
         suggestion: renamed,
       };
     }
     const spelled = BY_NORMALIZED.get(normalizeKey(key));
     if (spelled !== undefined)
       return {
-        message: `looks like the operator "${spelled}" written differently; to match a field named "${key}", use { fields: { ${key}: ... } }`,
+        message: `looks like the operator "${spelled}" written differently` + useFields(key),
         suggestion: spelled,
       };
     for (const op of TYPO_CANDIDATES) {
       if (editDistance(key, op) === 1)
         return {
-          message: `looks like a misspelled operator; to match a field named "${key}", use { fields: { ${key}: ... } }`,
+          message: `looks like a misspelled operator` + useFields(key),
           suggestion: op,
         };
     }
@@ -423,20 +434,20 @@ class Compiler {
       case "json_schema": {
         if (!isPlainObject(v)) {
           this.typeIssue(segs, "object", v);
-          return { op: name, schema: { validate: () => [] } };
+          return { op: name, schema: { validate: () => [] }, parse: this.parse };
         }
         const compiled = compileJsonSchema(v);
         if (Array.isArray(compiled)) {
           for (const p of compiled)
             this.issues.push({ path: joinPath(joinPath(this.at, formatPath(segs)), p.path), code: "schema_invalid", message: p.message });
-          return { op: name, schema: { validate: () => [] } };
+          return { op: name, schema: { validate: () => [] }, parse: this.parse };
         }
-        return { op: name, schema: compiled };
+        return { op: name, schema: compiled, parse: this.parse };
       }
       case "jsonpath": {
         if (!isPlainObject(v)) {
           this.typeIssue(segs, "object", v);
-          return { op: name, paths: [] };
+          return { op: name, paths: [], parse: this.parse };
         }
         const paths: Array<{ expr: string; selectors: JsonPathSelector[]; node: Node }> = [];
         for (const expr of Object.keys(v)) {
@@ -445,7 +456,7 @@ class Compiler {
           if (!parsed.ok) this.issue([...segs, expr], "path_invalid", parsed.message);
           else paths.push({ expr, selectors: parsed.selectors, node });
         }
-        return { op: name, paths };
+        return { op: name, paths, parse: this.parse };
       }
       case "any_of":
       case "all_of":
@@ -722,22 +733,23 @@ function* evalOps(ops: Op[], v: Value, at: PathSegment[], out: Failures): Eval {
         break;
       }
       case "json_schema": {
-        const doc = jsonDocument(v);
+        const doc = jsonDocument(v, o.parse);
         if (!doc.ok) {
           bad(o.op, "unknown", notJson(v));
           break;
         }
         const errors = o.schema.validate(doc.value);
+        const hint = !o.parse && typeof v === "string" && parseJson(v).ok ? " (JSON text, not parsed here)" : "";
         if (errors[0]?.keyword === "limit") bad(o.op, "unknown", `could not decide: ${errors[0].message}`);
         else if (errors.length > 0) {
           const e = errors[0] as { path: string; message: string };
           const more = errors.length > 1 ? ` (and ${formatNumber(errors.length - 1)} more)` : "";
-          bad(o.op, "fail", `does not match the schema: ${e.path === "" ? "" : `${e.path}: `}${e.message}${more}`);
+          bad(o.op, "fail", `does not match the schema: ${e.path === "" ? "" : `${e.path}: `}${e.message}${more}${hint}`);
         }
         break;
       }
       case "jsonpath": {
-        const doc = jsonDocument(v);
+        const doc = jsonDocument(v, o.parse);
         if (!doc.ok) {
           bad(o.op, "unknown", notJson(v));
           break;
@@ -800,9 +812,9 @@ function* evalOps(ops: Op[], v: Value, at: PathSegment[], out: Failures): Eval {
   return status;
 }
 
-/** `json_schema` and `jsonpath` read strings as JSON documents (FOUNDATIONS 2.5). */
-function jsonDocument(v: Value): { ok: true; value: unknown } | { ok: false } {
-  return typeof v === "string" ? parseJson(v) : { ok: true, value: v };
+/** `json_schema` and `jsonpath` read strings as JSON documents (FOUNDATIONS 2.5), unless compiled not to. */
+function jsonDocument(v: Value, parse: boolean): { ok: true; value: unknown } | { ok: false } {
+  return parse && typeof v === "string" ? parseJson(v) : { ok: true, value: v };
 }
 
 // ---------------------------------------------------------------- public API
@@ -837,7 +849,7 @@ function tooDeep(err: unknown): MatchResult {
   if (!(err instanceof RangeError)) throw err;
   return result("unknown", [{ path: "", operator: "limit", status: "unknown", message: TOO_DEEP }]);
 }
-const TOO_DEEP = "the value is nested too deeply to evaluate";
+const TOO_DEEP = "value nested too deeply";
 
 function result(status: MatchStatus, failures: Failures): MatchResult {
   const message =
@@ -854,6 +866,7 @@ class Compiled implements CompiledMatcher {
     readonly spec: Matcher,
     readonly usesJudge: boolean,
     private readonly root: Node,
+    readonly options: { readonly parseJsonStrings: boolean },
   ) {}
 
   match(value: unknown): MatchResult {
@@ -909,13 +922,14 @@ class Compiled implements CompiledMatcher {
 
 /** Validate and compile a matcher spec. Throws `SpecError` (`core.matcher_invalid`) listing every issue. */
 export function compileMatcher(spec: Matcher | unknown, options: CompileOptions = {}): CompiledMatcher {
-  const c = new Compiler(options.at ?? "", options.operators === undefined ? undefined : new Set(options.operators));
+  const parse = options.parseJsonStrings ?? true;
+  const c = new Compiler(options.at ?? "", options.operators === undefined ? undefined : new Set(options.operators), parse);
   const root = c.node(spec, []);
   if (c.issues.length > 0) {
     const issues = options.file === undefined ? c.issues : c.issues.map((i) => ({ ...i, file: options.file as string }));
     throw new SpecError(issues, { code: "core.matcher_invalid", subject: options.file ?? "matcher" });
   }
-  return new Compiled(spec as Matcher, c.usesJudge, root);
+  return new Compiled(spec as Matcher, c.usesJudge, root, Object.freeze({ parseJsonStrings: parse }));
 }
 
 const isCompiled = (m: unknown): m is CompiledMatcher => m instanceof Compiled;

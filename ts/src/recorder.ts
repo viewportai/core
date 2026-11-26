@@ -54,13 +54,18 @@ export class TrajectoryRecorder implements Sink {
   /**
    * Record a finished event, giving it an `evt_` id (from the ids in scope) when it has none. A repeated id (a step
    * that re-executed with seeded ids) is recorded once: an identical re-run (only timing differs) keeps its first
-   * place; a different outcome (a retry) replaces it at the new place. `readTrajectory` uses the same rule.
+   * place, a different outcome of the same operation (a retry) replaces it at the new place, and a different event
+   * reusing the id is kept alongside. `readTrajectory` uses the same rule.
    */
   emit(event: Event): void {
     const e = event.id === undefined ? { ...event, id: (_scope.get()?.ids ?? this.ids).next("evt") } : event;
     const id = e.id as string;
-    if (this.seen.has(id) && this.list.some((x) => x.id === id && replay(x, e))) return; // identical re-run keeps its place
-    if (this.seen.has(id)) this.list = this.list.filter((x) => x.id !== id);
+    if (this.seen.has(id)) {
+      const same = this.list.filter((x) => x.id === id);
+      if (same.some((x) => replay(x, e))) return; // identical re-run keeps its place
+      // A retry of the same operation replaces it at the new place; a different event reusing the id is kept too.
+      this.list = this.list.filter((x) => !same.includes(x) || !sameOperation(x, e));
+    }
     this.seen.add(id);
     this.list.push(e);
   }
@@ -92,6 +97,12 @@ export class TrajectoryRecorder implements Sink {
 const replay = (a: Event, b: Event) => {
   const strip = ({ started_at: _s, latency_ms: _l, ...rest }: Event) => rest;
   return stableJson(strip(a)) === stableJson(strip(b));
+};
+
+/** The same operation (type, tool, call) finishing again, as opposed to a different event reusing an id. */
+const sameOperation = (a: Event, b: Event) => {
+  const f = (e: Event) => e as { tool_name?: string; call_id?: string };
+  return a.type === b.type && f(a).tool_name === f(b).tool_name && f(a).call_id === f(b).call_id;
 };
 
 const isErrorInfo = (e: unknown): e is ErrorInfo =>
@@ -150,19 +161,10 @@ export async function traceSettled<T>(fn: () => T | Promise<T>, options: TraceOp
   if (options.tenant !== undefined && outer?.tenant !== undefined && options.tenant !== outer.tenant)
     throw new ViewportError("core.tenant_mismatch", `a trace for tenant "${options.tenant}" inside tenant "${outer.tenant}"`);
   const tenant = options.tenant ?? outer?.tenant;
-  const recorder = new TrajectoryRecorder({
-    ...options,
-    ...(clock ? { clock } : {}),
-    ...(ids ? { ids } : {}),
-    ...(tenant !== undefined ? { tenant } : {}),
-  });
+  const inherited = { ...(clock ? { clock } : {}), ...(ids ? { ids } : {}), ...(tenant !== undefined ? { tenant } : {}) };
+  const recorder = new TrajectoryRecorder({ ...options, ...inherited });
   // A new recording scope with the recorder innermost; an enclosing span is not a parent of what happens inside.
-  const scope = {
-    sinks: [recorder, ...(outer?.sinks ?? [])],
-    ...(clock ? { clock } : {}),
-    ...(ids ? { ids } : {}),
-    ...(tenant !== undefined ? { tenant } : {}),
-  };
+  const scope = { sinks: [recorder, ...(outer?.sinks ?? [])], ...inherited };
   let result: T;
   try {
     result = await _scope.run(scope, fn);

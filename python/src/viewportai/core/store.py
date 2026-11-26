@@ -13,7 +13,6 @@ import asyncio
 import copy
 import hashlib
 import inspect
-import json
 import logging
 import math
 import os
@@ -128,7 +127,7 @@ class SeededIds:
     def next(self, prefix: str) -> str:
         n = self._counters.get(prefix, 0)
         self._counters[prefix] = n + 1
-        text = json.dumps([self._seed, prefix, n], ensure_ascii=False, separators=(",", ":"))
+        text = _dumps([self._seed, prefix, n])  # JSON.stringify: a lone surrogate is escaped in lowercase hex
         bits = int(hashlib.sha256(text.encode()).hexdigest()[:33], 16) >> 2  # 130 bits
         return prefix + "_" + "".join(_CROCKFORD[(bits >> shift) & 31] for shift in range(125, -1, -5))
 
@@ -203,12 +202,29 @@ def _nn(v: Any, default: Any) -> Any:  # noqa: ANN401 - JSON values
 # ---------------------------------------------------------------- ordering, shared by every store
 
 
-def log_order(records: Sequence[TrajectoryRecord]) -> _Records:
-    """Log order: segments by ``started_at`` (then id), records by ``seq``. Every store returns this order."""
-    opened = {r["segment_id"]: r["started_at"] for r in records if r["kind"] == "segment"}
+def _ms_or_none(iso: object) -> float | None:
+    """``msOf``: the time of an RFC 3339 timestamp in milliseconds, or ``None`` when it does not parse."""
+    n = _ms(iso)
+    return n if math.isfinite(n) else None
 
-    def key(r: TrajectoryRecord) -> tuple[bytes, bytes, float]:
-        return _u16(opened.get(r["segment_id"], "￿")), _u16(r["segment_id"]), r["seq"]
+
+_FAR: Final = float(2**53 - 1)
+
+
+def log_order(records: Sequence[TrajectoryRecord]) -> _Records:
+    """Log order: segments by ``ordinal`` (how many segments the log held when each opened, so a recovery sorts after
+    the execution it recovers even when its clock is behind), then ``started_at`` as a time, then id; records by
+    ``seq``. Every store returns this order."""
+    opened: dict[str, tuple[float, float]] = {}
+    for r in records:
+        if r["kind"] == "segment":
+            ordinal = r.get("ordinal")
+            at = _ms_or_none(r.get("started_at"))
+            opened[r["segment_id"]] = (float(0 if ordinal is None else ordinal), 0.0 if at is None else at)
+
+    def key(r: TrajectoryRecord) -> tuple[float, float, bytes, float]:
+        ordinal, at = opened.get(r["segment_id"], (_FAR, _FAR))
+        return ordinal, at, _u16(r["segment_id"]), r["seq"]
 
     return sorted(records, key=key)
 
@@ -220,15 +236,24 @@ def _cursor_of(records: Sequence[TrajectoryRecord], start: Mapping[str, int] | N
     return _dumps(c)
 
 
+def _is_integer(n: object) -> bool:
+    """``Number.isInteger`` of a parsed JSON value."""
+    if isinstance(n, bool):
+        return False
+    if isinstance(n, int):
+        try:
+            return math.isfinite(float(n))
+        except OverflowError:
+            return False
+    return isinstance(n, float) and math.isfinite(n) and n.is_integer()
+
+
 def _parse_cursor(after: str | None) -> dict[str, int]:
-    if not after:
+    if after is None:
         return {}
-    try:
-        value = json.loads(after)
-    except ValueError:
-        raise ViewportError("core.store_invalid", "the cursor is not a cursor from this store") from None
-    if not isinstance(value, dict):
-        raise ViewportError("core.store_invalid", "the cursor is not a cursor from this store")
+    ok, value = parse_json(after)
+    if not ok or not isinstance(value, dict) or not all(_is_integer(n) for n in cast("dict[str, Any]", value).values()):
+        raise ViewportError("core.store_invalid", "not a cursor from this store")
     return cast("dict[str, int]", value)
 
 
@@ -240,8 +265,25 @@ def _tenant_of(key: Mapping[str, Any]) -> str | None:
     return cast("str | None", key.get("tenant"))
 
 
-def _key_text(k: TrajectoryKey) -> str:
-    return f"{_tenant_of(k) or ''}\u0000{k['trajectory_id']}"
+_ABSENT: Final = object()
+
+
+def _check_key(key: TrajectoryKey, records: Sequence[TrajectoryRecord] = ()) -> None:
+    """Reject an empty tenant or trajectory id, and records of another trajectory or of a segment whose tenant differs
+    from the key's (``core.tenant_mismatch``)."""
+    tenant = _tenant_of(key)
+    if tenant == "":
+        raise ViewportError("core.store_invalid", "tenant must be a non-empty string or absent")
+    trajectory_id = cast("object", key.get("trajectory_id"))
+    if not isinstance(trajectory_id, str) or trajectory_id == "":
+        raise ViewportError("core.store_invalid", "trajectory_id must be a non-empty string")
+    want = _ABSENT if tenant is None else tenant
+    for r in records:
+        if r.get("trajectory_id") != trajectory_id or (r.get("kind") == "segment" and r.get("tenant", _ABSENT) != want):
+            raise ViewportError(
+                "core.tenant_mismatch",
+                f"a record of another trajectory or tenant cannot be appended to {trajectory_id}",
+            )
 
 
 def _mismatch(trajectory_id: str) -> ViewportError:
@@ -264,8 +306,10 @@ def _summary(key: TrajectoryKey, records: Sequence[TrajectoryRecord]) -> StoredT
 
 
 def _filtered(out: _Stored, before: str | None, limit: int | None) -> _Stored:
+    """Newest ``last_at`` first, then trajectory id; both compared by UTF-16 code units, like JavaScript."""
     kept = [s for s in out if before is None or _lt(s["last_at"], before)]
-    kept.sort(key=lambda s: _u16(s["last_at"]), reverse=True)
+    kept.sort(key=lambda s: _u16(s["trajectory_id"]))
+    kept.sort(key=lambda s: _u16(s["last_at"]), reverse=True)  # reverse keeps equal elements in their order
     return kept if limit is None else kept[:limit]
 
 
@@ -291,10 +335,16 @@ class MemoryStore:
     """An in-memory store, for tests and single-process tools. Create it with ``memory()``."""
 
     def __init__(self) -> None:
-        self._data: dict[str, _Entry] = {}
+        # Keyed by (tenant or None, trajectory_id): no tenant and every tenant name stay distinct.
+        self._data: dict[tuple[str | None, str], _Entry] = {}
+
+    @staticmethod
+    def _id(key: TrajectoryKey) -> tuple[str | None, str]:
+        return _tenant_of(key), key["trajectory_id"]
 
     def append(self, key: TrajectoryKey, records: Sequence[TrajectoryRecord]) -> None:
-        k = _key_text(key)
+        _check_key(key, records)
+        k = self._id(key)
         entry = self._data.get(k)
         if entry is None:
             for other in self._data.values():
@@ -310,21 +360,23 @@ class MemoryStore:
             entry.records.append(copy.deepcopy(r))
 
     def read(self, key: TrajectoryKey, *, after: str | None = None) -> tuple[_Records, str]:
-        entry = self._data.get(_key_text(key))
-        records = log_order(entry.records if entry else [])
+        _check_key(key)
+        entry = self._data.get(self._id(key))
+        records = log_order(copy.deepcopy(entry.records) if entry else [])
         cursor = _parse_cursor(after)
-        return copy.deepcopy(_after_cursor(records, cursor)), _cursor_of(records, cursor)
+        return _after_cursor(records, cursor), _cursor_of(records, cursor)
 
     def list(self, *, tenant: str | None = None, before: str | None = None, limit: int | None = None) -> _Stored:
         out = [
             _summary(e.key, log_order(e.records))
             for e in self._data.values()
-            if (tenant is None or _tenant_of(e.key) == tenant) and e.records
+            if e.records and (tenant is None or _tenant_of(e.key) == tenant)
         ]
         return _filtered(out, before, limit)
 
     def delete(self, key: TrajectoryKey) -> None:
-        self._data.pop(_key_text(key), None)
+        _check_key(key)
+        self._data.pop(self._id(key), None)
 
 
 def memory() -> MemoryStore:
@@ -334,111 +386,144 @@ def memory() -> MemoryStore:
 
 # ---------------------------------------------------------------- jsonl
 
-_SAFE: Final = re.compile(r"[A-Za-z0-9_.:@-]{1,200}")
 _SUFFIX: Final = ".records.jsonl"
+_HEX: Final = re.compile(r"(?:[0-9a-f]{2})+")
 
 
-def _part(s: str, what: str) -> str:
-    if not _SAFE.fullmatch(s) or s in (".", ".."):
-        raise ViewportError("core.store_invalid", f"{what} {json.dumps(s)} cannot be a file name")
-    return s
+def _hex_name(s: object, what: str) -> str:
+    """File-name-safe on every filesystem, including case-insensitive ones: lowercase hex of the UTF-8 bytes."""
+    try:
+        raw = s.encode("utf-8") if isinstance(s, str) and s != "" else None
+    except UnicodeEncodeError:  # a lone surrogate
+        raw = None
+    if raw is None:
+        raise ViewportError("core.store_invalid", f"{what} must be a non-empty, well-formed string")
+    if len(raw) > 100:
+        raise ViewportError("core.store_invalid", f"{what} is longer than 100 bytes")
+    return raw.hex()
+
+
+def _unhex(h: str) -> str:
+    return bytes.fromhex(h).decode("utf-8", errors="replace")
 
 
 class JsonlStore:
-    """Append-only JSONL files: ``<dir>/<tenant or _>/<trajectory_id>/<segment_id>.records.jsonl``. One file per
-    segment, so every file has exactly one writer and recovery never interleaves with a slow old process. A torn final
-    line (a crash mid-write) is ignored; a bad line anywhere else raises. ``fsync=True`` syncs every record. Create it
-    with ``jsonl(dir)``."""
+    """Append-only JSONL files: ``<dir>/<tenant>/<trajectory>/<segment>.records.jsonl``, each name the lowercase hex
+    of its id (tenant directories ``t<hex>``, ``_`` for none), so ids that differ only in case or contain any character
+    stay apart on every filesystem. One file per segment, so every file has exactly one writer and recovery never
+    interleaves with a slow old process. A line that does not parse (a torn write) is skipped; a write always starts
+    on a new line and is retried until every byte is written. ``fsync=True`` syncs every record. Create it with
+    ``jsonl(dir)``."""
 
     def __init__(self, dir: str | os.PathLike[str], *, fsync: bool = False) -> None:
         self._dir = os.fspath(dir)
         self._fsync = fsync
-        self._last_seq: dict[str, int] = {}
-
-    def _tenant_dir(self, tenant: str | None) -> str:
-        return os.path.join(self._dir, "_" if tenant is None else _part(tenant, "tenant"))
-
-    def _traj_dir(self, k: TrajectoryKey) -> str:
-        return os.path.join(self._tenant_dir(_tenant_of(k)), _part(k["trajectory_id"], "trajectory id"))
+        self._files: dict[str, tuple[int, bool]] = {}  # file -> (last seq, ends with a newline)
 
     @staticmethod
-    def _read_segment(file: str) -> _Records:
+    def _tenant_name(tenant: str | None) -> str:
+        return "_" if tenant is None else "t" + _hex_name(tenant, "tenant")
+
+    def _traj_dir(self, k: TrajectoryKey) -> str:
+        return os.path.join(self._dir, self._tenant_name(_tenant_of(k)), _hex_name(k["trajectory_id"], "trajectory id"))
+
+    @staticmethod
+    def _text(file: str) -> str:
         with open(file, encoding="utf-8", errors="replace", newline="") as fh:
-            lines = fh.read().split("\n")
+            return fh.read()
+
+    @staticmethod
+    def _parse_lines(text: str) -> _Records:
         out: _Records = []
-        for i, line in enumerate(lines):
+        for line in text.split("\n"):
             if line == "":
                 continue
             ok, value = parse_json(line)
-            if ok:
+            if ok:  # a line that does not parse is a torn write (a crash or full disk mid-record): never committed
                 out.append(cast("TrajectoryRecord", value))
-            elif i != len(lines) - 1:  # the last line may be the torn end of a crashed writer
-                raise ViewportError("core.store_invalid", f"{file}:{i + 1}: not a JSON record")
         return out
 
     def _read_all(self, k: TrajectoryKey) -> _Records:
         d = self._traj_dir(k)
-        if not os.path.exists(d):
+        if not os.path.isdir(d):
             return []
         return log_order(
-            [r for f in os.listdir(d) if f.endswith(_SUFFIX) for r in self._read_segment(os.path.join(d, f))]
+            [r for f in os.listdir(d) if f.endswith(_SUFFIX) for r in self._parse_lines(self._text(os.path.join(d, f)))]
         )
 
+    def _write_all(self, fd: int, text: str) -> None:
+        data = memoryview(text.encode("utf-8"))
+        offset = 0
+        while offset < len(data):
+            offset += os.write(fd, data[offset:])  # a write may take fewer bytes than asked
+
     def append(self, key: TrajectoryKey, records: Sequence[TrajectoryRecord]) -> None:
+        _check_key(key, records)
         d = self._traj_dir(key)
-        if not os.path.exists(d):
+        if not os.path.isdir(d):
             # The same trajectory id under another tenant is refused.
-            if os.path.exists(self._dir):
-                mine = self._tenant_dir(_tenant_of(key))
+            own = self._tenant_name(_tenant_of(key))
+            traj = _hex_name(key["trajectory_id"], "trajectory id")
+            if os.path.isdir(self._dir):
                 for t in os.listdir(self._dir):
-                    other = os.path.join(self._dir, t)
-                    if os.path.exists(os.path.join(other, key["trajectory_id"])) and other != mine:
+                    if t != own and os.path.isdir(os.path.join(self._dir, t, traj)):
                         raise _mismatch(key["trajectory_id"])
             os.makedirs(d, exist_ok=True)
         for r in records:
-            file = os.path.join(d, _part(r["segment_id"], "segment id") + _SUFFIX)
-            if file not in self._last_seq:
-                self._last_seq[file] = (
-                    max([-1, *(x["seq"] for x in self._read_segment(file))]) if os.path.exists(file) else -1
-                )
-            if r["seq"] <= self._last_seq[file]:
+            file = os.path.join(d, _hex_name(r["segment_id"], "segment id") + _SUFFIX)
+            state = self._files.get(file)
+            if state is None:
+                text = self._text(file) if os.path.exists(file) else ""
+                last = max([-1, *(x["seq"] for x in self._parse_lines(text))])
+                state = self._files[file] = (last, text == "" or text.endswith("\n"))
+            last, newline = state
+            if r["seq"] <= last:
                 continue  # at-least-once: already written
-            data = (_dumps(r) + "\n").encode("utf-8")
             fd = os.open(file, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666)
             try:
-                os.write(fd, data)  # one write per record
+                self._write_all(fd, ("" if newline else "\n") + _dumps(r) + "\n")
                 if self._fsync:
                     os.fsync(fd)
             finally:
                 os.close(fd)
-            self._last_seq[file] = r["seq"]
+            self._files[file] = (r["seq"], True)
 
     def read(self, key: TrajectoryKey, *, after: str | None = None) -> tuple[_Records, str]:
+        _check_key(key)
         records = self._read_all(key)
         cursor = _parse_cursor(after)
         return _after_cursor(records, cursor), _cursor_of(records, cursor)
 
     def list(self, *, tenant: str | None = None, before: str | None = None, limit: int | None = None) -> _Stored:
-        if not os.path.exists(self._dir):
+        if not os.path.isdir(self._dir):
             return []
-        tenants = [_part(tenant, "tenant")] if tenant is not None else sorted(os.listdir(self._dir))
+        tenants = [self._tenant_name(tenant)] if tenant is not None else sorted(os.listdir(self._dir))
         out: _Stored = []
         for t in tenants:
             td = os.path.join(self._dir, t)
-            if not os.path.exists(td):
+            ours = t == "_" or (t.startswith("t") and _HEX.fullmatch(t[1:]) is not None and len(t) <= 201)
+            if not os.path.isdir(td) or not ours:
                 continue
-            for tid in sorted(os.listdir(td)):
-                key = cast("TrajectoryKey", {"trajectory_id": tid} if t == "_" else {"tenant": t, "trajectory_id": tid})
+            for name in sorted(os.listdir(td)):
+                if not _HEX.fullmatch(name) or len(name) > 200 or not os.path.isdir(os.path.join(td, name)):
+                    continue
+                key = cast(
+                    "TrajectoryKey",
+                    {"trajectory_id": _unhex(name)}
+                    if t == "_"
+                    else {"tenant": _unhex(t[1:]), "trajectory_id": _unhex(name)},
+                )
                 records = self._read_all(key)
                 if records:
                     out.append(_summary(key, records))
         return _filtered(out, before, limit)
 
     def delete(self, key: TrajectoryKey) -> None:
+        _check_key(key)
         d = self._traj_dir(key)
+        for file in [f for f in self._files if os.path.dirname(f) == d]:
+            del self._files[file]
         shutil.rmtree(d, ignore_errors=True)
-        for file in [f for f in self._last_seq if os.path.dirname(f) == d]:
-            del self._last_seq[file]
 
 
 def jsonl(dir: str | os.PathLike[str], *, fsync: bool = False) -> JsonlStore:
@@ -485,15 +570,18 @@ def _error_dict(error: object) -> dict[str, Any]:
 
 
 class StoreSink:
-    """A Sink that writes one segment of a trajectory to a store. Create it with ``store_sink``."""
+    """A Sink that writes one segment of a trajectory to a store. Create it with ``store_sink``.
+
+    Writes are in order: a sync store writes through; an async store's appends are chained one after another, and after
+    the first failure nothing more is written (a log with a hole is worse than a short one) and ``flush`` raises it."""
 
     __slots__ = (
         "_attributes",
+        "_chain",
         "_clock",
         "_episode_id",
         "_failure",
         "_key",
-        "_pending",
         "_redact",
         "_seq",
         "_store",
@@ -513,6 +601,7 @@ class StoreSink:
         attributes: Mapping[str, Any] | None = None,
         redact: Callable[[TrajectoryRecord], TrajectoryRecord] | None = None,
         clock: Clock | None = None,
+        ordinal: int | None = None,
     ) -> None:
         self._store = store
         self._clock: Clock = clock if clock is not None else SYSTEM_CLOCK
@@ -524,11 +613,14 @@ class StoreSink:
         self._key = cast(
             "TrajectoryKey", {"trajectory_id": trajectory_id, **({"tenant": tenant} if tenant is not None else {})}
         )
+        _check_key(self._key)
         self.segment_id: str = UlidIds(clock=self._clock).next("seg")
         self._seq = 0
-        self._pending: list[Awaitable[None]] = []
-        self._failure: BaseException | None = None
+        self._chain: Awaitable[None] | None = None
+        self._failure: Exception | None = None
         segment: TrajectoryRecord = {**self._base(), "kind": "segment", "started_at": iso_timestamp(self._clock.now())}
+        if ordinal is not None:
+            segment["ordinal"] = ordinal
         if episode_id is not None:
             segment["episode_id"] = episode_id
         if tenant is not None:
@@ -543,16 +635,49 @@ class StoreSink:
         seq, self._seq = self._seq, self._seq + 1
         return {"trajectory_id": self._trajectory_id, "segment_id": self.segment_id, "seq": seq}
 
+    def _fail(self, err: Exception) -> None:
+        if self._failure is None:
+            self._failure = err
+
+    @staticmethod
+    def _schedule(work: Awaitable[None]) -> Awaitable[None]:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return work  # no loop yet: it runs when flushed
+        return asyncio.ensure_future(work)  # in flight now, like a started promise
+
+    async def _first(self, done: Awaitable[None]) -> None:
+        try:
+            await done
+        except Exception as err:
+            self._fail(err)
+
+    async def _then(self, prev: Awaitable[None], stored: TrajectoryRecord) -> None:
+        await prev
+        if self._failure is not None:
+            return
+        try:
+            done = self._store.append(self._key, [stored])
+            if inspect.isawaitable(done):
+                await done
+        except Exception as err:
+            self._fail(err)
+
     def _write(self, record: TrajectoryRecord) -> None:
+        if self._failure is not None:
+            return
         stored = self._redact(record) if self._redact is not None else record
-        done = self._store.append(self._key, [stored])
-        if inspect.isawaitable(done):
+        if self._chain is None:
             try:
-                asyncio.get_running_loop()
-            except RuntimeError:
-                self._pending.append(done)  # no loop yet: it runs when flushed
-            else:
-                self._pending.append(asyncio.ensure_future(done))  # in flight now, like a started promise
+                done = self._store.append(self._key, [stored])
+            except Exception as err:
+                self._fail(err)
+                return
+            if inspect.isawaitable(done):
+                self._chain = self._schedule(self._first(done))
+            return
+        self._chain = self._schedule(self._then(self._chain, stored))
 
     def _record(self, kind: str, event: Event | Mapping[str, Any]) -> None:
         data = coerce_event(event).to_dict()
@@ -583,17 +708,17 @@ class StoreSink:
 
     async def flush(self) -> None:
         """Resolves when every record so far is in the store (async stores); raises the first append failure."""
-        while self._pending:
-            try:
-                await self._pending.pop(0)
-            except Exception as err:
-                if self._failure is None:
-                    self._failure = err
+        chain = self._chain
+        if chain is not None:
+            if not isinstance(chain, asyncio.Future):
+                chain = self._chain = asyncio.ensure_future(chain)  # a chain that was waiting for a loop
+            await chain
         if self._failure is not None:
             raise self._failure
 
     def flush_sync(self) -> None:
-        if self._pending:
+        chain = self._chain
+        if chain is not None and not (isinstance(chain, asyncio.Future) and chain.done()):
             _settle_sync(self.flush())  # asyncio.run, or an error inside a running loop
         elif self._failure is not None:
             raise self._failure
@@ -622,9 +747,11 @@ def store_sink(
     attributes: Mapping[str, Any] | None = None,
     redact: Callable[[TrajectoryRecord], TrajectoryRecord] | None = None,
     clock: Clock | None = None,
+    ordinal: int | None = None,
 ) -> StoreSink:
     """Open a segment of ``trajectory_id`` in ``store`` and return the sink that records into it. ``redact`` runs on
-    every record before it is written (FOUNDATIONS 8.3): drop or mask personal data there."""
+    every record before it is written (FOUNDATIONS 8.3): drop or mask personal data there. ``ordinal`` is how many
+    segments the trajectory already had when this one opened; it orders recoveries despite clock skew."""
     return StoreSink(
         store,
         trajectory_id=trajectory_id,
@@ -634,6 +761,7 @@ def store_sink(
         attributes=attributes,
         redact=redact,
         clock=clock,
+        ordinal=ordinal,
     )
 
 
@@ -656,13 +784,12 @@ class DurableTrace:
             {"trajectory_id": a["trajectory_id"], **({"tenant": a["tenant"]} if a["tenant"] is not None else {})},
         )
 
-    def _refuse_existing(self, read: tuple[_Records, str]) -> None:
-        if self._exclusive and read[0]:
+    def _open(self, read: tuple[_Records, str]) -> Trace:
+        records = read[0]
+        if self._exclusive and records:
             raise ViewportError(
                 "core.trajectory_exists", f"trajectory {self._args['trajectory_id']} already has records"
             )
-
-    def _open(self) -> Trace:
         if self._trace is not None:
             raise RuntimeError("a durable_trace can be entered once; create a new one per with block")
         a = self._args
@@ -675,8 +802,9 @@ class DurableTrace:
             attributes=a["attributes"],
             redact=a["redact"],
             clock=a["clock"],
+            ordinal=sum(1 for r in records if r["kind"] == "segment"),
         )
-        ids = a["ids"] or SeededIds(f"{a['tenant'] or ''}:{a['trajectory_id']}:{a['episode_id'] or ''}")
+        ids = a["ids"] or SeededIds(_dumps([a["tenant"], a["trajectory_id"], a["episode_id"]]))
         scope = with_sink(sink)
         scope.__enter__()
         inner = trace(
@@ -708,9 +836,7 @@ class DurableTrace:
         return self._sink
 
     def __enter__(self) -> Trace:
-        if self._exclusive:
-            self._refuse_existing(_settle_sync(self._args["store"].read(self._key())))
-        return self._open()
+        return self._open(_settle_sync(self._args["store"].read(self._key())))
 
     def __exit__(
         self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None
@@ -719,9 +845,7 @@ class DurableTrace:
         return False
 
     async def __aenter__(self) -> Trace:
-        if self._exclusive:
-            self._refuse_existing(await _settle(self._args["store"].read(self._key())))
-        return self._open()
+        return self._open(await _settle(self._args["store"].read(self._key())))
 
     async def __aexit__(
         self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None
@@ -746,9 +870,16 @@ def durable_trace(
     """Record one execution of a durable run as a segment of ``trajectory_id``. Open it inside the workflow body: the
     same code runs on first execution and on recovery. ``with`` and ``async with`` both work and yield this
     execution's ``Trace``; ``read_trajectory`` gives the whole run. Errors from the block are recorded and propagate
-    unchanged. ``exclusive`` raises ``core.trajectory_exists`` when the trajectory already has records (the default
-    appends, a recovery). Ids default to ``SeededIds(tenant:trajectory_id:episode_id)``, so the (deterministic) body
-    emits the same ids on recovery."""
+    unchanged. ``episode_id`` is required: every execution of the same episode (first run and recoveries) passes the
+    same id, and different episodes different ids; it seeds the body's ids, so two episodes can never reuse each
+    other's (``core.store_invalid`` without it). ``exclusive`` raises ``core.trajectory_exists`` when the trajectory
+    already has records (the default appends, a recovery). Ids default to
+    ``SeededIds(json([tenant, trajectory_id, episode_id]))``, so the (deterministic) body emits the same ids on
+    recovery."""
+    if not isinstance(episode_id, str) or episode_id == "":
+        raise ViewportError(
+            "core.store_invalid", "durable_trace needs an episode_id (the same for every execution of one episode)"
+        )
     return DurableTrace(
         {
             "store": store,
@@ -775,7 +906,7 @@ class DurableStep:
         self._scope: InScope | None = None
 
     def __enter__(self) -> None:
-        self._scope = with_ids(SeededIds(self._key))
+        self._scope = with_ids(SeededIds(_dumps([current_scope().tenant, self._key])))
         self._scope.__enter__()
 
     def __exit__(
@@ -817,9 +948,10 @@ def _flushables() -> list[tuple[object, Callable[[], object]]]:
 
 
 def durable_step(key: str) -> DurableStep:
-    """Run one durable step: ids seeded by ``key`` (the host's execution identity, e.g. ``f"{workflow_id}:{step_id}"``),
-    so a re-executed step emits the same ids, and every store sink in scope flushed when the block ends, so the step's
-    records are durable before the runtime checkpoints it. Use it as ``with`` or ``async with``."""
+    """Run one durable step: ids seeded by the scope's tenant and ``key`` (the host's execution identity, e.g.
+    ``f"{workflow_id}:{step_id}"``), so a re-executed step emits the same ids and two tenants never share them, and
+    every store sink in scope flushed when the block ends, so the step's records are durable before the runtime
+    checkpoints it. Use it as ``with`` or ``async with``."""
     return DurableStep(key)
 
 
@@ -856,15 +988,21 @@ _MISS: Final = object()
 
 def _replay(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
     """The same event emitted again by a re-run (only timing differs): it keeps its first position."""
-
-    def strip(e: Mapping[str, Any]) -> dict[str, Any]:
-        return {k: v for k, v in e.items() if k not in ("started_at", "latency_ms", "episode_id")}
-
-    return stable_json(strip(a)) == stable_json(strip(b))
+    return _stripped(a) == _stripped(b)
 
 
-def _same_event(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+def _stripped(e: Mapping[str, Any]) -> str:
+    return stable_json({k: v for k, v in e.items() if k not in ("started_at", "latency_ms", "episode_id")})
+
+
+def _same_operation(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+    """A retry of the same operation (same type, tool and call), as opposed to a different event reusing an id."""
     return all(a.get(k, _MISS) == b.get(k, _MISS) for k in ("type", "tool_name", "call_id"))
+
+
+def _hk(v: object) -> str:
+    """A dictionary key for an id or wait id of any JSON type (``1`` and ``true`` stay distinct, as in JavaScript)."""
+    return stable_json(v)
 
 
 @dataclass(slots=True)
@@ -873,14 +1011,35 @@ class _Seg:
     episode: str
     started_at: str = ""
     ended_at: str | None = None
+    first: float | None = None
+    last: float | None = None
     last_at: str = ""
     end: TrajectoryRecord | None = None
     open: TrajectoryRecord | None = None
 
+    def touch(self, iso: object) -> None:
+        t = _ms_or_none(iso)
+        if t is None:
+            return
+        if self.first is None or t < self.first:
+            self.first = t
+        if self.last is None or t > self.last:
+            self.last = t
+            self.last_at = cast("str", iso)
+
+
+@dataclass(slots=True)
+class _Placed:
+    event: dict[str, Any]
+    order: int
+    seg: _Seg
+    attempts: int = 1
+
 
 def stitch(records: Sequence[TrajectoryRecord]) -> Trajectory:
-    """Stitch records into one trajectory (any order; they are put in log order first). Pure; the rules are DESIGN.md's
-    and the vectors in spec/conformance/stitch/ pin them in both languages. Records are never modified."""
+    """Stitch records into one trajectory (any order; they are put in log order first). Pure and O(n log n); the rules
+    are DESIGN.md's and the vectors in spec/conformance/stitch/ pin them in both languages. Records are never
+    modified."""
     return Trajectory.model_validate(_stitch_dict(records))
 
 
@@ -895,101 +1054,127 @@ def _stitch_dict(input_records: Sequence[TrajectoryRecord]) -> dict[str, Any]:
             s.open = r
             s.started_at = r["started_at"]
             s.episode = _nn(r.get("episode_id"), r["segment_id"])
-        if r["kind"] == "end":
+            s.touch(r["started_at"])
+        elif r["kind"] == "end":
             s.end = r
             s.ended_at = r["ended_at"]
-        if r["kind"] == "segment":
-            at = r["started_at"]
-        elif r["kind"] == "end":
-            at = r["ended_at"]
+            s.touch(r["ended_at"])
         else:
-            at = _nn(r["event"].get("started_at"), "")
-        if _lt(s.last_at, at):
-            s.last_at = at
-    # The newest segment of each episode decides whether an unfinished span is still open or was interrupted.
+            s.touch(r["event"].get("started_at"))
+    ordered = list(segs.values())
+    # A segment without its opening record (a failed first write) starts at its earliest timestamp.
+    for s in ordered:
+        if s.started_at == "":
+            if s.first is not None:
+                s.started_at = iso_timestamp(s.first)
+            else:
+                s.started_at = next((x.started_at for x in ordered if x.started_at != ""), "1970-01-01T00:00:00.000Z")
+    # Log order (ordinal first) decides the newest segment of each episode, never the wall clock.
     newest: dict[str, _Seg] = {}
-    for s in segs.values():
-        n = newest.get(s.episode)
-        if n is None or not _lt(s.started_at, n.started_at):
-            newest[s.episode] = s
+    for s in ordered:
+        newest[s.episode] = s
 
     def live(s: _Seg) -> bool:
         return newest[s.episode] is s and s.end is None
 
-    events: list[dict[str, Any]] = []
-    finished: dict[Any, int] = {}  # id -> index in events
-    started: dict[Any, tuple[dict[str, Any], _Seg]] = {}
-    attempts: dict[Any, int] = {}
-    conflicts: list[Any] = []
-    for r in records:
+    finished: dict[str, _Placed] = {}
+    extra: list[_Placed] = []
+    extra_seen: set[tuple[str, str]] = set()
+    started: dict[str, _Placed] = {}
+    diagnostics: list[dict[str, Any]] = []
+    for order, r in enumerate(records):
         if r["kind"] not in ("start", "event"):
             continue
         seg = segs[r["segment_id"]]
         e: dict[str, Any] = {**r["event"], "episode_id": _nn(r["event"].get("episode_id"), seg.episode)}
-        eid = e.get("id")
+        eid = e.get("id", _MISS)
+        if eid is _MISS:
+            if r["kind"] == "event":
+                extra.append(_Placed(e, order, seg))
+            continue
+        key = _hk(eid)
         if r["kind"] == "start":
-            if eid not in finished:
-                started[eid] = (e, seg)
+            if key not in finished and key not in started:
+                started[key] = _Placed(e, order, seg)
             continue
-        started.pop(eid, None)
-        i = finished.get(eid)
-        if i is not None and not _same_event(events[i], e):
-            conflicts.append(eid)
-            events.append(e)
-            finished[f"{eid}\u0000{len(conflicts)}"] = len(events) - 1
-            continue
-        if i is not None and _replay(events[i], e):
+        started.pop(key, None)
+        prev = finished.get(key)
+        if prev is None:
+            finished[key] = _Placed(e, order, seg)
+        elif _replay(prev.event, e):
             continue  # a deterministic re-run: keep the first
-        if i is not None:
-            events.pop(i)
-            for k, v in finished.items():
-                if v > i:
-                    finished[k] = v - 1
-            attempts[eid] = attempts.get(eid, 1) + 1
-        events.append(e)
-        finished[eid] = len(events) - 1
-    for eid, count in attempts.items():
-        winner = events[finished[eid]]
-        winner["attributes"] = {**_nn(winner.get("attributes"), {}), "attempts": count}
-    for event, seg in started.values():
-        events.append(
-            event
-            if live(seg)
-            else {
-                **event,
-                "error": {"type": "core.interrupted", "message": "the process stopped before this span finished"},
-            }
-        )
+        elif not _same_operation(prev.event, e):
+            # A different event reusing an id: both kept, and visible.
+            ident = (key, _stripped(e))
+            if ident in extra_seen:
+                continue
+            extra_seen.add(ident)
+            extra.append(_Placed(e, order, seg))
+            diagnostics.append({"code": "core.id_conflict", "id": eid})
+        else:
+            # The same operation finished again with another outcome (a retry): the last wins at its own place,
+            # counted, and named, so a step that forgot durable_step can never replace another step's event silently.
+            finished[key] = _Placed(e, order, seg, prev.attempts + 1)
+            diagnostics.append({"code": "core.id_replaced", "id": eid})
+    placed = [*finished.values(), *extra]
+    for p in started.values():
+        if live(p.seg):
+            placed.append(p)
+        else:
+            error = {"type": "core.interrupted", "message": "the process stopped before this span finished"}
+            placed.append(_Placed({**p.event, "error": error}, p.order, p.seg))
+    placed.sort(key=lambda p: p.order)
+    events = [
+        {**p.event, "attributes": {**_nn(p.event.get("attributes"), {}), "attempts": p.attempts}}
+        if p.attempts > 1
+        else p.event
+        for p in placed
+    ]
 
-    # Waits: a resume without waited_ms gets it from its suspend.
-    suspended: dict[Any, str] = {}
+    # Waits pair by wait_id in any order; a resume without waited_ms gets it from its suspend (never negative).
+    suspends: dict[str, dict[str, Any]] = {}
+    resumed: set[str] = set()
     for e in events:
         w = e.get("wait_id", _MISS)
-        if e.get("type") == "suspend" and w is not _MISS:
-            suspended[w] = _nn(e.get("started_at"), "")
-        if e.get("type") == "resume" and w is not _MISS:
-            from_ = suspended.pop(w, None)
-            if "waited_ms" not in e and from_ and e.get("started_at"):
-                e["waited_ms"] = round_ms(_ms(e["started_at"]) - _ms(from_))
+        if w is _MISS:
+            continue
+        if e.get("type") == "suspend" and _hk(w) not in suspends:
+            suspends[_hk(w)] = e
+        if e.get("type") == "resume":
+            resumed.add(_hk(w))
+    for e in events:
+        w = e.get("wait_id", _MISS)
+        if e.get("type") != "resume" or w is _MISS or "waited_ms" in e:
+            continue
+        sus = suspends.get(_hk(w))
+        start = _ms_or_none(sus.get("started_at")) if sus is not None else None
+        end = _ms_or_none(e.get("started_at"))
+        if start is not None and end is not None:
+            e["waited_ms"] = round_ms(max(0.0, end - start))
+    waiting = any(w not in resumed for w in suspends)
 
-    ordered = sorted(segs.values(), key=lambda s: (_u16(s.started_at), _u16(s.id)))
     first, last = ordered[0], ordered[-1]
-    last_at = ""
+    last_seg = first
     for s in ordered:
-        if _lt(last_at, s.last_at):
-            last_at = s.last_at
+        if (-math.inf if s.last is None else s.last) > (-math.inf if last_seg.last is None else last_seg.last):
+            last_seg = s
+    last_at = last_seg.last_at or first.started_at
 
     def seg_status(s: _Seg) -> str:
         return "ended" if s.end else "open" if live(s) else "interrupted"
 
     def active_ms(s: _Seg) -> float:
-        return _ms(s.ended_at) - _ms(s.started_at) if s.ended_at else _ms(s.last_at) - _ms(s.started_at)
+        ended = _ms_or_none(s.ended_at)
+        until = ended if ended is not None else (s.last if s.last is not None else 0.0)
+        began = _ms_or_none(s.started_at)
+        return max(0.0, until - (began if began is not None else 0.0))
 
     episodes: list[dict[str, Any]] = []
+    by_episode: dict[str, dict[str, Any]] = {}
     for s in ordered:
-        ep: dict[str, Any] | None = next((x for x in episodes if x["id"] == s.episode), None)
+        ep = by_episode.get(s.episode)
         if ep is None:
-            ep = {"id": s.episode, "started_at": s.started_at, "segments": []}
+            ep = by_episode[s.episode] = {"id": s.episode, "started_at": s.started_at, "segments": []}
             episodes.append(ep)
         segments: list[dict[str, Any]] = ep["segments"]
         entry: dict[str, Any] = {"id": s.id, "started_at": s.started_at}
@@ -1015,23 +1200,28 @@ def _stitch_dict(input_records: Sequence[TrajectoryRecord]) -> dict[str, Any]:
             else "interrupted"
         )
     status: RunStatus
-    if suspended:
+    if waiting:
         status = "suspended"
     elif last.end:
         status = "failed" if _truthy(last.end.get("error")) else "completed"
     else:
         status = "running" if live(last) else "interrupted"
 
+    began = _ms_or_none(first.started_at)
+    latest = _ms_or_none(last_at)
     t: dict[str, Any] = {
         "$schema": TRAJECTORY_SCHEMA_URL,
-        "id": first.open["trajectory_id"] if first.open else records[0]["trajectory_id"],
+        "id": records[0]["trajectory_id"],
         "started_at": first.started_at,
-        "latency_ms": round_ms(_ms(last_at) - _ms(first.started_at)),
+        "latency_ms": round_ms(
+            max(0.0, (latest if latest is not None else 0.0) - (began if began is not None else 0.0))
+        ),
     }
-    if first.open is not None:
-        for k in ("tenant", "input"):
-            if k in first.open:
-                t[k] = first.open[k]
+    opener = next((s.open for s in ordered if s.open is not None and "tenant" in s.open), None)
+    if opener is not None:
+        t["tenant"] = opener["tenant"]
+    if first.open is not None and "input" in first.open:
+        t["input"] = first.open["input"]
     if last.end is not None:
         for k in ("output", "error"):
             if k in last.end:
@@ -1041,7 +1231,7 @@ def _stitch_dict(input_records: Sequence[TrajectoryRecord]) -> dict[str, Any]:
         "active_ms": round_ms(sum(active_ms(s) for s in ordered)),
         "last_at": last_at,
         "episodes": episodes,
-        **({"diagnostics": [{"code": "core.id_conflict", "id": c} for c in conflicts]} if conflicts else {}),
+        **({"diagnostics": diagnostics} if diagnostics else {}),
     }
     t["events"] = events
     return t

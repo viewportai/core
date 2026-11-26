@@ -266,3 +266,4 @@ export function fakeTool<R = unknown>(
   });
   return Object.defineProperty(tool, "calls", { value: calls, enumerable: false }) as unknown as FakeTool<R>;
 }
+export { type CrashAdapter, type CrashCase, type CrashResult, type CrashScenarios, type CrashStep, runCrashScenarios } from "./crash.js";

@@ -43,6 +43,13 @@ operators keeps, for example, `judge` out of policies.
 
 <include lang="ts" meta='title="main.ts" tab="TypeScript" tab-group="lang"'>../../examples/ts/matcher-compile/main.ts#compile-allowlist</include>
 
+`json_schema` and `jsonpath` read a string value as a JSON document by default (what an eval wants when a model
+returns JSON as text). Compile with `parse_json_strings=False` / `{ parseJsonStrings: false }` to check a string as
+the string itself: the mode HITL uses for policy conditions, where a tool argument that happens to hold JSON text
+must not be read as an object. The option is fixed at compile time and shown on `compiled.options`, so a policy
+digest covers it. In that mode JSON Schema rules apply as written, so `maximum` only constrains numbers: pair it
+with `type: number`. A value holding NaN or Infinity anywhere is `unknown` as a whole: neither is JSON.
+
 ## Judges
 
 The `judge` operator asks a grader you supply. Core ships no model code; Viewport Evals provides LLM judges. Specs

@@ -189,7 +189,8 @@ describe("traceSettled", () => {
 describe("durable re-execution", () => {
   it("a step re-executed with seeded ids records each event once, the last version in place", async () => {
     const { SeededIds } = await import("../src/store/index.js");
-    const { withIds, emit: send } = await import("../src/sink.js");
+    const { emit: send } = await import("../src/sink.js");
+    const { withIds } = await import("../src/store/index.js");
     const step = (content: string) =>
       withIds(new SeededIds("wf_1:step_2"), () => send({ type: "message", role: "assistant", content } as never));
     const { trajectory } = await trace(() => {

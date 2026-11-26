@@ -296,11 +296,11 @@ whole = read_trajectory(store, "trj_booking_42", tenant="acme")
 - **Writing.** `storeSink(store, { trajectoryId, episodeId?, tenant?, attributes?, redact? })` is a Sink with
   `flush()` and `close({ output, error })`. `durableTrace(fn, options)` opens one (appending to an existing
   trajectory by default; `exclusive: true` raises `core.trajectory_exists`), seeds the scope with
-  `SeededIds(tenant:trajectoryId:episodeId)` unless `ids` is given (the body must be deterministic, as durable
-  runtimes already require), runs `fn`, and closes. `durableStep(key, fn)` runs `fn` under `SeededIds(key)` and
+  `SeededIds(jcs([tenant, trajectoryId, episodeId]))` unless `ids` is given (`episodeId` is required) (the body must be deterministic, as durable
+  runtimes already require), runs `fn`, and closes. `durableStep(key, fn)` runs `fn` under `SeededIds(jcs([tenant, key]))` and
   awaits the sink's `flush()` before returning, the rule that makes records durable before a step checkpoints.
 - **Ordering and dedupe (one rule for the recorder, the reader and Console).** Records order by (segment
-  `started_at`, `seq`). Events dedupe by `id`; the last finish wins at its own position (so completion order holds).
+  `ordinal`, `started_at`, `seq`), the ordinal being how many segments the log held when the segment opened. Events dedupe by `id`; the last finish wins at its own position (so completion order holds).
   The same id with a different `type`, `tool_name` or `call_id` is a conflict: both are kept and the trajectory
   gets a `core.id_conflict` diagnostic in `attributes.diagnostics`. A `start` with no finish is open while its
   segment is the newest of its episode and has not ended, else it gets `error: { type: "core.interrupted" }`.
@@ -408,6 +408,11 @@ whole = read_trajectory(store, "trj_booking_42", tenant="acme")
   budget. No evaluator in core. Issue codes are HITL's, so HITL swaps its local validator without changes; the
   error code is `core.invariant_invalid`. Types are hand-written (the schema uses unions the codegen does not emit),
   and both conformance runners check that the schema accepts every invariant the parser accepts.
+
+- 2026-11-25 (owner decisions): main bundle budget 52 KB minified; a matcher mode in which `json_schema` and
+  `jsonpath` do not parse string values as JSON, the default for HITL policy conditions (Evals keeps parsing): compile-time
+  `parseJsonStrings` / `parse_json_strings`, default true, HITL passes false; pinned by vectors in both languages); the Postgres trajectory store lives outside core
+  (core owns the interface and record format); core hosts the crash-conformance harness (FOUNDATIONS 12.3).
 
 ## Review log
 

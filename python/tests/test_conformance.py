@@ -239,6 +239,8 @@ async def test_matcher(case: dict[str, Any]) -> None:
         opts["at"] = case["at"]
     if "operators" in case:
         opts["operators"] = case["operators"]
+    if "parse_json_strings" in case:
+        opts["parse_json_strings"] = case["parse_json_strings"]
     if "issues" in case:
         with pytest.raises(SpecError) as info:
             compile_matcher(case["spec"], **opts)

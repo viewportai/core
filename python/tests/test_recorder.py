@@ -187,3 +187,30 @@ async def test_reexecuted_step_with_seeded_ids_records_each_event_once() -> None
         emit(MessageEvent(role="user", content="between"))
         step("retried")
     assert [getattr(e, "content", None) for e in t.trajectory.events] == ["between", "retried"]
+
+
+async def test_identical_reemission_keeps_its_place_a_retry_replaces_and_a_different_event_is_kept() -> None:
+    from viewportai.core import MessageEvent, emit, with_ids
+    from viewportai.core.store import SeededIds
+
+    def send(event: Event) -> None:
+        with with_ids(SeededIds("wf_1:step_2")):
+            emit(event)
+
+    def contents(t: Trace) -> list[object]:
+        return [getattr(e, "content", None) or getattr(e, "tool_name", None) for e in t.trajectory.events]
+
+    with trace() as t:
+        send(MessageEvent(role="assistant", content="same"))
+        emit(MessageEvent(role="user", content="between"))
+        send(MessageEvent(role="assistant", content="same"))  # identical: keeps its first place
+    assert contents(t) == ["same", "between"]
+    with trace() as t:
+        send(MessageEvent(role="assistant", content="first"))
+        emit(MessageEvent(role="user", content="between"))
+        send(MessageEvent(role="assistant", content="second"))  # a retry: replaces, at the new place
+    assert contents(t) == ["between", "second"]
+    with trace() as t:
+        send(MessageEvent(role="assistant", content="msg"))
+        send(AgentEvent(name="other"))  # a different event reusing the id: kept alongside
+    assert [e.type for e in t.trajectory.events] == ["message", "agent"]

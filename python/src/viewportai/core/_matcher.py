@@ -23,6 +23,7 @@ import operator
 import re
 from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping, Sequence, Sized
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Final, Literal, TypeAlias, cast
 
 from ._errors import SpecError, SpecIssue, ViewportError
@@ -294,9 +295,10 @@ def _seq(v: object) -> Sequence[object]:
 
 
 class _Compiler:
-    def __init__(self, at: str, allowed: frozenset[str] | None) -> None:
+    def __init__(self, at: str, allowed: frozenset[str] | None, parse: bool = True) -> None:
         self.at = at
         self.allowed = allowed
+        self.parse = parse
         self.issues: list[SpecIssue] = []
         self.uses_judge = False
 
@@ -454,7 +456,7 @@ class _Compiler:
         if name == "json_schema":
             if not _is_map(v):
                 self.type_issue(segs, "object", v)
-                return _Op(name, _NoSchema())
+                return _Op(name, _NoSchema(), self.parse)
             compiled = compile_json_schema(v)
             if isinstance(compiled, list):
                 base = join_path(self.at, format_path(segs))
@@ -462,12 +464,12 @@ class _Compiler:
                     self.issues.append(
                         SpecIssue(path=join_path(base, p.path), code="schema_invalid", message=p.message)
                     )
-                return _Op(name, _NoSchema())
-            return _Op(name, compiled)
+                return _Op(name, _NoSchema(), self.parse)
+            return _Op(name, compiled, self.parse)
         if name == "jsonpath":
             if not _is_map(v):
                 self.type_issue(segs, "object", v)
-                return _Op(name, ())
+                return _Op(name, (), self.parse)
             paths: list[_JsonPath] = []
             for expr, sub in _obj(v).items():
                 parsed = try_parse_path(expr)
@@ -476,7 +478,7 @@ class _Compiler:
                     self.issue([*segs, expr], "path_invalid", parsed)
                 else:
                     paths.append(_JsonPath(expr, tuple(parsed), node))
-            return _Op(name, tuple(paths))
+            return _Op(name, tuple(paths), self.parse)
         if name in ("any_of", "all_of"):
             return _Op(name, nodes())
         return _Op(name, self.judge(v, segs))
@@ -725,9 +727,9 @@ def _probe(node: _Node, v: object, at: list[PathSegment]) -> _Eval:
     return (yield from _eval_node(node, v, at, []))
 
 
-def _json_document(v: object) -> tuple[bool, object]:
-    """``json_schema`` and ``jsonpath`` read strings as JSON documents (FOUNDATIONS 2.5)."""
-    return parse_json(v) if isinstance(v, str) else (True, v)
+def _json_document(v: object, parse: bool) -> tuple[bool, object]:
+    """``json_schema`` and ``jsonpath`` read strings as JSON documents (FOUNDATIONS 2.5), unless compiled not to."""
+    return parse_json(v) if parse and isinstance(v, str) else (True, v)
 
 
 _COMPARE: Final[Mapping[str, tuple[Callable[[float, float], bool], str]]] = {
@@ -836,7 +838,7 @@ def _eval_ops(ops: tuple[_Op, ...], v: object, at: list[PathSegment], out: list[
             elif not cast("CompiledRegex", o.arg).test(v):
                 bad(name, "fail", f"expected to match glob {format_value(o.raw)}, got {format_value(v)}")
         elif name == "json_schema":
-            ok, doc = _json_document(v)
+            ok, doc = _json_document(v, o.raw is not False)
             if not ok:
                 bad(name, "unknown", f"expected JSON, got {format_value(v)}")
                 continue
@@ -847,9 +849,14 @@ def _eval_ops(ops: tuple[_Op, ...], v: object, at: list[PathSegment], out: list[
                 e = errors[0]
                 more = f" (and {format_number(len(errors) - 1)} more)" if len(errors) > 1 else ""
                 where = f"{e.path}: " if e.path else ""
-                bad(name, "fail", f"does not match the schema: {where}{e.message}{more}")
+                hint = (
+                    " (JSON text, not parsed here)"
+                    if o.raw is False and isinstance(v, str) and parse_json(v)[0]
+                    else ""
+                )
+                bad(name, "fail", f"does not match the schema: {where}{e.message}{more}{hint}")
         elif name == "jsonpath":
-            ok, doc = _json_document(v)
+            ok, doc = _json_document(v, o.raw is not False)
             if not ok:
                 bad(name, "unknown", f"expected JSON, got {format_value(v)}")
                 continue
@@ -932,6 +939,8 @@ class CompiledMatcher:
     uses_judge: bool
     """True when the spec contains a ``judge`` operator, so only ``amatch`` can evaluate it."""
     _root: _Node = field(repr=False)
+    options: Mapping[str, bool] = field(default_factory=lambda: MappingProxyType({"parse_json_strings": True}))
+    """The compile options that change outcomes (a policy digest covers them)."""
 
     def match(self, value: object) -> MatchResult:
         """Synchronous match. Raises ``ViewportError("core.matcher_async")`` when ``uses_judge``."""
@@ -1016,7 +1025,7 @@ def _non_finite(value: object) -> MatchResult | None:
 
 _TOO_DEEP: Final = MatchResult(
     "unknown",
-    (MatchFailure(path="", status="unknown", operator="limit", message="the value is nested too deeply to evaluate"),),
+    (MatchFailure(path="", status="unknown", operator="limit", message="value nested too deeply"),),
 )
 """A value nested past the stack is undecidable, never a crash and never a pass."""
 
@@ -1034,20 +1043,23 @@ def compile_matcher(
     at: str = "",
     operators: Iterable[MatcherOperator] | None = None,
     file: str | None = None,
+    parse_json_strings: bool = True,
 ) -> CompiledMatcher:
     """Validate and compile a matcher spec.
 
     ``at`` prefixes issue paths (``expect.output``), ``operators`` is an allowlist (any other operator is a load
     error, e.g. ``judge`` in a HITL policy), ``file`` is reported on issues. Raises ``SpecError``
-    (``core.matcher_invalid``) listing every issue.
+    (``core.matcher_invalid``) listing every issue. ``parse_json_strings=False`` makes ``json_schema`` and ``jsonpath``
+    check a string value as the string itself instead of reading it as JSON: the mode for HITL policy conditions,
+    fixed at compile time and exposed as ``compiled.options["parse_json_strings"]`` so a policy digest covers it.
     """
-    c = _Compiler(at, None if operators is None else frozenset(operators))
+    c = _Compiler(at, None if operators is None else frozenset(operators), parse_json_strings)
     plain = to_json_value(spec)
     root = c.node(plain, [])
     if c.issues:
         issues = c.issues if file is None else [i.with_location(file=file) for i in c.issues]
         raise SpecError(issues, code="core.matcher_invalid", subject=file or "matcher")
-    return CompiledMatcher(spec, c.uses_judge, root)
+    return CompiledMatcher(spec, c.uses_judge, root, MappingProxyType({"parse_json_strings": parse_json_strings}))
 
 
 def match(spec: Matcher | CompiledMatcher, value: object) -> MatchResult:

@@ -1,8 +1,8 @@
 name: release
-# Written and committed, never run without the owner's yes (FOUNDATIONS 10.6).
+# Written and committed, never run without the owner's yes (FOUNDATIONS 10.6). Manual only until he approves
+# releases (leads-brief "CI layout"): a push to main never publishes.
 on:
-  push:
-    branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
