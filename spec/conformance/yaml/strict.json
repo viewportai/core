@@ -68,14 +68,14 @@
       }
     },
     {
-      "name": "complex key",
+      "name": "explicit (complex) key",
       "text": "? [1, 2]\n: x\n",
       "issue": {
         "path": "",
-        "code": "complex_key",
-        "message": "keys must be scalars",
+        "code": "yaml_syntax",
+        "message": "explicit keys (? key) are not supported",
         "line": 1,
-        "column": 3
+        "column": 1
       }
     },
     {
@@ -231,12 +231,14 @@
       }
     },
     {
-      "name": "syntax error: unclosed flow",
+      "name": "syntax error: unclosed flow, reported where it opens",
       "text": "a: [1, 2\n",
       "issue": {
         "path": "",
         "code": "yaml_syntax",
-        "line": 2
+        "message": "unclosed [; add the matching ]",
+        "line": 1,
+        "column": 4
       }
     },
     {
@@ -306,6 +308,7 @@
     {
       "name": "an aliased mapping reused is fine, not recursive",
       "text": "a: &a {b: 1}\nc: *a\n",
+      "locate": [],
       "value": {
         "a": {
           "b": 1
@@ -313,18 +316,17 @@
         "c": {
           "b": 1
         }
-      },
-      "locate": []
+      }
     },
     {
       "name": "__proto__ is an ordinary key",
       "text": "__proto__: {a: 1}\n",
+      "locate": [],
       "value": {
         "__proto__": {
           "a": 1
         }
-      },
-      "locate": []
+      }
     },
     {
       "name": "a tab inside a plain value is refused; quote it",
@@ -332,7 +334,7 @@
       "issue": {
         "path": "",
         "code": "yaml_syntax",
-        "message": "tabs are only allowed inside quoted values and comments; use spaces",
+        "message": "tabs are not allowed; use spaces, or write \"\\t\" in a double-quoted value",
         "line": 1,
         "column": 18
       }
@@ -343,7 +345,7 @@
       "issue": {
         "path": "",
         "code": "yaml_syntax",
-        "message": "tabs are only allowed inside quoted values and comments; use spaces",
+        "message": "tabs are not allowed; use spaces, or write \"\\t\" in a double-quoted value",
         "line": 1,
         "column": 3
       }
@@ -354,27 +356,32 @@
       "issue": {
         "path": "",
         "code": "yaml_syntax",
-        "message": "tabs are only allowed inside quoted values and comments; use spaces",
+        "message": "tabs are not allowed; use spaces, or write \"\\t\" in a double-quoted value",
         "line": 1,
         "column": 7
       }
     },
     {
-      "name": "a tab inside a quoted value is kept",
+      "name": "a tab inside a quoted value is refused (write \\t)",
       "text": "a: \"x\ty\"\nb: 'x\ty'\n",
-      "value": {
-        "a": "x\ty",
-        "b": "x\ty"
-      },
-      "locate": []
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "tabs are not allowed; use spaces, or write \"\\t\" in a double-quoted value",
+        "line": 1,
+        "column": 6
+      }
     },
     {
-      "name": "a tab inside a comment is fine",
+      "name": "a tab inside a comment is refused",
       "text": "a: 1 # a\tcomment\n",
-      "value": {
-        "a": 1
-      },
-      "locate": []
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "tabs are not allowed; use spaces, or write \"\\t\" in a double-quoted value",
+        "line": 1,
+        "column": 9
+      }
     },
     {
       "name": "deep flow nesting fails fast, before parsing",
@@ -388,12 +395,962 @@
       }
     },
     {
-      "name": "brackets inside quotes do not count as nesting",
+      "name": "brackets count toward the nesting cap even inside quotes",
       "text": "a: \"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[\"\n",
+      "issue": {
+        "path": "",
+        "code": "nesting_limit",
+        "message": "nesting deeper than 256 levels",
+        "line": 1,
+        "column": 261
+      }
+    },
+    {
+      "name": "an apostrophe in a plain value does not hide a later tab",
+      "text": "a: don 't\nb:\t1\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "tabs are not allowed; use spaces, or write \"\\t\" in a double-quoted value",
+        "line": 2,
+        "column": 3
+      }
+    },
+    {
+      "name": "an apostrophe in a plain value does not hide later flow nesting",
+      "text": "a: don 't\nb: [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+      "issue": {
+        "path": "",
+        "code": "nesting_limit",
+        "message": "nesting deeper than 256 levels",
+        "line": 2,
+        "column": 260
+      }
+    },
+    {
+      "name": "a tab at the start of a quoted continuation line",
+      "text": "k: \"a\n\tb\"\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "tabs are not allowed; use spaces, or write \"\\t\" in a double-quoted value",
+        "line": 2,
+        "column": 1
+      }
+    },
+    {
+      "name": "a quote after a dash inside a plain scalar is not a quote",
+      "text": "a: x-'y'\n",
+      "locate": [],
       "value": {
-        "a": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[["
+        "a": "x-'y'"
+      }
+    },
+    {
+      "name": "a quote after a comma in a plain scalar is not a quote",
+      "text": "k: a,'b\nv: x\tz\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "tabs are not allowed; use spaces, or write \"\\t\" in a double-quoted value",
+        "line": 2,
+        "column": 5
+      }
+    },
+    {
+      "name": "a quote after a spaced dash inside a plain scalar is not a quote",
+      "text": "k: a - 'b\nv: \tx",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "tabs are not allowed; use spaces, or write \"\\t\" in a double-quoted value",
+        "line": 2,
+        "column": 4
+      }
+    },
+    {
+      "name": "a quote at the start of a plain continuation line is not a quote",
+      "text": "k: abc\n  'def\nv:\tx",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "tabs are not allowed; use spaces, or write \"\\t\" in a double-quoted value",
+        "line": 3,
+        "column": 3
+      }
+    },
+    {
+      "name": "a quote after a comma in a block sequence item is not a quote",
+      "text": "- a,'b\n-\tx",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "tabs are not allowed; use spaces, or write \"\\t\" in a double-quoted value",
+        "line": 2,
+        "column": 2
+      }
+    },
+    {
+      "name": "quoted keys at the start of a line",
+      "text": "'k': 1\n\"j\": 2\n",
+      "locate": [],
+      "value": {
+        "k": 1,
+        "j": 2
+      }
+    },
+    {
+      "name": "an escape control character is refused, not a crash",
+      "text": "a: x\u001by\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "character U+001B is not allowed in YAML here; escape it in a double-quoted string",
+        "line": 1,
+        "column": 5
+      }
+    },
+    {
+      "name": "U+FFFE is refused",
+      "text": "a: ￾\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "character U+FFFE is not allowed in YAML here; escape it in a double-quoted string",
+        "line": 1,
+        "column": 4
+      }
+    },
+    {
+      "name": "a NUL inside a quoted value is refused",
+      "text": "a: \"q\u0000\"\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "character U+0000 is not allowed in YAML here; escape it in a double-quoted string",
+        "line": 1,
+        "column": 6
+      }
+    },
+    {
+      "name": "U+0085 (NEL) is refused: parsers disagree on it",
+      "text": "a: xy\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "character U+0085 is not allowed in YAML here; escape it in a double-quoted string",
+        "line": 1,
+        "column": 5
+      }
+    },
+    {
+      "name": "U+2028 is refused: parsers disagree on it",
+      "text": "a: x y\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "character U+2028 is not allowed in YAML here; escape it in a double-quoted string",
+        "line": 1,
+        "column": 5
+      }
+    },
+    {
+      "name": "an escaped control character in a double-quoted value is fine",
+      "text": "a: \"x\\u001by\"\n",
+      "locate": [],
+      "value": {
+        "a": "x\u001by"
+      }
+    },
+    {
+      "name": "astral characters are fine",
+      "text": "a: é😀\n",
+      "locate": [],
+      "value": {
+        "a": "é😀"
+      }
+    },
+    {
+      "name": "a block scalar cannot hide a tab",
+      "text": "a: |\n  x: \"\nb:\t1\n# \"\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "tabs are not allowed; use spaces, or write \"\\t\" in a double-quoted value",
+        "line": 3,
+        "column": 3
+      }
+    },
+    {
+      "name": "an anchor before a quote cannot hide a tab",
+      "text": "k: &a \"x: 'y\"\nb:\t1\n# '\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "tabs are not allowed; use spaces, or write \"\\t\" in a double-quoted value",
+        "line": 2,
+        "column": 3
+      }
+    },
+    {
+      "name": "a JSON-style flow cannot hide a tab",
+      "text": "k: {\"a\":\"x,\"}\nb:\t1\n# \"\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "tabs are not allowed; use spaces, or write \"\\t\" in a double-quoted value",
+        "line": 2,
+        "column": 3
+      }
+    },
+    {
+      "name": "a block scalar cannot hide deep nesting",
+      "text": "a: |\n  x: \"\nb: [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]\n# \"\n",
+      "issue": {
+        "path": "",
+        "code": "nesting_limit",
+        "message": "nesting deeper than 256 levels",
+        "line": 3,
+        "column": 260
+      }
+    },
+    {
+      "name": "a bare carriage return is refused",
+      "text": "- name: no destructive tools\n  never:\n    tool:\n      - drop_table\r      - delete_*\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "character U+000D is not allowed in YAML here; escape it in a double-quoted string",
+        "line": 4,
+        "column": 19
+      }
+    },
+    {
+      "name": "a carriage return inside a quoted value is refused",
+      "text": "k: \"a\rb\"\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "character U+000D is not allowed in YAML here; escape it in a double-quoted string",
+        "line": 1,
+        "column": 6
+      }
+    },
+    {
+      "name": "CRLF line endings are fine",
+      "text": "a: 1\r\nb: 2\r\n",
+      "value": {
+        "a": 1,
+        "b": 2
       },
       "locate": []
+    },
+    {
+      "name": "a byte order mark after the start is refused",
+      "text": "# policy\n﻿deny: [shell]\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "a byte order mark (U+FEFF) is only allowed at the start",
+        "line": 2,
+        "column": 1
+      }
+    },
+    {
+      "name": "a byte order mark at the start is fine",
+      "text": "﻿deny: [shell]\n",
+      "value": {
+        "deny": [
+          "shell"
+        ]
+      },
+      "locate": []
+    },
+    {
+      "name": "a block scalar at the end of a file without a final newline keeps its newline",
+      "text": "prompt: |\n  You are helpful.",
+      "value": {
+        "prompt": "You are helpful.\n"
+      },
+      "locate": []
+    },
+    {
+      "name": "a list of block scalars without a final newline",
+      "text": "- |\n  a\n- |\n  b",
+      "value": [
+        "a\n",
+        "b\n"
+      ],
+      "locate": []
+    },
+    {
+      "name": "compact block nesting past 256 is refused",
+      "text": "- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - x\n",
+      "issue": {
+        "path": "",
+        "code": "nesting_limit",
+        "message": "nesting deeper than 256 levels",
+        "line": 1,
+        "column": 1
+      }
+    },
+    {
+      "name": "malformed, refused by both: unterminated single quote at end of file",
+      "text": "a: 'x''\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: unterminated double quote at end of file",
+      "text": "a: \"x\\\"\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: flow collection as a key",
+      "text": "deny: [shell]: x\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: document end marker with no document",
+      "text": "...\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: bare directive",
+      "text": "%\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: YAML directive",
+      "text": "%YAML 1.2\n---\na: 1\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "directives (%YAML, %TAG) are not supported",
+        "line": 1,
+        "column": 1
+      }
+    },
+    {
+      "name": "malformed, refused by both: duplicate YAML directive",
+      "text": "%YAML 1.2\n%YAML 1.2\n---\na: 1\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: duplicate TAG directive",
+      "text": "%TAG ! tag:a,2000:\n%TAG ! tag:b,2000:\n---\na: 1\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: empty verbatim tag",
+      "text": "a: !<> 1\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: verbatim non-specific tag",
+      "text": "a: !<!> 1\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: verbatim tag with an escape",
+      "text": "a: !<tag:yaml.org,2002:%73tr> 1\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "a tag must look like !!str and sit on the same line as its value",
+        "line": 1,
+        "column": 4
+      }
+    },
+    {
+      "name": "malformed, refused by both: flow continuation not indented",
+      "text": "a: [x,\ny]\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: quoted continuation not indented past its key",
+      "text": "a:\n  b: \"x\n  y\"\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: quoted continuation in a sequence not indented",
+      "text": "- \"x\ny\"\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: comment touching a closing quote",
+      "text": "k: 'v'# c\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: comment touching a closing bracket",
+      "text": "k: [a]#c\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: explicit key",
+      "text": "? a\n: b\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "explicit keys (? key) are not supported",
+        "line": 1,
+        "column": 1
+      }
+    },
+    {
+      "name": "malformed, refused by both: empty key",
+      "text": ": x\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "a key cannot be empty",
+        "line": 1,
+        "column": 1
+      }
+    },
+    {
+      "name": "malformed, refused by both: empty key in a flow sequence",
+      "text": "[:]\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "a : before ], } or , needs a space after it; quote the value",
+        "line": 1,
+        "column": 2
+      }
+    },
+    {
+      "name": "malformed, refused by both: value starting with a colon",
+      "text": "a: :x\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "a value cannot start with :; quote it",
+        "line": 1,
+        "column": 2
+      }
+    },
+    {
+      "name": "malformed, refused by both: lone dash in a flow collection",
+      "text": "[a, -]\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: colon before a closing bracket",
+      "text": "[aa:b':]\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "a : before ], } or , needs a space after it; quote the value",
+        "line": 1,
+        "column": 7
+      }
+    },
+    {
+      "name": "malformed, refused by both: block scalar as the whole document",
+      "text": ">\n...\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: block scalar header on its own line",
+      "text": "a:\n  |\n  x\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "a block scalar (| or >) must start on the line of its key or dash",
+        "line": 2,
+        "column": 1
+      }
+    },
+    {
+      "name": "malformed, refused by both: block scalar starting with a line of only spaces",
+      "text": "a: |\n   \n  x\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: block scalar indentation indicator",
+      "text": "a: |2\n   x\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "block scalar indentation indicators (|2) are not supported",
+        "line": 1,
+        "column": 3
+      }
+    },
+    {
+      "name": "malformed, refused by both: bare tag on a flow collection",
+      "text": "a: ! {}\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "a tag must look like !!str and sit on the same line as its value",
+        "line": 1,
+        "column": 4
+      }
+    },
+    {
+      "name": "malformed, refused by both: malformed tag",
+      "text": "a: !!!str x\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: tag alone on its line",
+      "text": "!\n- a\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "a tag must look like !!str and sit on the same line as its value",
+        "line": 1,
+        "column": 1
+      }
+    },
+    {
+      "name": "malformed, refused by both: anchor alone on its line",
+      "text": "&a\nk: v\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "an anchor cannot sit alone on its line",
+        "line": 1,
+        "column": 1
+      }
+    },
+    {
+      "name": "malformed, refused by both: anchor glued to a flow collection",
+      "text": "&ab{a: 1}\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: multi-line flow key",
+      "text": "{a: 1, b\n c: 2}\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "a quoted comma and dash stays text",
+      "text": "x: \"a, - b\"\n",
+      "locate": [],
+      "value": {
+        "x": "a, - b"
+      }
+    },
+    {
+      "name": "a quoted bracket and colon stays text",
+      "text": "msg: \"[WARN]: disk\"\n",
+      "locate": [],
+      "value": {
+        "msg": "[WARN]: disk"
+      }
+    },
+    {
+      "name": "a quoted !< stays text",
+      "text": "a: \"x!<y\"\n",
+      "locate": [],
+      "value": {
+        "a": "x!<y"
+      }
+    },
+    {
+      "name": "a quoted colon stays text",
+      "text": "a: 'k: :)'\n",
+      "locate": [],
+      "value": {
+        "a": "k: :)"
+      }
+    },
+    {
+      "name": "a quoted ,# stays text",
+      "text": "a: \"a,#b\"\n",
+      "locate": [],
+      "value": {
+        "a": "a,#b"
+      }
+    },
+    {
+      "name": "block scalar lines starting with ? : % stay text",
+      "text": "a: |\n  ? x\n  : y\n  %z\n",
+      "locate": [],
+      "value": {
+        "a": "? x\n: y\n%z\n"
+      }
+    },
+    {
+      "name": "a quoted continuation starting with a colon stays text",
+      "text": "a: \"line\n  : two\"\n",
+      "locate": [],
+      "value": {
+        "a": "line : two"
+      }
+    },
+    {
+      "name": "a comment can hold any shape",
+      "text": "a: x # [y]: z\n",
+      "locate": [],
+      "value": {
+        "a": "x"
+      }
+    },
+    {
+      "name": "an anchor after a key on the line before its mapping",
+      "text": "base: &b\n  x: 1\nc: *b\n",
+      "locate": [],
+      "value": {
+        "base": {
+          "x": 1
+        },
+        "c": {
+          "x": 1
+        }
+      }
+    },
+    {
+      "name": "an anchor after a dash on the line before its mapping",
+      "text": "- &a\n  b: 1\n",
+      "locate": [],
+      "value": [
+        {
+          "b": 1
+        }
+      ]
+    },
+    {
+      "name": "a flow closing bracket at the block indent",
+      "text": "a: [x,\n]\n",
+      "locate": [],
+      "value": {
+        "a": [
+          "x"
+        ]
+      }
+    },
+    {
+      "name": "malformed, refused by both: flow ? with no space in a mapping",
+      "text": "permissions: {?delete_records: allow, read: allow}\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "a value or flow entry cannot start with ?; quote it",
+        "line": 1,
+        "column": 14
+      }
+    },
+    {
+      "name": "malformed, refused by both: flow ? with no space in a sequence",
+      "text": "deny_tools: [?shell, ?rm]\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "a value or flow entry cannot start with ?; quote it",
+        "line": 1,
+        "column": 13
+      }
+    },
+    {
+      "name": "malformed, refused by both: flow ? as a value",
+      "text": "a: [b: ?c]\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: escaped line break before a blank line",
+      "text": "pattern: \"ssn \\\n\n  [0-9]+\"\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "an escaped line break cannot precede a blank line",
+        "line": 1,
+        "column": 10
+      }
+    },
+    {
+      "name": "malformed, refused by both: plain key glued to a flow collection",
+      "text": "{tools:[read, write]}\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: quoted key glued to its value in a flow sequence",
+      "text": "[\"a\":1]\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: quote closed early then continued (single)",
+      "text": "note: 'don''\nallow_all: true'\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: quote closed early then continued (double)",
+      "text": "a: \"x\\\"\nb: true\"\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: lone dash as a flow value",
+      "text": "a: [8: -]\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: flow ? before a comment",
+      "text": "a: [b,?#c]\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: colon opening a line in a flow mapping",
+      "text": "{\n:# 1#}\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: CRLF: block scalar indentation indicator",
+      "text": "a: |2\r\n   x\r\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "block scalar indentation indicators (|2) are not supported",
+        "line": 1,
+        "column": 3
+      }
+    },
+    {
+      "name": "malformed, refused by both: CRLF: document end marker with no document",
+      "text": "...\r\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: CRLF: bare tag alone on its line",
+      "text": "! \r\na: 1\r\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "a tag must look like !!str and sit on the same line as its value",
+        "line": 1,
+        "column": 1
+      }
+    },
+    {
+      "name": "malformed, refused by both: BOM: directive",
+      "text": "﻿%YAML 1.3\n---\na: 1\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: BOM: bare directive",
+      "text": "﻿%\n---\na: 1\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: BOM: document end marker with no document",
+      "text": "﻿...\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax"
+      }
+    },
+    {
+      "name": "malformed, refused by both: unclosed mapping reported where it opens",
+      "text": "a: {x: 1\nb: 2\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "unclosed {; add the matching }",
+        "line": 1,
+        "column": 4
+      }
+    },
+    {
+      "name": "malformed, refused by both: unclosed sequence in frontmatter reported where it opens",
+      "text": "---\ndescription: [unclosed\n---\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "unclosed [; add the matching ]",
+        "line": 2,
+        "column": 14
+      }
+    },
+    {
+      "name": "malformed, refused by both: unclosed bracket after a quoted bracket",
+      "text": "a: \"[\" \nb: [x\n",
+      "issue": {
+        "path": "",
+        "code": "yaml_syntax",
+        "message": "unclosed [; add the matching ]",
+        "line": 2,
+        "column": 4
+      }
+    },
+    {
+      "name": "CRLF block scalar",
+      "text": "approval:\r\n  message: |\r\n    Request {id}: {summary}\r\n",
+      "locate": [],
+      "value": {
+        "approval": {
+          "message": "Request {id}: {summary}\n"
+        }
+      }
+    },
+    {
+      "name": "CRLF folded block with markup",
+      "text": "a: >\r\n  <p>Approved!</p>\r\n",
+      "locate": [],
+      "value": {
+        "a": "<p>Approved!</p>\n"
+      }
+    },
+    {
+      "name": "CRLF plain value across a blank line",
+      "text": "d: first para\r\n\r\n  second para\r\n",
+      "locate": [],
+      "value": {
+        "d": "first para\nsecond para"
+      }
+    },
+    {
+      "name": "BOM before a top-level list",
+      "text": "﻿- name: x\n  when: y\n",
+      "locate": [],
+      "value": [
+        {
+          "name": "x",
+          "when": "y"
+        }
+      ]
+    },
+    {
+      "name": "BOM before a plain continuation",
+      "text": "﻿a: 1\n 1\n",
+      "locate": [],
+      "value": {
+        "a": "1 1"
+      }
+    },
+    {
+      "name": "a dash inside a comment after a sequence dash",
+      "text": "steps:\n  - # step - one\n    \"long\n    text\"\n",
+      "locate": [],
+      "value": {
+        "steps": [
+          "long text"
+        ]
+      }
+    },
+    {
+      "name": "markup with ! in a plain value",
+      "text": "body: <b>Done!</b>\n",
+      "locate": [],
+      "value": {
+        "body": "<b>Done!</b>"
+      }
+    },
+    {
+      "name": "JSON-style flow mapping",
+      "text": "{\"a\":[1,2],\"b\":{\"c\":\"d\"}}\n",
+      "locate": [],
+      "value": {
+        "a": [
+          1,
+          2
+        ],
+        "b": {
+          "c": "d"
+        }
+      }
+    },
+    {
+      "name": "JSON-style single-quoted keys",
+      "text": "{'a':1}\n",
+      "locate": [],
+      "value": {
+        "a": 1
+      }
     }
   ]
 }

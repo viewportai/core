@@ -245,6 +245,44 @@ LLM judges (Test owns them), pricing tables (Test), policies and approvals (HITL
    cannot tell it from an integer). The YAML loader applies the same rule to every integer it reads.
 5. YAML: keys are always strings (the key's text; `1: a` gives `"1"`), complex keys, custom tags, `.inf`/`.nan`
    and multiple documents are load errors. Merge keys are rejected when written as a plain `<<` key.
+   Before parsing, both loaders refuse the input the two parsers would read differently, scanning the raw text
+   without guessing where quoted values start: a tab anywhere (authoring note: write `\t` in a double-quoted value,
+   `"a\tb"`), a carriage return not followed by a line feed (CRLF files are fine), characters outside YAML 1.2
+   c-printable plus U+0085, U+2028 and U+2029, and flow nesting deeper than 256 counting every bracket. All are
+   `core.yaml_invalid` with a line and column. First, one leading byte order mark is dropped, CRLF becomes LF and a
+   missing final line break is added; positions are in that text. A byte order mark anywhere else is refused, and
+   compact block nesting (`- - - x`) is capped at 256 too.
+   After parsing, each loader refuses the malformed shapes one parser loads and the other refuses, so a document
+   never loads in only one language. It checks its own parser's tokens, with quoted values, block scalar bodies and
+   comments blanked, so prose inside a value never trips a rule, and every rule is a linear-time regex. Refused: `%`
+   directives, verbatim tags (`!<...>`), tags other than `!!name`, `!name` or a bare `!` on a scalar, tags and lone
+   anchors on a line of their own, flow collections as keys, explicit (`? `) and empty keys, keys spanning lines, a
+   value or flow entry starting with `?` or `:`, a lone `-` flow entry or value, `:` directly before `]`, `}` or
+   `,`, a plain key glued to `[` or `{` (`a:[x]`), a quoted key glued to its value inside a flow sequence (`["a":1]`),
+   `#` touching a token, a quote the parser closed early, an escaped line break before a blank line in double
+   quotes, quoted or flow continuation lines not indented past their block, a block scalar as the whole document,
+   off its key's line, with indentation indicators (`|2`) or with a leading whitespace-only line, and `...` with no
+   document. JSON-style flow (`{"a":[1,2]}`) loads. Authoring note: quote any unquoted value these rules refuse.
+   Technical calls (coordinator, 2026-11-25): `? key` explicit keys are refused (so `? [1, 2]` reports `explicit
+   keys`, not `complex_key`), and so is unquoted unusual punctuation, with "quote it".
+   An unclosed `[` or `{` is reported where it opens ("unclosed [; add the matching ]"), identically in both, by a
+   best-effort scan that runs only after the parser has refused the document.
+   Every documented case, plus each class a differential fuzz of both loaders found, is pinned in
+   `spec/conformance/yaml/strict.json`. On the final rules the fuzz found zero disagreements over 800,000 random
+   documents (500,000 LF, 100,000 CRLF, 100,000 with a byte order mark, 100,000 weighted to review findings).
+   Known over-refusals (valid YAML both refuse, quote the value to fix): a block scalar whose first line holds only
+   spaces (`a: |` then a line of spaces), `, :` and `,#` inside an unquoted value (`Thanks, :)`, `ops,#eng`).
+   Known limit (v0.1): TS (`yaml`) and Python (`ruamel.yaml`) are still different parsers, so error messages and
+   positions can differ for invalid input (the vectors pin the code there, and the message where both agree).
+   v0.2 plan: one Viewport YAML subset parser, implemented identically in TS and Python from one grammar, so
+   acceptance is identical by construction; each library stays only as a cross-check oracle in tests. The subset:
+   block mappings and sequences, JSON-compatible flow collections, single- and double-quoted scalars, plain scalars
+   with today's punctuation rules, literal and folded block scalars, `&anchor`/`*alias` on scalars and collections
+   (today's alias limit and recursion refusal, aliases as copies), and only the core-schema tags (`!!str`, `!!int`,
+   `!!float`, `!!bool`, `!!null`, `!!map`, `!!seq`, plus the bare `!` on a scalar that a vector pins), with
+   `unsupported_tag` for any other. No directives or explicit keys. It must pass every existing vector unchanged and
+   the differential fuzz harness (technical call, coordinator, 2026-11-25). Trigger: a new high or critical TS/Python
+   value disagreement in the closing review pulls it into v0.1.
 6. Events are ordered by completion; the `agent`-first ordering in the 2.3 example is illustrative. `model_call`
    and `agent` events may carry `error` (ErrorInfo), additive to 2.3.
 7. `trajectory/v1` requires only `events`; everything else is optional so hand-written fixtures stay small. Writers
@@ -280,14 +318,16 @@ async with durable_trace(store=store, trajectory_id="trj_booking_42", episode_id
 whole = read_trajectory(store, "trj_booking_42", tenant="acme")
 ```
 
-- **Subpath.** Everything below except `tenant`, the `suspend`/`resume` events, `SeededIds` and `withIds` lives in
+- **Subpath.** Everything below except `tenant` and the `suspend`/`resume` events lives in
   `@viewportai/core/store` / `viewportai.core.store`, so the main entry stays small and does no IO.
 - **Store.** `TrajectoryStore { append(key, records); read(key, { after? }) -> { records, cursor }; list({ tenant?,
   before?, limit? }) -> summaries; delete(key) }`, where `key = { tenant?, trajectory_id }` and methods may return
   promises. `append` is idempotent per `(segment_id, seq)`. Core ships `memory()` and `jsonl(dir)`: one file per
   segment (`<dir>/<tenant or _>/<trajectory_id>/<segment_id>.records.jsonl`), so every file has one writer by
-  construction; one `write` per record; a torn final line of a segment is ignored, a bad line elsewhere raises;
-  `fsync: true` opts into fsync per record. Postgres: the record schema plus reference DDL in `spec/store/`; the
+  construction; one `write` per record; a line that does not parse (a torn write) is skipped and the next write
+  starts a new line. A record with the wrong field types, a non-finite number (including an integer past the double
+  range) or nesting deeper than 256 is skipped identically in both languages, checked without recursion, so one bad
+  record never breaks `read` or `list`. `fsync: true` opts into fsync per record. Postgres: the record schema plus reference DDL in `spec/store/`; the
   implementation lives in a runtime slug, not in core. `storeContract(makeStore)` in testing checks any store.
 - **Records** (`trajectory-record/v1`, schema in `spec/schemas/`): every record has `trajectory_id`, `segment_id`,
   `seq` (per segment, from 0), and `kind`: `segment` (opens: `episode_id?`, `tenant?`, `started_at`, `input?`,
@@ -301,8 +341,9 @@ whole = read_trajectory(store, "trj_booking_42", tenant="acme")
   awaits the sink's `flush()` before returning, the rule that makes records durable before a step checkpoints.
 - **Ordering and dedupe (one rule for the recorder, the reader and Console).** Records order by (segment
   `ordinal`, `started_at`, `seq`), the ordinal being how many segments the log held when the segment opened. Events dedupe by `id`; the last finish wins at its own position (so completion order holds).
-  The same id with a different `type`, `tool_name` or `call_id` is a conflict: both are kept and the trajectory
-  gets a `core.id_conflict` diagnostic in `attributes.diagnostics`. A `start` with no finish is open while its
+  Events key by (id, type, tool_name, call_id): the same id for a different operation is its own entry with a
+  `core.id_conflict` diagnostic, a different outcome of the same operation replaces it with `core.id_replaced`.
+  Timestamps must be RFC 3339 with an offset; any other string counts as no time, in both languages. A `start` with no finish is open while its
   segment is the newest of its episode and has not ended, else it gets `error: { type: "core.interrupted" }`.
 - **Stitched shape.** `readTrajectory` returns a `trajectory/v1` with `id`, `tenant`, `input` (first segment),
   `output`/`error` (only from a last segment that ended), `started_at`, `latency_ms` (elapsed) and
@@ -409,7 +450,8 @@ whole = read_trajectory(store, "trj_booking_42", tenant="acme")
   error code is `core.invariant_invalid`. Types are hand-written (the schema uses unions the codegen does not emit),
   and both conformance runners check that the schema accepts every invariant the parser accepts.
 
-- 2026-11-25 (owner decisions): main bundle budget 52 KB minified; a matcher mode in which `json_schema` and
+- 2026-11-25 (owner decisions): main bundle budget 52 KB minified, raised to 53 KB the same day (approved; the
+  closing review's fail-closed fixes cost about 200 bytes; size budgets are technical calls from now on); a matcher mode in which `json_schema` and
   `jsonpath` do not parse string values as JSON, the default for HITL policy conditions (Evals keeps parsing): compile-time
   `parseJsonStrings` / `parse_json_strings`, default true, HITL passes false; pinned by vectors in both languages); the Postgres trajectory store lives outside core
   (core owns the interface and record format); core hosts the crash-conformance harness (FOUNDATIONS 12.3).

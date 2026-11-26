@@ -80,15 +80,20 @@ export async function runCrashScenarios<P>(doc: CrashScenarios, adapter: CrashAd
         result = await op(current.process, step);
       } catch (err) {
         result = { error: errorCode(err) };
+        // A throw is only a result when the step expected one; otherwise it is a failure, never swallowed.
+        if (step.expect === undefined) failures.push(`step ${i} (${step.do} in ${name}): threw ${errorCode(err)}`);
       }
       if (step.expect !== undefined) {
         const r = match(step.expect as never, result);
         if (!r.passed) failures.push(`step ${i} (${step.do} in ${name}): ${r.message}`);
       }
     }
-    if (c.expect !== undefined && adapter.final) {
-      const r = match(c.expect as never, await adapter.final());
-      if (!r.passed) failures.push(`final: ${r.message}`);
+    if (c.expect !== undefined) {
+      if (!adapter.final) failures.push("final: the case has an expect but the adapter has no final()");
+      else {
+        const r = match(c.expect as never, await adapter.final());
+        if (!r.passed) failures.push(`final: ${r.message}`);
+      }
     }
     results.push({ name: c.name, passed: failures.length === 0, failures });
   }

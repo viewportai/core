@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from viewportai.core import ToolCallEvent
-from viewportai.core.store import StoreSink, TrajectoryStore, memory, read_trajectory, store_sink
+from viewportai.core.store import StoreSink, TrajectoryStore, jsonl, memory, read_trajectory, store_sink
 from viewportai.core.testing import FakeClock, run_crash_scenarios
 from viewportai.core.yaml import load_yaml
 
@@ -24,12 +24,13 @@ class _Process:
 class StoreAdapter:
     """The store is the durable state; sinks live and die with their process."""
 
-    def __init__(self) -> None:
-        self.store: TrajectoryStore = memory()
+    def __init__(self, make: Callable[[], TrajectoryStore] = memory) -> None:
+        self._make = make
+        self.store: TrajectoryStore = make()
         self.clock = FakeClock()
 
     def reset(self) -> None:
-        self.store = memory()
+        self.store = self._make()
         self.clock = FakeClock()
 
     def process(self, name: str) -> _Process:
@@ -105,6 +106,19 @@ async def test_store_crash_scenario(case: dict[str, Any]) -> None:
     assert result.failures == ()
 
 
+@pytest.mark.parametrize("case", _cases())
+async def test_store_crash_scenario_on_jsonl_files(case: dict[str, Any], tmp_path: Path) -> None:
+    runs = 0
+
+    def fresh() -> TrajectoryStore:
+        nonlocal runs
+        runs += 1
+        return jsonl(tmp_path / f"run{runs}")  # every reset is a new, empty directory
+
+    (result,) = await run_crash_scenarios({"cases": [case]}, StoreAdapter(fresh))
+    assert result.failures == ()
+
+
 async def test_harness_reports_unknown_ops_errors_and_mismatches() -> None:
     class Boom(Exception):
         code = "x.code"
@@ -132,6 +146,7 @@ async def test_harness_reports_unknown_ops_errors_and_mismatches() -> None:
             "cases": [
                 {"name": "unknown", "steps": [{"do": "nope"}]},
                 {"name": "throws", "steps": [{"do": "boom", "expect": {"error": "x.code"}}]},
+                {"name": "throws unexpectedly", "steps": [{"do": "boom"}]},
                 {"name": "mismatch", "steps": [{"do": "one", "expect": 2}], "expect": {"n": 1}},
             ]
         },
@@ -140,5 +155,6 @@ async def test_harness_reports_unknown_ops_errors_and_mismatches() -> None:
     assert [(r.name, r.passed, len(r.failures)) for r in results] == [
         ("unknown", False, 1),
         ("throws", True, 0),
+        ("throws unexpectedly", False, 1),
         ("mismatch", False, 2),
     ]

@@ -580,3 +580,271 @@ async def test_r3_a_hostile_error_never_replaces_the_recorded_one() -> None:
     err = tr.trajectory.tool_calls()[0].error
     assert err is not None
     assert err.message == "error could not be described"
+
+
+class HitlError(ViewportError):
+    """A subclass from another package, with its own constructor and a live attribute (for the pickling test)."""
+
+    def __init__(self, reason: str, *, authorization: object) -> None:
+        import threading
+
+        super().__init__("hitl.denied", f"denied: {reason}", details={"reason": reason})
+        self.authorization = authorization
+        self.lock = threading.Lock()
+
+
+def test_errors_survive_pickling_across_a_durable_step() -> None:
+    import pickle
+
+    from viewportai.core import SpecIssue
+
+    for err in (
+        ViewportError("core.x", "boom", details={"a": 1}),
+        SpecError([SpecIssue(path="a", code="type", message="bad")], subject="policy.yaml"),
+        HitlError("over limit", authorization={"id": "auth_1"}),
+    ):
+        back = pickle.loads(pickle.dumps(err))
+        assert type(back) is type(err)
+        assert (back.code, back.message, back.details, back.docs_url) == (
+            err.code,
+            err.message,
+            err.details,
+            err.docs_url,
+        )
+        if isinstance(err, SpecError):
+            assert isinstance(back, SpecError)
+            assert back.issues == err.issues
+        if isinstance(err, HitlError):
+            assert back.authorization == {"id": "auth_1"}  # type: ignore[attr-defined]
+            assert back.unpicklable == ("lock",)
+
+
+class SlotError(ViewportError):
+    """A ``__slots__`` subclass: its slot values are state too."""
+
+    __slots__ = ("detail",)
+
+    def __init__(self, detail: str) -> None:
+        super().__init__("slot.x", "slotted")
+        self.detail = detail
+
+
+class HidingError(ViewportError):
+    """A subclass whose ``__getstate__`` hides an attribute."""
+
+    def __init__(self) -> None:
+        super().__init__("hide.x", "hiding")
+        self.secret = "token"
+        self.shown = 1
+
+    def __getstate__(self) -> dict[str, object]:
+        state = dict(self.__dict__)
+        del state["secret"]
+        return state
+
+
+def _round_trip(err: ViewportError) -> ViewportError:
+    import pickle
+    import time
+
+    start = time.perf_counter()
+    back = pickle.loads(pickle.dumps(err))
+    assert time.perf_counter() - start < 1.0
+    assert isinstance(back, ViewportError)
+    return back
+
+
+def test_pickling_a_self_reference_round_trips() -> None:
+    e = ViewportError("core.x", "boom")
+    e.me = e  # type: ignore[attr-defined]
+    back = _round_trip(e)
+    assert back.me is back  # type: ignore[attr-defined]
+    assert back.unpicklable == ()
+
+
+def test_pickling_a_chain_of_nested_errors_is_fast() -> None:
+    e = ViewportError("core.n0", "n0")
+    for i in range(1, 40):
+        outer = ViewportError(f"core.n{i}", f"n{i}")
+        outer.cause = e  # type: ignore[attr-defined]
+        e = outer
+    back = _round_trip(e)
+    depth = 0
+    node: Any = back
+    while hasattr(node, "cause"):
+        node = node.cause
+        depth += 1
+    assert depth == 39
+    assert node.code == "core.n0"
+
+
+def test_pickling_a_child_referenced_twice_at_every_level_is_fast() -> None:
+    e = ViewportError("core.l0", "l0")
+    for i in range(1, 21):
+        outer = ViewportError(f"core.l{i}", f"l{i}")
+        outer.left = e  # type: ignore[attr-defined]
+        outer.right = e  # type: ignore[attr-defined]
+        e = outer
+    back = _round_trip(e)
+    assert back.left is back.right  # type: ignore[attr-defined]
+
+
+def test_pickling_keeps_slot_values() -> None:
+    back = _round_trip(SlotError("kept"))
+    assert isinstance(back, SlotError)
+    assert back.detail == "kept"
+    assert back.code == "slot.x"
+
+
+def test_pickling_honours_a_getstate_that_drops_a_field() -> None:
+    back = _round_trip(HidingError())
+    assert isinstance(back, HidingError)
+    assert back.shown == 1
+    assert not hasattr(back, "secret")
+
+
+def test_pickling_drops_a_lock_and_lists_it() -> None:
+    import threading
+
+    e = ViewportError("core.x", "boom")
+    e.lock = threading.Lock()  # type: ignore[attr-defined]
+    e.keep = 5  # type: ignore[attr-defined]
+    back = _round_trip(e)
+    assert back.unpicklable == ("lock",)
+    assert back.keep == 5  # type: ignore[attr-defined]
+    assert not hasattr(back, "lock")
+    assert ViewportError("core.y", "fine").unpicklable == ()
+
+
+def _chain(depth: int) -> ViewportError:
+    e = ViewportError("core.n0", "n0")
+    for i in range(1, depth):
+        outer = ViewportError(f"core.n{i}", f"n{i}")
+        outer.cause = e  # type: ignore[attr-defined]
+        e = outer
+    return e
+
+
+def _chain_depth(err: ViewportError) -> int:
+    depth = 0
+    node: Any = err
+    while hasattr(node, "cause"):
+        node = node.cause
+        depth += 1
+    return depth
+
+
+def _with_recursion_limit(limit: int) -> Any:
+    """CPython's own pickle recurses once per nesting level (and so does unpickling); raise the limit for the test."""
+    import contextlib
+    import sys
+
+    @contextlib.contextmanager
+    def scope() -> Any:
+        old = sys.getrecursionlimit()
+        sys.setrecursionlimit(max(old, limit))
+        try:
+            yield
+        finally:
+            sys.setrecursionlimit(old)
+
+    return scope()
+
+
+def test_pickling_a_chain_of_3000_errors_is_linear() -> None:
+    with _with_recursion_limit(30_000):
+        back = _round_trip(_chain(3000))
+        assert _chain_depth(back) == 2999
+
+
+def test_pickling_a_chain_of_500_errors_on_the_python_floor() -> None:
+    # Python 3.11's own pickle spends about three recursion levels per nested error, so at the default limit of 1000
+    # it fails near depth 320 (it did, at depth 500, before this limit was raised). The error code is linear; the limit
+    # is CPython's.
+    with _with_recursion_limit(10_000):
+        back = _round_trip(_chain(500))
+        assert _chain_depth(back) == 499
+
+
+def test_pickling_keeps_an_inner_error_whose_attribute_is_bad() -> None:
+    import threading
+
+    inner = ViewportError("core.inner", "inner")
+    inner.lock = threading.Lock()  # type: ignore[attr-defined]
+    inner.keep = 1  # type: ignore[attr-defined]
+    outer = ViewportError("core.outer", "outer")
+    outer.inner = inner  # type: ignore[attr-defined]
+    back = _round_trip(outer)
+    assert back.unpicklable == ()
+    kept: Any = vars(back)["inner"]
+    assert kept.code == "core.inner"
+    assert kept.keep == 1
+    assert kept.unpicklable == ("lock",)
+    assert not hasattr(kept, "lock")
+
+
+def test_pickling_keeps_a_self_reference_and_drops_only_the_lock() -> None:
+    import threading
+
+    e = ViewportError("core.x", "boom")
+    e.me = e  # type: ignore[attr-defined]
+    e.lock = threading.Lock()  # type: ignore[attr-defined]
+    back = _round_trip(e)
+    assert back.me is back  # type: ignore[attr-defined]
+    assert back.unpicklable == ("lock",)
+    assert not hasattr(back, "lock")
+
+
+def test_pickling_keeps_the_picklable_keys_of_details() -> None:
+    import threading
+
+    e = ViewportError("core.x", "boom", details={"a": 1, "lock": threading.Lock(), "b": [2]})
+    back = _round_trip(e)
+    assert back.details == {"a": 1, "b": [2]}
+    assert back.unpicklable == ("details.lock",)
+
+
+def test_details_defaults_to_none_when_missing() -> None:
+    e = ViewportError.__new__(ViewportError)
+    assert e.details is None
+
+
+class TupleStateError(ViewportError):
+    """A subclass with its own tuple state (not a ``(dict, slots)`` pair) and its own ``__setstate__``."""
+
+    def __init__(self, a: int) -> None:
+        super().__init__("tuple.x", "tupled")
+        self.a = a
+
+    def __getstate__(self) -> Any:
+        return (self.a, "extra")
+
+    def __setstate__(self, state: Any) -> None:
+        self.a, self.extra = state
+
+
+def test_pickling_passes_a_non_dict_state_to_the_subclass() -> None:
+    back = _round_trip(TupleStateError(7))
+    assert isinstance(back, TupleStateError)
+    assert (back.a, back.extra) == (7, "extra")
+
+
+def test_pickling_unpicklable_args_fall_back_to_the_message() -> None:
+    import threading
+
+    e = ViewportError("core.x", "boom")
+    e.args = ("boom", threading.Lock())
+    back = _round_trip(e)
+    assert back.args == ("boom",)
+    assert back.message == "boom"
+    assert back.code == "core.x"
+
+
+def test_unpicklable_property_ignores_a_bad_marker() -> None:
+    e = ViewportError("core.x", "boom")
+    e._viewport_unpicklable = ["a"]  # type: ignore[attr-defined]
+    assert e.unpicklable == ()
+    e._viewport_unpicklable = ("a", 1)  # type: ignore[attr-defined]
+    assert e.unpicklable == ()
+    e._viewport_unpicklable = ("a",)  # type: ignore[attr-defined]
+    assert e.unpicklable == ("a",)

@@ -1522,6 +1522,687 @@
           }
         ]
       }
+    },
+    {
+      "name": "a conflicting id reused by two more events: each operation keeps its own entry",
+      "records": [
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "s",
+          "seq": 0,
+          "kind": "segment",
+          "started_at": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "s",
+          "seq": 1,
+          "kind": "event",
+          "event": {
+            "type": "tool_call",
+            "id": "X",
+            "tool_name": "a",
+            "started_at": "2026-01-01T00:00:01.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "s",
+          "seq": 2,
+          "kind": "event",
+          "event": {
+            "type": "message",
+            "id": "X",
+            "role": "assistant",
+            "content": "a",
+            "started_at": "2026-01-01T00:00:02.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "s",
+          "seq": 3,
+          "kind": "event",
+          "event": {
+            "type": "message",
+            "id": "X",
+            "role": "assistant",
+            "content": "b",
+            "started_at": "2026-01-01T00:00:03.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "s",
+          "seq": 4,
+          "kind": "end",
+          "ended_at": "2026-01-01T00:00:04.000Z"
+        }
+      ],
+      "expect": {
+        "id": "trj_1",
+        "started_at": "2026-01-01T00:00:00.000Z",
+        "latency_ms": 4000,
+        "attributes": {
+          "status": "completed",
+          "active_ms": 4000,
+          "last_at": "2026-01-01T00:00:04.000Z",
+          "episodes": [
+            {
+              "id": "s",
+              "started_at": "2026-01-01T00:00:00.000Z",
+              "segments": [
+                {
+                  "id": "s",
+                  "started_at": "2026-01-01T00:00:00.000Z",
+                  "ended_at": "2026-01-01T00:00:04.000Z",
+                  "status": "ended"
+                }
+              ],
+              "ended_at": "2026-01-01T00:00:04.000Z",
+              "active_ms": 4000,
+              "status": "completed"
+            }
+          ],
+          "diagnostics": [
+            {
+              "code": "core.id_conflict",
+              "id": "X"
+            },
+            {
+              "code": "core.id_replaced",
+              "id": "X"
+            }
+          ]
+        },
+        "events": [
+          {
+            "type": "tool_call",
+            "id": "X",
+            "tool_name": "a",
+            "started_at": "2026-01-01T00:00:01.000Z",
+            "episode_id": "s"
+          },
+          {
+            "type": "message",
+            "id": "X",
+            "role": "assistant",
+            "content": "b",
+            "started_at": "2026-01-01T00:00:03.000Z",
+            "episode_id": "s",
+            "attributes": {
+              "attempts": 2
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a timestamp without an offset is not a time (both languages ignore it)",
+      "records": [
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "s",
+          "seq": 0,
+          "kind": "segment",
+          "started_at": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "s",
+          "seq": 1,
+          "kind": "event",
+          "event": {
+            "type": "message",
+            "id": "e1",
+            "role": "assistant",
+            "content": "x",
+            "started_at": "2026-01-01T00:00:09"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "s",
+          "seq": 2,
+          "kind": "end",
+          "ended_at": "2026-01-01T00:00:02.000Z"
+        }
+      ],
+      "expect": {
+        "id": "trj_1",
+        "started_at": "2026-01-01T00:00:00.000Z",
+        "latency_ms": 2000,
+        "attributes": {
+          "status": "completed",
+          "active_ms": 2000,
+          "last_at": "2026-01-01T00:00:02.000Z",
+          "episodes": [
+            {
+              "id": "s",
+              "started_at": "2026-01-01T00:00:00.000Z",
+              "segments": [
+                {
+                  "id": "s",
+                  "started_at": "2026-01-01T00:00:00.000Z",
+                  "ended_at": "2026-01-01T00:00:02.000Z",
+                  "status": "ended"
+                }
+              ],
+              "ended_at": "2026-01-01T00:00:02.000Z",
+              "active_ms": 2000,
+              "status": "completed"
+            }
+          ]
+        },
+        "events": [
+          {
+            "type": "message",
+            "id": "e1",
+            "role": "assistant",
+            "content": "x",
+            "started_at": "2026-01-01T00:00:09",
+            "episode_id": "s"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a span whose call_id is set before it finishes pairs with its start by id",
+      "records": [
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "s",
+          "seq": 0,
+          "kind": "segment",
+          "started_at": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "s",
+          "seq": 1,
+          "kind": "start",
+          "event": {
+            "type": "tool_call",
+            "id": "e1",
+            "tool_name": "send_email",
+            "started_at": "2026-01-01T00:00:01.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "s",
+          "seq": 2,
+          "kind": "event",
+          "event": {
+            "type": "tool_call",
+            "id": "e1",
+            "tool_name": "send_email",
+            "call_id": "call_1",
+            "started_at": "2026-01-01T00:00:01.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "s",
+          "seq": 3,
+          "kind": "end",
+          "ended_at": "2026-01-01T00:00:02.000Z"
+        }
+      ],
+      "expect": {
+        "id": "trj_1",
+        "started_at": "2026-01-01T00:00:00.000Z",
+        "latency_ms": 2000,
+        "attributes": {
+          "status": "completed",
+          "active_ms": 2000,
+          "last_at": "2026-01-01T00:00:02.000Z",
+          "episodes": [
+            {
+              "id": "s",
+              "started_at": "2026-01-01T00:00:00.000Z",
+              "segments": [
+                {
+                  "id": "s",
+                  "started_at": "2026-01-01T00:00:00.000Z",
+                  "ended_at": "2026-01-01T00:00:02.000Z",
+                  "status": "ended"
+                }
+              ],
+              "ended_at": "2026-01-01T00:00:02.000Z",
+              "active_ms": 2000,
+              "status": "completed"
+            }
+          ]
+        },
+        "events": [
+          {
+            "type": "tool_call",
+            "id": "e1",
+            "tool_name": "send_email",
+            "call_id": "call_1",
+            "started_at": "2026-01-01T00:00:01.000Z",
+            "episode_id": "s"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a calendar-invalid timestamp is not a time",
+      "records": [
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "s",
+          "seq": 0,
+          "kind": "segment",
+          "started_at": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "s",
+          "seq": 1,
+          "kind": "event",
+          "event": {
+            "type": "message",
+            "id": "e1",
+            "role": "assistant",
+            "content": "x",
+            "started_at": "2026-02-30T00:00:00Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "s",
+          "seq": 2,
+          "kind": "end",
+          "ended_at": "2026-01-01T00:00:02.000Z"
+        }
+      ],
+      "expect": {
+        "id": "trj_1",
+        "started_at": "2026-01-01T00:00:00.000Z",
+        "latency_ms": 2000,
+        "attributes": {
+          "status": "completed",
+          "active_ms": 2000,
+          "last_at": "2026-01-01T00:00:02.000Z",
+          "episodes": [
+            {
+              "id": "s",
+              "started_at": "2026-01-01T00:00:00.000Z",
+              "segments": [
+                {
+                  "id": "s",
+                  "started_at": "2026-01-01T00:00:00.000Z",
+                  "ended_at": "2026-01-01T00:00:02.000Z",
+                  "status": "ended"
+                }
+              ],
+              "ended_at": "2026-01-01T00:00:02.000Z",
+              "active_ms": 2000,
+              "status": "completed"
+            }
+          ]
+        },
+        "events": [
+          {
+            "type": "message",
+            "id": "e1",
+            "role": "assistant",
+            "content": "x",
+            "started_at": "2026-02-30T00:00:00Z",
+            "episode_id": "s"
+          }
+        ]
+      }
+    },
+    {
+      "name": "two open spans share an id; one finishes, the other is kept (open: its episode has no recovery yet)",
+      "records": [
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "a",
+          "seq": 0,
+          "kind": "segment",
+          "started_at": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "a",
+          "seq": 1,
+          "kind": "start",
+          "event": {
+            "type": "tool_call",
+            "id": "X",
+            "tool_name": "charge",
+            "started_at": "2026-01-01T00:00:01.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "a",
+          "seq": 2,
+          "kind": "start",
+          "event": {
+            "type": "tool_call",
+            "id": "X",
+            "tool_name": "lookup",
+            "started_at": "2026-01-01T00:00:02.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "a",
+          "seq": 3,
+          "kind": "event",
+          "event": {
+            "type": "tool_call",
+            "id": "X",
+            "tool_name": "lookup",
+            "started_at": "2026-01-01T00:00:02.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "b",
+          "seq": 0,
+          "kind": "segment",
+          "started_at": "2026-01-01T00:00:10.000Z",
+          "ordinal": 1
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "b",
+          "seq": 1,
+          "kind": "end",
+          "ended_at": "2026-01-01T00:00:11.000Z"
+        }
+      ],
+      "expect": {
+        "id": "trj_1",
+        "started_at": "2026-01-01T00:00:00.000Z",
+        "latency_ms": 11000,
+        "attributes": {
+          "status": "completed",
+          "active_ms": 3000,
+          "last_at": "2026-01-01T00:00:11.000Z",
+          "episodes": [
+            {
+              "id": "a",
+              "started_at": "2026-01-01T00:00:00.000Z",
+              "segments": [
+                {
+                  "id": "a",
+                  "started_at": "2026-01-01T00:00:00.000Z",
+                  "status": "open"
+                }
+              ],
+              "active_ms": 2000,
+              "status": "running"
+            },
+            {
+              "id": "b",
+              "started_at": "2026-01-01T00:00:10.000Z",
+              "segments": [
+                {
+                  "id": "b",
+                  "started_at": "2026-01-01T00:00:10.000Z",
+                  "ended_at": "2026-01-01T00:00:11.000Z",
+                  "status": "ended"
+                }
+              ],
+              "ended_at": "2026-01-01T00:00:11.000Z",
+              "active_ms": 1000,
+              "status": "completed"
+            }
+          ],
+          "diagnostics": [
+            {
+              "code": "core.id_conflict",
+              "id": "X"
+            }
+          ]
+        },
+        "events": [
+          {
+            "type": "tool_call",
+            "id": "X",
+            "tool_name": "charge",
+            "started_at": "2026-01-01T00:00:01.000Z",
+            "episode_id": "a"
+          },
+          {
+            "type": "tool_call",
+            "id": "X",
+            "tool_name": "lookup",
+            "started_at": "2026-01-01T00:00:02.000Z",
+            "episode_id": "a"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a new span reusing a finished id is kept and reported when it never finishes",
+      "records": [
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "a",
+          "seq": 0,
+          "kind": "segment",
+          "started_at": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "a",
+          "seq": 1,
+          "kind": "event",
+          "event": {
+            "type": "tool_call",
+            "id": "X",
+            "tool_name": "lookup",
+            "started_at": "2026-01-01T00:00:01.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "a",
+          "seq": 2,
+          "kind": "start",
+          "event": {
+            "type": "tool_call",
+            "id": "X",
+            "tool_name": "charge",
+            "started_at": "2026-01-01T00:00:02.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "b",
+          "seq": 0,
+          "kind": "segment",
+          "started_at": "2026-01-01T00:00:10.000Z",
+          "ordinal": 1
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "b",
+          "seq": 1,
+          "kind": "end",
+          "ended_at": "2026-01-01T00:00:11.000Z"
+        }
+      ],
+      "expect": {
+        "id": "trj_1",
+        "started_at": "2026-01-01T00:00:00.000Z",
+        "latency_ms": 11000,
+        "attributes": {
+          "status": "completed",
+          "active_ms": 3000,
+          "last_at": "2026-01-01T00:00:11.000Z",
+          "episodes": [
+            {
+              "id": "a",
+              "started_at": "2026-01-01T00:00:00.000Z",
+              "segments": [
+                {
+                  "id": "a",
+                  "started_at": "2026-01-01T00:00:00.000Z",
+                  "status": "open"
+                }
+              ],
+              "active_ms": 2000,
+              "status": "running"
+            },
+            {
+              "id": "b",
+              "started_at": "2026-01-01T00:00:10.000Z",
+              "segments": [
+                {
+                  "id": "b",
+                  "started_at": "2026-01-01T00:00:10.000Z",
+                  "ended_at": "2026-01-01T00:00:11.000Z",
+                  "status": "ended"
+                }
+              ],
+              "ended_at": "2026-01-01T00:00:11.000Z",
+              "active_ms": 1000,
+              "status": "completed"
+            }
+          ],
+          "diagnostics": [
+            {
+              "code": "core.id_conflict",
+              "id": "X"
+            }
+          ]
+        },
+        "events": [
+          {
+            "type": "tool_call",
+            "id": "X",
+            "tool_name": "lookup",
+            "started_at": "2026-01-01T00:00:01.000Z",
+            "episode_id": "a"
+          },
+          {
+            "type": "tool_call",
+            "id": "X",
+            "tool_name": "charge",
+            "started_at": "2026-01-01T00:00:02.000Z",
+            "episode_id": "a"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a finish matches the open span of its type and tool before falling back",
+      "records": [
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "a",
+          "seq": 0,
+          "kind": "segment",
+          "started_at": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "a",
+          "seq": 1,
+          "kind": "start",
+          "event": {
+            "type": "tool_call",
+            "id": "X",
+            "tool_name": "lookup",
+            "started_at": "2026-01-01T00:00:01.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "a",
+          "seq": 2,
+          "kind": "start",
+          "event": {
+            "type": "tool_call",
+            "id": "X",
+            "tool_name": "charge",
+            "started_at": "2026-01-01T00:00:02.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "a",
+          "seq": 3,
+          "kind": "event",
+          "event": {
+            "type": "tool_call",
+            "id": "X",
+            "tool_name": "charge",
+            "call_id": "c1",
+            "started_at": "2026-01-01T00:00:02.000Z"
+          }
+        },
+        {
+          "trajectory_id": "trj_1",
+          "segment_id": "a",
+          "seq": 4,
+          "kind": "end",
+          "ended_at": "2026-01-01T00:00:03.000Z"
+        }
+      ],
+      "expect": {
+        "id": "trj_1",
+        "started_at": "2026-01-01T00:00:00.000Z",
+        "latency_ms": 3000,
+        "attributes": {
+          "status": "completed",
+          "active_ms": 3000,
+          "last_at": "2026-01-01T00:00:03.000Z",
+          "episodes": [
+            {
+              "id": "a",
+              "started_at": "2026-01-01T00:00:00.000Z",
+              "segments": [
+                {
+                  "id": "a",
+                  "started_at": "2026-01-01T00:00:00.000Z",
+                  "ended_at": "2026-01-01T00:00:03.000Z",
+                  "status": "ended"
+                }
+              ],
+              "ended_at": "2026-01-01T00:00:03.000Z",
+              "active_ms": 3000,
+              "status": "completed"
+            }
+          ],
+          "diagnostics": [
+            {
+              "code": "core.id_conflict",
+              "id": "X"
+            }
+          ]
+        },
+        "events": [
+          {
+            "type": "tool_call",
+            "id": "X",
+            "tool_name": "lookup",
+            "started_at": "2026-01-01T00:00:01.000Z",
+            "episode_id": "a",
+            "error": {
+              "type": "core.interrupted",
+              "message": "the process stopped before this span finished"
+            }
+          },
+          {
+            "type": "tool_call",
+            "id": "X",
+            "tool_name": "charge",
+            "call_id": "c1",
+            "started_at": "2026-01-01T00:00:02.000Z",
+            "episode_id": "a"
+          }
+        ]
+      }
     }
   ]
 }

@@ -50,3 +50,17 @@ cases:
       - { path: "invariants[2].scope", code: enum }
       - { path: "invariants[2].effect", code: enum }
       - { path: "invariants[3]", code: operator_ambiguous }
+  - name: an empty args or where is refused (it would match nothing, so a never or deny rule would never fire)
+    invariants:
+      - { name: a, never: { tool: "delete_*", args: null } }
+      - { name: b, never: { event: x, where: null } }
+    issues:
+      - { path: "invariants[0].never.args", code: type }
+      - { path: "invariants[1].never.where", code: type }
+  - name: args and where must be objects (a list or a scalar would match nothing)
+    invariants:
+      - { name: a, never: { tool: "delete_*", args: [] } }
+      - { name: b, never: { event: x, where: "y" } }
+    issues:
+      - { path: "invariants[0].never.args", code: type }
+      - { path: "invariants[1].never.where", code: type }

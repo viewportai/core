@@ -91,8 +91,6 @@ export interface ParseInvariantsOptions {
   at?: readonly PathSegment[];
   /** Maps a path to where it was written (a `YamlDocument.locate`), for issue positions. */
   locate?: (path: readonly PathSegment[]) => { line: number; column: number } | undefined;
-  /** Passed to the selector matchers (`args`, `where`); HITL uses `false` (see `CompileOptions.parseJsonStrings`). */
-  parseJsonStrings?: boolean;
 }
 
 const KEYS = ["name", "each", ...INVARIANT_KINDS, "same", "scope", "effect"];
@@ -143,7 +141,6 @@ export function parseInvariants(raw: unknown, options: ParseInvariantsOptions = 
         at: formatPath(path),
         operators: OPERATORS,
         ...(options.file !== undefined ? { file: options.file } : {}),
-        ...(options.parseJsonStrings !== undefined ? { parseJsonStrings: options.parseJsonStrings } : {}),
       });
     } catch (e) {
       if (e instanceof RangeError) return void add(path, "nesting_limit", "nested too deeply to check");
@@ -186,7 +183,12 @@ export function parseInvariants(raw: unknown, options: ParseInvariantsOptions = 
           add([...path, k], "unknown_key", "a tool selector has tool, args and ok", ["tool", "args", "ok"]);
       if ("ok" in v && typeof v.ok !== "boolean") add([...path, "ok"], "type", "expected true or false");
       globs(v.tool, [...path, "tool"]);
-      if ("args" in v) matcher(v.args, [...path, "args"]);
+      if ("args" in v)
+        // A field pattern or operators over the object; null, a list or a scalar would match nothing, so a never or
+        // deny rule using it would never fire.
+        isPlainObject(v.args)
+          ? matcher(v.args, [...path, "args"])
+          : add([...path, "args"], "type", "expected an object: a field pattern or operators");
       return true;
     }
     if ("approval" in v) {
@@ -218,7 +220,12 @@ export function parseInvariants(raw: unknown, options: ParseInvariantsOptions = 
         else if (k !== "event" && k !== "where")
           add([...path, k], "unknown_key", "an event selector has event and where", ["event", "where"]);
       if (typeof v.event !== "string" || v.event.length === 0) add([...path, "event"], "type", "expected an event type");
-      if ("where" in v) matcher(v.where, [...path, "where"]);
+      if ("where" in v)
+        // A field pattern or operators over the object; null, a list or a scalar would match nothing, so a never or
+        // deny rule using it would never fire.
+        isPlainObject(v.where)
+          ? matcher(v.where, [...path, "where"])
+          : add([...path, "where"], "type", "expected an object: a field pattern or operators");
       return true;
     }
     add(path, "selector_invalid", "a selector needs tool, approval or event");

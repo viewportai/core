@@ -10,9 +10,8 @@
 
 Parsing uses ruamel.yaml's event stream only; types are resolved here, never by ruamel's YAML 1.1 resolver, and no
 Python object is ever constructed from a tag. Syntax error messages come from ruamel and differ in wording from
-the TypeScript ``yaml`` library; their code (``yaml_syntax``), path and position follow the same rules. One known
-difference: ruamel.yaml rejects a tab used as separation after an indicator (``a:<TAB>1``), which the TypeScript
-loader accepts. Indent with spaces, as YAML requires anyway.
+the TypeScript ``yaml`` library; their code (``yaml_syntax``), path and position follow the same rules. A tab anywhere
+is refused before parsing, in both languages (write ``\\t`` in a double-quoted value).
 """
 
 from __future__ import annotations
@@ -26,6 +25,7 @@ from typing import Any, Final, Generic, Literal, NoReturn, TypeVar
 
 from ruamel.yaml import YAML
 from ruamel.yaml.error import MarkedYAMLError
+from ruamel.yaml.reader import ReaderError
 
 from ._errors import SpecError, SpecIssue
 from ._json import MAX_SAFE_INTEGER, quote
@@ -98,11 +98,17 @@ class _Node:
     anchor: str | None = None
     value: str = ""
     plain: bool = True
+    multiline: bool = False
     items: list[_Node] = field(default_factory=list["_Node"])
 
 
 def load_yaml(text: str, *, file: str | None = None) -> YamlDocument[Any]:
-    """Parse one YAML document. Raises ``SpecError`` (``core.yaml_invalid``) with line and column."""
+    """Parse one YAML document. Raises ``SpecError`` (``core.yaml_invalid``) with line and column, and nothing else."""
+    # One leading byte order mark is dropped and CRLF becomes LF before anything else, and a final line break is added
+    # when missing (the parsers disagree on a block scalar that ends the file without one). Positions are in that text.
+    text = text.removeprefix("\ufeff").replace("\r\n", "\n")
+    if text != "" and not text.endswith("\n"):
+        text += "\n"
     line_starts = [0] + [m.end() for m in re.finditer("\n", text)]
 
     def pos(index: int) -> SourcePosition:
@@ -121,6 +127,20 @@ def load_yaml(text: str, *, file: str | None = None) -> YamlDocument[Any]:
         index, code, message = early
         where = pos(index)
         fail(SpecIssue(path="", code=code, message=message, line=where.line, column=where.column))
+
+    def unclosed() -> None:
+        found = _unclosed(text)
+        if found is not None:
+            where = pos(found[0])
+            fail(SpecIssue(path="", code="yaml_syntax", message=found[1], line=where.line, column=where.column))
+
+    def raw(
+        err: Exception,
+    ) -> NoReturn:  # anything the parser raises that is not a YAML error (a bad directive, an escape)
+        unclosed()
+        lines = str(err).split("\n")
+        fail(SpecIssue(path="", code="yaml_syntax", message=lines[0] or type(err).__name__, line=1, column=1))
+
     try:
         docs = _build(text, pos)
     except RecursionError:
@@ -129,12 +149,24 @@ def load_yaml(text: str, *, file: str | None = None) -> YamlDocument[Any]:
                 path="", code="nesting_limit", message=f"nesting deeper than {MAX_DEPTH} levels", line=1, column=1
             )
         )
+    except ReaderError as err:  # a character ruamel cannot read; the pre-scan normally catches these first
+        where = pos(int(getattr(err, "position", 0) or 0))
+        fail(
+            SpecIssue(
+                path="", code="yaml_syntax", message=str(err).split("\n")[0], line=where.line, column=where.column
+            )
+        )
     except MarkedYAMLError as err:
+        unclosed()
         problem: Any = err  # ruamel.yaml's error classes are untyped
         mark: Any = problem.problem_mark or problem.context_mark
         where = pos(int(mark.index)) if mark is not None else SourcePosition(1, 1)
         message = str(problem.problem or problem.context or "invalid YAML").split("\n")[0]
         fail(SpecIssue(path="", code="yaml_syntax", message=message, line=where.line, column=where.column))
+    except _Fail as err:
+        fail(err.issue)
+    except Exception as err:  # load_yaml raises SpecError only
+        raw(err)
     if len(docs) > 1:
         second = docs[1][1]
         fail(
@@ -152,55 +184,121 @@ def load_yaml(text: str, *, file: str | None = None) -> YamlDocument[Any]:
         value = converter.convert(root, [], None) if root is not None else None
     except _Fail as err:
         fail(err.issue)
+    except RecursionError:
+        fail(
+            SpecIssue(
+                path="", code="nesting_limit", message=f"nesting deeper than {MAX_DEPTH} levels", line=1, column=1
+            )
+        )
+    except Exception as err:  # load_yaml raises SpecError only
+        raw(err)
     return YamlDocument(value, file, converter.locations)
 
 
-def _prescan(text: str) -> tuple[int, str, str] | None:
-    """Checks both loaders make before parsing, so they reject the same input the same way and fast: a tab outside a
-    quoted scalar or comment (YAML parsers disagree on tabs; quote the value instead), and flow collections nested
-    deeper than MAX_DEPTH (ruamel is super-linear on them). Identical in TypeScript (``prescan``)."""
-    depth = 0
-    quote: str | None = None
-    line_start = True
+# YAML 1.2 c-printable minus the characters parsers treat differently as line breaks (U+0085, U+2028, U+2029), and
+# minus a carriage return that is not followed by a line feed (one parser keeps it as text, the other breaks the line).
+_UNSAFE: Final = re.compile("[^\t\n\r\x20-\x7e\xa0-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]|[\u2028\u2029]|\r(?!\n)")
+_COMPACT: Final = re.compile(r"^(?: *-(?= ))+", re.M)
+# Shape rules, identical in TypeScript (``UNSUPPORTED``). They run on text whose quoted values, block scalar bodies
+# and comments are blanked, and each is linear: no two unbounded runs can match the same characters.
+_UNSUPPORTED: Final = (
+    (re.compile(r"^%", re.M), "directives (%YAML, %TAG) are not supported"),
+    (re.compile(r"[\]}] *:(?: |$)", re.M), "a flow collection cannot be a key"),
+    (re.compile(r"^ *(?:- +)*\?(?: |$)", re.M), "explicit keys (? key) are not supported"),
+    (re.compile(r"(?:[\[{,]|:[ ])[ ]*\?"), "a value or flow entry cannot start with ?; quote it"),
+    (re.compile(r"^ *(?:- +)*:", re.M), "a key cannot be empty"),
+    (re.compile(r"[\[{,]#"), "a comment needs a space before #"),
+    (re.compile(r":[\]},]"), "a : before ], } or , needs a space after it; quote the value"),
+    (re.compile(r"[^\"' \n]:[\[{]"), "a : before [ or { needs a space after it"),
+    (re.compile(r"[\[{,][ ]*-(?=[ ,\]}\n])"), "a flow entry cannot be a lone -; quote it"),
+    (re.compile(r": +-(?= *[,\]}])"), "a flow entry cannot be a lone -; quote it"),
+    (re.compile(r"(?:^|[ \[{,])[&!][^ \n,\[\]{}]* +\?(?: |$)", re.M), "explicit keys (? key) are not supported"),
+    (re.compile(r"[\[{,][ ]*[&!][^ \n,\[\]{}]* +-(?=[ ,\]}\n])"), "a flow entry cannot be a lone -; quote it"),
+    (re.compile(r"(?:[\[{,]|:[ ])[ ]*:"), "a value cannot start with :; quote it"),
+    (re.compile(r"^ *(?:--- +)?[|>]", re.M), "a block scalar (| or >) must start on the line of its key or dash"),
+    (re.compile(r"[|>][0-9+-]*[ ]*\n\n*[ ]+\n"), "a block scalar cannot start with a line of only spaces"),
+    (
+        re.compile(r"(?:^|[ ])[|>](?:[0-9][+-]?|[+-][0-9])[ ]*$", re.M),
+        "block scalar indentation indicators (|2) are not supported",
+    ),
+)
+_ESCAPED_BREAK: Final = re.compile(r"(?:^|[^\\])(?:\\\\)*\\\n *\n")
+
+
+def _unclosed(text: str) -> tuple[int, str] | None:
+    """Where the outermost flow collection left open starts, for a clearer error than "end of stream" (identical in
+    TypeScript's ``unclosed``). Best effort: it runs only on a document the parser already refused."""
+    opened: list[int] = []
+    last = "\n"  # the last non-space character on this line, or a line break
     i = 0
-    n = len(text)
-    while i < n:
+    while i < len(text):
         c = text[i]
-        if quote is not None:
-            if quote == "'" and c == "'":
-                if i + 1 < n and text[i + 1] == "'":
-                    i += 1
-                else:
-                    quote = None
-            elif quote == '"' and c == "\\":
-                i += 1
-            elif quote == '"' and c == '"':
-                quote = None
-            i += 1
-            continue
         if c == "\n":
-            line_start = True
-            i += 1
-            continue
-        prev = "\n" if i == 0 else text[i - 1]
-        if c == "#" and prev in " \t\n":
-            while i + 1 < n and text[i + 1] != "\n":
-                i += 1
-            i += 1
-            continue
-        if c == "\t":
-            return i, "yaml_syntax", "tabs are only allowed inside quoted values and comments; use spaces"
-        if c in "'\"" and (line_start or prev in " \t[{,:-?"):
-            quote = c
-        elif c in "[{":
+            last = "\n"
+        elif c == " ":
+            pass
+        elif c == "#" and (i == 0 or text[i - 1] in " \n"):
+            end = text.find("\n", i)
+            i = (len(text) if end < 0 else end) - 1
+        else:
+            start = last in "\n[{," or (last in ":-?" and text[i - 1] == " ")
+            if start and c in "'\"":
+                j = i + 1
+                while j < len(text):
+                    if text[j] == c:
+                        if c == "'" and text[j + 1 : j + 2] == "'":
+                            j += 2  # a doubled quote inside the value
+                        else:
+                            break
+                    else:
+                        j += 2 if c == '"' and text[j] == "\\" else 1
+                i = j
+            elif start and c in "[{":
+                opened.append(i)
+            elif c in "]}" and opened:
+                opened.pop()
+            last = c
+        i += 1
+    if not opened:
+        return None
+    bracket = text[opened[0]]
+    return opened[0], f"unclosed {bracket}; add the matching {']' if bracket == '[' else '}'}"
+
+
+_EMPTY_DOC: Final = re.compile(r"(?:[ ]*\n)*\.\.\.[ ]*(?:\n|$)")
+_COMMENT: Final = re.compile(r"(^|[ ])#[^\n]*", re.M)
+
+
+def _prescan(text: str) -> tuple[int, str, str] | None:
+    """Checks both loaders make before parsing, identical in TypeScript (``prescan``). They read the raw text and never
+    guess where a quoted value starts, so nothing can hide from them: characters the two parsers read differently
+    are refused, a tab anywhere is refused (write ``\\t`` in a double-quoted value), and every ``[`` and ``{`` counts
+    toward MAX_DEPTH (some parsers are super-linear on deep flows)."""
+    bad = _UNSAFE.search(text)
+    if bad is not None:
+        return (
+            bad.start(),
+            "yaml_syntax",
+            f"character U+{ord(bad.group()):04X} is not allowed in YAML here; escape it in a double-quoted string",
+        )
+    bom = text.find("\ufeff", 1)
+    if bom > 0:
+        return bom, "yaml_syntax", "a byte order mark (U+FEFF) is only allowed at the start"
+    tab = text.find("\t")
+    if tab >= 0:
+        return tab, "yaml_syntax", 'tabs are not allowed; use spaces, or write "\\t" in a double-quoted value'
+    # Compact block nesting (``- - - x``) costs one parser quadratic time; count the indicators that open a line.
+    for m in _COMPACT.finditer(text):
+        if m.group().count("-") > MAX_DEPTH:
+            return m.start(), "nesting_limit", f"nesting deeper than {MAX_DEPTH} levels"
+    depth = 0
+    for i, c in enumerate(text):
+        if c in "[{":
             depth += 1
             if depth > MAX_DEPTH:
                 return i, "nesting_limit", f"nesting deeper than {MAX_DEPTH} levels"
         elif c in "]}" and depth > 0:
             depth -= 1
-        if c != " ":
-            line_start = False
-        i += 1
     return None
 
 
@@ -212,8 +310,75 @@ def _build(text: str, pos: Callable[[int], SourcePosition]) -> list[tuple[_Node 
     root: list[_Node] = []
     doc_pos = SourcePosition(1, 1)
     events: Iterator[Any] = yaml.parse(text)
+    # Grammar checks ruamel skips and TypeScript's parser enforces (TypeScript refuses these itself): a quoted value or
+    # a flow collection that continues on later lines must indent them past the enclosing block collection, and a
+    # comment needs a space before its ``#``. ``block`` holds each open block collection's indent (None until known).
+    block: list[int | None] = []
+    flows: list[tuple[int, int]] = []  # (start index, enclosing block indent) of each open flow collection
+    styles: list[bool] = []  # flow style of each open collection
+
+    def indent() -> int:
+        return next((n for n in reversed(block) if n is not None), -1)
+
+    def entry(ev: Any) -> None:  # noqa: ANN401 - ruamel events are untyped
+        if block and block[-1] is None and not flows:
+            start = int(ev.start_mark.index)
+            block[-1] = start - text.rfind("\n", 0, start) - 1
+
+    def column(index: int) -> int:
+        return index - text.rfind("\n", 0, index) - 1
+
+    def spans(start: int, end: int, n: int, flow: bool = False) -> None:
+        for m in re.finditer(r"\n( *)(?=[^ \n])", text[start:end]):
+            # A flow collection's own closing bracket may open a line at the block's indent.
+            if len(m.group(1)) < n or (len(m.group(1)) == n and not (flow and start + m.end() == end - 1)):
+                raise _Fail(
+                    _issue(
+                        "",
+                        "yaml_syntax",
+                        "a continuation line must be indented more than its block",
+                        pos(start + m.end()),
+                    )
+                )
+        if text.startswith("#", end):
+            raise _Fail(_issue("", "yaml_syntax", "a comment needs a space before #", pos(end)))
+
     for ev in events:
         name = type(ev).__name__
+        if name in ("MappingStartEvent", "SequenceStartEvent", "ScalarEvent", "AliasEvent"):
+            entry(ev)
+        if name in ("MappingStartEvent", "SequenceStartEvent"):
+            styles.append(bool(ev.flow_style))
+            if ev.flow_style:
+                flows.append((int(ev.start_mark.index), indent()))
+            elif name == "SequenceStartEvent":
+                block.append(column(_value_start(text, ev)))  # a block sequence starts at its first dash
+            else:
+                block.append(None)
+        elif name in ("MappingEndEvent", "SequenceEndEvent"):
+            if styles.pop():
+                start, n = flows.pop()
+                spans(start, int(ev.end_mark.index), n, flow=True)
+            else:
+                block.pop()
+        elif name == "ScalarEvent" and ev.style in ("'", '"'):
+            spans(int(ev.start_mark.index), int(ev.end_mark.index), indent())
+        elif name == "ScalarEvent" and ev.style in ("|", ">") and not stack:
+            raise _Fail(
+                _issue(
+                    "",
+                    "yaml_syntax",
+                    "a block scalar (| or >) cannot be the whole document",
+                    pos(_value_start(text, ev)),
+                )
+            )
+        elif name == "ScalarEvent" and ev.style in ("|", ">"):
+            start = int(ev.start_mark.index)
+            line = text.rfind("\n", 0, start) + 1
+            if text[line:start].strip(" ") == "" and start - line <= indent():
+                raise _Fail(
+                    _issue("", "yaml_syntax", "a block scalar (| or >) must be indented under its key", pos(start))
+                )
         here = pos(_value_start(text, ev))
         if name == "DocumentStartEvent":
             root = []
@@ -227,13 +392,81 @@ def _build(text: str, pos: Callable[[int], SourcePosition]) -> list[tuple[_Node 
         elif name in ("MappingEndEvent", "SequenceEndEvent"):
             stack.pop()
         elif name == "ScalarEvent":
-            node = _Node("scalar", here, ev.tag, ev.anchor, ev.value, ev.style is None)
+            node = _Node(
+                "scalar", here, ev.tag, ev.anchor, ev.value, ev.style is None, ev.end_mark.line != ev.start_mark.line
+            )
             (stack[-1].items if stack else root).append(node)
         elif name == "AliasEvent":
             (stack[-1].items if stack else root).append(_Node("alias", here, anchor=ev.anchor))
+    # Tag shapes the parsers read differently, checked on the tokens this parser produced (TypeScript checks its own): a
+    # tag is ``!!name`` or ``!name`` with its value on the same line.
+    # ``shape`` is the text with quoted values, block scalar bodies and comments blanked out (from this parser's own
+    # tokens; TypeScript blanks from its own), so the shape rules below never match inside a value.
+    shape = list(text)
+
+    def blank(start: int, end: int) -> None:
+        for i in range(start, end):
+            if shape[i] not in " \n":
+                shape[i] = "x"
+
+    for token in yaml.scan(text):
+        kind = type(token).__name__
+        if kind == "ScalarToken" and token.style in ("'", '"'):
+            start, end = int(token.start_mark.index), int(token.end_mark.index)
+            # An escaped line break before a blank line: TypeScript's parser drops the blank line.
+            if token.style == '"' and _ESCAPED_BREAK.search(text, start, end) is not None:
+                raise _Fail(_issue("", "yaml_syntax", "an escaped line break cannot precede a blank line", pos(start)))
+            blank(start + 1, end - 1)
+        elif kind == "ScalarToken" and token.style in ("|", ">"):
+            body = text.find("\n", int(token.start_mark.index))
+            if body >= 0:
+                blank(body, int(token.end_mark.index))
+        elif kind == "TagToken":
+            start, end = int(token.start_mark.index), int(token.end_mark.index)
+            bare_collection = text[start:end] == "!" and re.match(r" +[^ \n\[{\]},#]", text[end : end + 80]) is None
+            glued = start > 0 and text[start - 1] not in " \n[{,"
+            if (
+                _TAG_SHAPE.fullmatch(text, start, end) is None
+                or _AFTER_TAG.match(text, end) is not None
+                or bare_collection
+                or glued
+            ):
+                raise _Fail(
+                    _issue(
+                        "",
+                        "yaml_syntax",
+                        "a tag must look like !!str and sit on the same line as its value",
+                        pos(start),
+                    )
+                )
+        elif type(token).__name__ == "AnchorToken":
+            start, end = int(token.start_mark.index), int(token.end_mark.index)
+            if _ANCHOR_SHAPE.fullmatch(text, start, end) is None or text[end : end + 1] not in (" ", "\n", ""):
+                raise _Fail(
+                    _issue("", "yaml_syntax", "an anchor must look like &name and be followed by a space", pos(start))
+                )
+            alone = re.fullmatch(r" *(?:[&!][^ \n]* +)*", text[text.rfind("\n", 0, start) + 1 : start]) is not None
+            if alone and _AFTER_TAG.match(text, end) is not None:
+                raise _Fail(_issue("", "yaml_syntax", "an anchor cannot sit alone on its line", pos(start)))
+    shaped = _COMMENT.sub(lambda m: m.group(1) + " " * (len(m.group()) - len(m.group(1))), "".join(shape))
+    # Malformed shapes one parser loads and the other refuses, refused so both refuse (a policy never loads in only one
+    # language): directives, verbatim tags, flow collections as keys, explicit and empty keys, odd block scalars.
+    for pattern, message in _UNSUPPORTED:
+        if (m := pattern.search(shaped)) is not None:
+            raise _Fail(_issue("", "yaml_syntax", message, pos(m.start())))
+    # A document end marker with no document before it (an empty document): the parsers disagree on it.
+    if (m := _EMPTY_DOC.match(shaped)) is not None:
+        raise _Fail(
+            _issue(
+                "", "yaml_syntax", "a document end marker (...) needs a document before it", pos(m.group().index("..."))
+            )
+        )
     return docs
 
 
+_TAG_SHAPE: Final = re.compile(r"!(?:!?[A-Za-z][A-Za-z0-9./:_-]*)?")
+_ANCHOR_SHAPE: Final = re.compile(r"&[A-Za-z0-9_-]+")
+_AFTER_TAG: Final = re.compile(r"(?: +&[^ \n]*)*[ ]*(?:#[^\n]*)?(?:\n|$)")
 _PROPERTY: Final = re.compile(r"[&!][^ \t\r\n,\[\]{}]*[ \t\r\n]*")
 
 
@@ -316,6 +549,10 @@ class _Converter:
                 if k.kind != "scalar":
                     raise _Fail(_issue(where, "complex_key", "keys must be scalars", kpos))
                 key = k.value
+                if k.multiline:
+                    raise _Fail(_issue(where, "yaml_syntax", "a key must fit on one line", kpos))
+                if key == "" and k.plain:
+                    raise _Fail(_issue(where, "yaml_syntax", "a key cannot be empty", kpos))
                 child = [*path, key]
                 if (k.plain and key == "<<" and k.tag is None) or k.tag == f"{_TAG}merge":
                     raise _Fail(

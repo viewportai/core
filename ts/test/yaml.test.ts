@@ -61,7 +61,7 @@ describe("loadYaml: YAML 1.2 core schema", () => {
   });
 
   it("makes every key a string: the key's own text", () => {
-    expect(value("1: a\ntrue: b\n~: c\n1.50: d\n? \n: e\n")).toEqual({ "1": "a", true: "b", "~": "c", "1.50": "d", "": "e" });
+    expect(value('1: a\ntrue: b\n~: c\n1.50: d\n"": e\n')).toEqual({ "1": "a", true: "b", "~": "c", "1.50": "d", "": "e" });
   });
 
   it("honors the standard tags", () => {
@@ -119,7 +119,20 @@ describe("loadYaml: strictness", () => {
   });
 
   it("rejects complex keys", () => {
-    expect(issue("? [a, b]\n: 1\n")).toEqual({ path: "", code: "complex_key", message: "keys must be scalars", line: 1, column: 3 });
+    expect(issue("? [a, b]\n: 1\n")).toEqual({
+      path: "",
+      code: "yaml_syntax",
+      message: "explicit keys (? key) are not supported",
+      line: 1,
+      column: 1,
+    });
+    expect(issue("[a, b]: 1\n")).toEqual({
+      path: "",
+      code: "yaml_syntax",
+      message: "a flow collection cannot be a key",
+      line: 1,
+      column: 6,
+    });
   });
 
   it("rejects custom and unsupported tags", () => {

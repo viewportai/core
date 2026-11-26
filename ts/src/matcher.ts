@@ -129,7 +129,7 @@ const WELL_FORMED = "expected a well-formed string";
 const notJson = (v: unknown) => `expected JSON, got ${formatValue(v)}`;
 /** The tail of every "looks like an operator" hint. */
 const useFields = (key: string) => `; to match a field named "${key}", use { fields: { ${key}: ... } }`;
-const NEEDS_ASYNC = "uses judge: call matchAsync() with a judge";
+const NEEDS_ASYNC = "judge needs matchAsync()";
 
 // ---------------------------------------------------------------- results and judges
 
@@ -233,7 +233,7 @@ type Op =
   | { op: "starts_with" | "ends_with"; text: string }
   | { op: "regex"; re: CompiledRegex }
   | { op: "glob"; pattern: string; re: CompiledRegex }
-  | { op: "json_schema"; schema: CompiledJsonSchema; parse: boolean }
+  | { op: "json_schema"; schema: CompiledJsonSchema; parse: boolean; text?: boolean }
   | { op: "jsonpath"; paths: Array<{ expr: string; selectors: JsonPathSelector[]; node: Node }>; parse: boolean }
   | { op: "any_of" | "all_of"; nodes: Node[] }
   | { op: "not"; node: Node; raw: unknown }
@@ -442,7 +442,7 @@ class Compiler {
             this.issues.push({ path: joinPath(joinPath(this.at, formatPath(segs)), p.path), code: "schema_invalid", message: p.message });
           return { op: name, schema: { validate: () => [] }, parse: this.parse };
         }
-        return { op: name, schema: compiled, parse: this.parse };
+        return { op: name, schema: compiled, parse: this.parse, text: v.type === "string" };
       }
       case "jsonpath": {
         if (!isPlainObject(v)) {
@@ -739,19 +739,23 @@ function* evalOps(ops: Op[], v: Value, at: PathSegment[], out: Failures): Eval {
           break;
         }
         const errors = o.schema.validate(doc.value);
-        const hint = !o.parse && typeof v === "string" && parseJson(v).ok ? " (JSON text, not parsed here)" : "";
-        if (errors[0]?.keyword === "limit") bad(o.op, "unknown", `could not decide: ${errors[0].message}`);
+        // Not parsing a string that holds a JSON object or array: undecidable (both pass and fail), so neither a deny
+        // nor an allow rule written for the object can be satisfied by its text. Only `type: string` decides it.
+        const hidden = isJsonText(v, o.parse) && !(o.text && errors.length === 0);
+        if (hidden && errors.length === 0) bad(o.op, "unknown", JSON_TEXT);
+        else if (errors[0]?.keyword === "limit") bad(o.op, "unknown", `could not decide: ${errors[0].message}`);
         else if (errors.length > 0) {
           const e = errors[0] as { path: string; message: string };
           const more = errors.length > 1 ? ` (and ${formatNumber(errors.length - 1)} more)` : "";
-          bad(o.op, "fail", `does not match the schema: ${e.path === "" ? "" : `${e.path}: `}${e.message}${more}${hint}`);
+          const why = `does not match the schema: ${e.path === "" ? "" : `${e.path}: `}${e.message}${more}`;
+          bad(o.op, hidden ? "unknown" : "fail", hidden ? `${why} (${JSON_TEXT})` : why);
         }
         break;
       }
       case "jsonpath": {
         const doc = jsonDocument(v, o.parse);
-        if (!doc.ok) {
-          bad(o.op, "unknown", notJson(v));
+        if (!doc.ok || isJsonText(v, o.parse)) {
+          bad(o.op, "unknown", doc.ok ? JSON_TEXT : notJson(v));
           break;
         }
         for (const p of o.paths) {
@@ -811,6 +815,10 @@ function* evalOps(ops: Op[], v: Value, at: PathSegment[], out: Failures): Eval {
   }
   return status;
 }
+
+const JSON_TEXT = "JSON text, not parsed here";
+/** A string holding a JSON object or array, met by a matcher compiled not to parse strings. */
+const isJsonText = (v: Value, parse: boolean) => !parse && typeof v === "string" && /^\s*[[{]/.test(v) && parseJson(v).ok;
 
 /** `json_schema` and `jsonpath` read strings as JSON documents (FOUNDATIONS 2.5), unless compiled not to. */
 function jsonDocument(v: Value, parse: boolean): { ok: true; value: unknown } | { ok: false } {
@@ -922,7 +930,8 @@ class Compiled implements CompiledMatcher {
 
 /** Validate and compile a matcher spec. Throws `SpecError` (`core.matcher_invalid`) listing every issue. */
 export function compileMatcher(spec: Matcher | unknown, options: CompileOptions = {}): CompiledMatcher {
-  const parse = options.parseJsonStrings ?? true;
+  const parse = options.parseJsonStrings === undefined ? true : options.parseJsonStrings;
+  if (typeof parse !== "boolean") throw new TypeError("parseJsonStrings must be true or false");
   const c = new Compiler(options.at ?? "", options.operators === undefined ? undefined : new Set(options.operators), parse);
   const root = c.node(spec, []);
   if (c.issues.length > 0) {

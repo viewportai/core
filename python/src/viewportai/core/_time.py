@@ -53,7 +53,7 @@ class _HasNow(Protocol):
 def check_sleep_ms(ms: float) -> None:
     """Internal to core: the ``ValueError`` both clocks raise for a bad ``ms`` (TypeScript: ``RangeError``)."""
     if not ms >= 0:
-        raise ValueError(f"sleep needs a non-negative number of milliseconds, got {ms!r}")
+        raise ValueError(f"sleep: ms must be non-negative, got {ms!r}")
 
 
 class _SystemClock:

@@ -246,6 +246,8 @@ class _Op:
     op: MatcherOperator
     arg: object
     raw: object = None
+    text: bool = False
+    """``json_schema`` only: whether the schema's top-level ``type`` is exactly ``"string"``."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -465,7 +467,7 @@ class _Compiler:
                         SpecIssue(path=join_path(base, p.path), code="schema_invalid", message=p.message)
                     )
                 return _Op(name, _NoSchema(), self.parse)
-            return _Op(name, compiled, self.parse)
+            return _Op(name, compiled, self.parse, cast("Mapping[str, object]", v).get("type") == "string")
         if name == "jsonpath":
             if not _is_map(v):
                 self.type_issue(segs, "object", v)
@@ -727,6 +729,18 @@ def _probe(node: _Node, v: object, at: list[PathSegment]) -> _Eval:
     return (yield from _eval_node(node, v, at, []))
 
 
+_JSON_TEXT: Final = "JSON text, not parsed here"
+# JavaScript's \s, which is what TypeScript tests with (Python's differs on a few control and format characters).
+_JS_SPACE_THEN_OPEN: Final = re.compile(
+    "[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*[\\[{]"
+)
+
+
+def _is_json_text(v: object, parse: bool) -> bool:
+    """A string holding a JSON object or array, met by a matcher compiled not to parse strings."""
+    return not parse and isinstance(v, str) and _JS_SPACE_THEN_OPEN.match(v) is not None and parse_json(v)[0]
+
+
 def _json_document(v: object, parse: bool) -> tuple[bool, object]:
     """``json_schema`` and ``jsonpath`` read strings as JSON documents (FOUNDATIONS 2.5), unless compiled not to."""
     return parse_json(v) if parse and isinstance(v, str) else (True, v)
@@ -843,22 +857,23 @@ def _eval_ops(ops: tuple[_Op, ...], v: object, at: list[PathSegment], out: list[
                 bad(name, "unknown", f"expected JSON, got {format_value(v)}")
                 continue
             errors = cast("CompiledJsonSchema", o.arg).validate(doc)
-            if errors and errors[0].keyword == "limit":
+            # Not parsing a string that holds a JSON object or array: undecidable (both pass and fail), so neither a
+            # deny nor an allow rule written for the object can be satisfied by its text. Only ``type: string`` decides.
+            hidden = _is_json_text(v, o.raw is not False) and not (o.text and not errors)
+            if hidden and not errors:
+                bad(name, "unknown", _JSON_TEXT)
+            elif errors and errors[0].keyword == "limit":
                 bad(name, "unknown", f"could not decide: {errors[0].message}")
             elif errors:
                 e = errors[0]
                 more = f" (and {format_number(len(errors) - 1)} more)" if len(errors) > 1 else ""
                 where = f"{e.path}: " if e.path else ""
-                hint = (
-                    " (JSON text, not parsed here)"
-                    if o.raw is False and isinstance(v, str) and parse_json(v)[0]
-                    else ""
-                )
-                bad(name, "fail", f"does not match the schema: {where}{e.message}{more}{hint}")
+                why = f"does not match the schema: {where}{e.message}{more}"
+                bad(name, "unknown", f"{why} ({_JSON_TEXT})") if hidden else bad(name, "fail", why)
         elif name == "jsonpath":
             ok, doc = _json_document(v, o.raw is not False)
-            if not ok:
-                bad(name, "unknown", f"expected JSON, got {format_value(v)}")
+            if not ok or _is_json_text(v, o.raw is not False):
+                bad(name, "unknown", f"expected JSON, got {format_value(v)}" if not ok else _JSON_TEXT)
                 continue
             for p in cast("tuple[_JsonPath, ...]", o.arg):
                 selected = select_nodes(doc, p.selectors)
@@ -1053,6 +1068,8 @@ def compile_matcher(
     check a string value as the string itself instead of reading it as JSON: the mode for HITL policy conditions,
     fixed at compile time and exposed as ``compiled.options["parse_json_strings"]`` so a policy digest covers it.
     """
+    if not isinstance(parse_json_strings, bool):  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise TypeError("parse_json_strings must be true or false")
     c = _Compiler(at, None if operators is None else frozenset(operators), parse_json_strings)
     plain = to_json_value(spec)
     root = c.node(plain, [])

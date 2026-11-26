@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -91,6 +91,26 @@ describe("jsonl files", () => {
     expect((await store.read(key)).records.map((r) => r.seq)).toEqual([0, 1, 2]);
     expect(() => jsonl(dir).append({ trajectory_id: "" }, [])).toThrow(ViewportError);
     expect(() => jsonl(dir).append({ tenant: "", trajectory_id: "x" }, [])).toThrow(ViewportError);
+  });
+
+  it("skips records nested deeper than 256 or holding an integer past the largest double, and still lists", async () => {
+    const dir = tmp();
+    const deep = (n: number) => "[".repeat(n) + "]".repeat(n);
+    const line = (seq: number, payload: string) =>
+      `{"trajectory_id":"trj_1","segment_id":"seg_a","seq":${seq},"kind":"event","event":{"type":"x","id":"e${seq}","n":${payload}}}`;
+    const lines = [
+      '{"trajectory_id":"trj_1","segment_id":"seg_a","seq":0,"kind":"segment","started_at":"2026-01-01T00:00:00.000Z"}',
+      line(1, deep(254)),
+      line(2, deep(255)),
+      line(3, deep(600)),
+      line(4, `1${"0".repeat(308)}`),
+      line(5, `1${"0".repeat(309)}`),
+    ];
+    const folder = join(dir, "_", hex("trj_1"));
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, `${hex("seg_a")}.records.jsonl`), `${lines.join("\n")}\n`);
+    expect((await jsonl(dir).read({ trajectory_id: "trj_1" })).records.map((r) => r.seq)).toEqual([0, 1, 4]);
+    expect((await jsonl(dir).list()).map((s) => s.trajectory_id)).toEqual(["trj_1"]);
   });
 
   it("keeps tenants and ids apart on a case-insensitive filesystem, and '_' is just another tenant", async () => {

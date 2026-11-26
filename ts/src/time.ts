@@ -18,7 +18,7 @@ const MAX_TIMEOUT = 2 ** 31 - 1;
 
 /** @internal Throws the RangeError both clocks use for a bad `ms`. */
 export function checkSleepMs(ms: number): void {
-  if (!(ms >= 0)) throw new RangeError(`sleep needs a non-negative number of milliseconds, got ${String(ms)}`);
+  if (!(ms >= 0)) throw new RangeError(`sleep: ms must be non-negative, got ${String(ms)}`);
 }
 
 function realSleep(ms: number, signal?: AbortSignal): Promise<void> {

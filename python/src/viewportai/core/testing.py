@@ -445,14 +445,21 @@ async def run_crash_scenarios(doc: Mapping[str, Any], adapter: CrashAdapter) -> 
                 result = await resolve(op(current[1], step))
             except Exception as err:
                 code = getattr(err, "code", None)
-                result = {"error": code if isinstance(code, str) else str(err)}
+                shown = code if isinstance(code, str) else str(err)
+                result = {"error": shown}
+                # A throw is only a result when the step expected one; otherwise it is a failure, never swallowed.
+                if "expect" not in step:
+                    failures.append(f"step {i} ({step['do']} in {name}): threw {shown}")
             if "expect" in step:
                 r = match(step["expect"], result)
                 if not r.passed:
                     failures.append(f"step {i} ({step['do']} in {name}): {r.message}")
-        if "expect" in case and hasattr(adapter, "final"):
-            r = match(case["expect"], await resolve(adapter.final()))
-            if not r.passed:
-                failures.append(f"final: {r.message}")
+        if "expect" in case:
+            if not hasattr(adapter, "final"):
+                failures.append("final: the case has an expect but the adapter has no final()")
+            else:
+                r = match(case["expect"], await resolve(adapter.final()))
+                if not r.passed:
+                    failures.append(f"final: {r.message}")
         results.append(CrashResult(case["name"], not failures, tuple(failures)))
     return results

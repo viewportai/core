@@ -7,7 +7,7 @@
 
 import { ViewportError } from "../errors.js";
 import type { ErrorInfo, Event, Trajectory } from "../generated/types.js";
-import { hasLoneSurrogate, stableJson } from "../json.js";
+import { hasLoneSurrogate, isPlainObject, stableJson } from "../json.js";
 import { type Traced, traceSettled } from "../recorder.js";
 import { sha256Hex } from "../sha256.js";
 import { _scope, type Sink, withSink } from "../sink.js";
@@ -99,8 +99,16 @@ export function withIds<T>(ids: IdGenerator, fn: () => T): T {
 // ---------------------------------------------------------------- ordering, shared by every store
 
 /** Milliseconds of an RFC 3339 timestamp, or undefined (mixed `...00Z` / `...00.500Z` compare correctly). */
+/** Strict RFC 3339 with an offset (what core writes); anything else is treated as having no time, in both languages. */
+const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-](\d{2}):(\d{2}))$/;
 const msOf = (iso: string | undefined): number | undefined => {
-  const n = iso === undefined ? Number.NaN : Date.parse(iso);
+  const m = iso === undefined ? null : RFC3339.exec(iso);
+  if (!m) return undefined;
+  const [y = 0, mo = 0, d = 0, h = 0, mi = 0, se = 0, oh = 0, om = 0] = m.slice(1).map((x) => (x === undefined ? 0 : Number(x)));
+  // A real calendar instant only: no Feb 30, no hour 24, no year 0, no leap seconds (both languages agree).
+  const days = [31, y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1];
+  if (y < 1 || days === undefined || d < 1 || d > days || h > 23 || mi > 59 || se > 59 || oh > 23 || om > 59) return undefined;
+  const n = Date.parse(iso as string);
   return Number.isFinite(n) ? n : undefined;
 };
 
@@ -242,8 +250,52 @@ function hexName(s: string, what: string): string {
   if (bytes.length > 100) throw new ViewportError("core.store_invalid", `${what} is longer than 100 bytes`);
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
-const unhex = (h: string) => new TextDecoder().decode(new Uint8Array((h.match(/../g) ?? []).map((x) => Number.parseInt(x, 16))));
+const unhex = (h: string) =>
+  new TextDecoder("utf-8", { ignoreBOM: true }).decode(new Uint8Array((h.match(/../g) ?? []).map((x) => Number.parseInt(x, 16))));
 const HEX = /^(?:[0-9a-f]{2})+$/;
+const optString = (v: unknown) => v === undefined || typeof v === "string";
+/** Only numbers JSON can carry exactly in both languages (a 5,000-digit integer is Infinity in JS, exact in Python). */
+/** Records nested deeper than this are skipped in both languages (each parser's own limit differs). */
+const MAX_RECORD_DEPTH = 256;
+/** Finite numbers only (an integer too big for a double is Infinity here) and bounded nesting, checked without recursion. */
+const finiteNumbers = (root: unknown): boolean => {
+  const stack: Array<[unknown, number]> = [[root, 0]];
+  for (let item = stack.pop(); item !== undefined; item = stack.pop()) {
+    const [v, depth] = item;
+    if (typeof v === "number") {
+      if (!Number.isFinite(v)) return false;
+    } else if (typeof v === "object" && v !== null) {
+      if (depth >= MAX_RECORD_DEPTH) return false;
+      for (const x of Array.isArray(v) ? v : Object.values(v)) stack.push([x, depth + 1]);
+    }
+  }
+  return true;
+};
+/** The fields stitching reads, with the right types; anything else is skipped identically in both languages. */
+function wellFormed(r: Partial<TrajectoryRecord>): boolean {
+  const x = r as Record<string, unknown>;
+  if (r.kind === "segment") return typeof x.started_at === "string" && optString(x.episode_id) && optString(x.tenant) && finiteNumbers(r);
+  if (r.kind === "end") return typeof x.ended_at === "string" && finiteNumbers(r);
+  if (r.kind !== "start" && r.kind !== "event") return false;
+  const e = x.event as Record<string, unknown> | undefined;
+  return (
+    isPlainObject(e) &&
+    typeof e.type === "string" &&
+    optString(e.id) &&
+    optString(e.started_at) &&
+    optString(e.episode_id) &&
+    optString(e.wait_id) &&
+    optString(e.tool_name) &&
+    optString(e.call_id) &&
+    finiteNumbers(r)
+  );
+}
+
+/** A name this store wrote: lowercase hex of well-formed UTF-8 (so `ff` and its U+FFFD twin never both list). */
+const ours = (name: string) =>
+  HEX.test(name) &&
+  name.length <= 200 &&
+  Array.from(new TextEncoder().encode(unhex(name)), (b) => b.toString(16).padStart(2, "0")).join("") === name;
 
 /**
  * Append-only JSONL files: `<dir>/<tenant>/<trajectory>/<segment>.records.jsonl`, each name the lowercase hex of
@@ -263,10 +315,26 @@ export function jsonl(dir: string, options: { fsync?: boolean } = {}): Trajector
   const files = new Map<string, { last: number; newline: boolean }>();
   const readSegment = (file: string): TrajectoryRecord[] => {
     const out: TrajectoryRecord[] = [];
+    const seen = new Set<string>();
     for (const line of fs.readFileSync(file, "utf8").split("\n")) {
       if (line === "") continue;
       try {
-        out.push(JSON.parse(line) as TrajectoryRecord);
+        const r = JSON.parse(line) as Partial<TrajectoryRecord> | null;
+        // Only a record this store wrote counts; a duplicate (segment_id, seq), e.g. from a write retried after a
+        // failed fsync, is read once.
+        if (
+          typeof r === "object" &&
+          r !== null &&
+          !Array.isArray(r) &&
+          typeof r.kind === "string" &&
+          typeof r.segment_id === "string" &&
+          Number.isSafeInteger(r.seq) &&
+          wellFormed(r) &&
+          !seen.has(`${r.segment_id}\u0000${r.seq}`)
+        ) {
+          seen.add(`${r.segment_id}\u0000${r.seq}`);
+          out.push(r as TrajectoryRecord);
+        }
       } catch {
         // A torn write (crash or full disk mid-record): the record never committed.
       }
@@ -279,7 +347,7 @@ export function jsonl(dir: string, options: { fsync?: boolean } = {}): Trajector
     return logOrder(
       fs
         .readdirSync(d)
-        .filter((f) => f.endsWith(".records.jsonl"))
+        .filter((f) => f.endsWith(".records.jsonl") && !isDir(`${d}/${f}`))
         .flatMap((f) => readSegment(`${d}/${f}`)),
     );
   };
@@ -315,6 +383,9 @@ export function jsonl(dir: string, options: { fsync?: boolean } = {}): Trajector
         try {
           writeAll(fd, `${state.newline ? "" : "\n"}${JSON.stringify(r)}\n`);
           if (options.fsync) fs.fsyncSync(fd);
+        } catch (err) {
+          state.newline = false; // the write may have left torn bytes: the next one starts a new line
+          throw err;
         } finally {
           fs.closeSync(fd);
         }
@@ -334,9 +405,9 @@ export function jsonl(dir: string, options: { fsync?: boolean } = {}): Trajector
       const out: StoredTrajectory[] = [];
       for (const t of tenants) {
         const td = `${dir}/${t}`;
-        if (!isDir(td) || !(t === "_" || (t.startsWith("t") && HEX.test(t.slice(1)) && t.length <= 201))) continue;
+        if (!isDir(td) || !(t === "_" || (t.startsWith("t") && ours(t.slice(1))))) continue;
         for (const name of fs.readdirSync(td)) {
-          if (!HEX.test(name) || name.length > 200 || !isDir(`${td}/${name}`)) continue; // not one of ours
+          if (!ours(name) || !isDir(`${td}/${name}`)) continue; // not one of ours
           const key = { ...(t === "_" ? {} : { tenant: unhex(t.slice(1)) }), trajectory_id: unhex(name) };
           const records = readAll(key);
           if (records.length > 0) out.push(summary(key, records));
@@ -540,12 +611,6 @@ const replay = (a: Event, b: Event) => {
   const strip = ({ started_at: _s, latency_ms: _l, episode_id: _e, ...rest }: Event & { episode_id?: string }) => rest;
   return stableJson(strip(a)) === stableJson(strip(b));
 };
-/** A retry of the same operation (same type, tool and call), as opposed to a different event reusing an id. */
-const sameOperation = (a: Event, b: Event) => {
-  const f = (e: Event) => e as { tool_name?: string; call_id?: string };
-  return a.type === b.type && f(a).tool_name === f(b).tool_name && f(a).call_id === f(b).call_id;
-};
-
 interface Seg {
   id: string;
   episode: string;
@@ -566,10 +631,11 @@ interface Placed {
 }
 
 /**
- * Stitch records into one trajectory. Pure and O(n log n); the rules are DESIGN.md's and the vectors in
+ * Stitch records into one trajectory. Pure and O(n log n) (O(n * open spans per id) when ids are reused while open); the rules are DESIGN.md's and the vectors in
  * spec/conformance/stitch/ pin them in both languages.
  */
 export function stitch(input: readonly TrajectoryRecord[]): Trajectory {
+  if (input.length === 0) throw new ViewportError("core.trajectory_not_found", "no records to stitch");
   const records = logOrder(input);
   const segs = new Map<string, Seg>();
   const ordered: Seg[] = [];
@@ -612,9 +678,16 @@ export function stitch(input: readonly TrajectoryRecord[]): Trajectory {
   for (const s of ordered) newest.set(s.episode, s);
   const live = (s: Seg) => newest.get(s.episode) === s && s.end === undefined;
 
+  // Keyed by (id, type, tool, call): a retry of the same operation replaces its earlier finish, a different event that
+  // reuses the id is its own entry (reported once), and every lookup is O(1).
+  const opKey = (e: Event) => {
+    const f = e as { tool_name?: string; call_id?: string };
+    return JSON.stringify([e.id, e.type, f.tool_name ?? null, f.call_id ?? null]);
+  };
   const finished = new Map<string, Placed>();
-  const extra: Array<Placed & { id?: string }> = [];
-  const started = new Map<string, Placed>();
+  const opsPerId = new Map<string, number>();
+  const extra: Placed[] = [];
+  const started = new Map<string, Map<string, Placed>>(); // open spans per id, keyed by operation, in start order
   const diagnostics: Array<{ code: string; id: string }> = [];
   records.forEach((r, order) => {
     if (r.kind !== "start" && r.kind !== "event") return;
@@ -625,29 +698,48 @@ export function stitch(input: readonly TrajectoryRecord[]): Trajectory {
       if (r.kind === "event") extra.push({ event: e, order, attempts: 1, seg });
       return;
     }
+    const k = opKey(e);
+    // Every open span is kept. A finish closes the open start of its own operation, or else the earliest open start of
+    // its id (`set()` may have added call_id or changed fields before it closed). A replayed start of an operation
+    // that already finished is not a new span; a start that reuses a finished id for another operation is reported.
+    let open = started.get(id);
     if (r.kind === "start") {
-      if (!finished.has(id) && !started.has(id)) started.set(id, { event: e, order, attempts: 1, seg });
+      if (finished.has(k) || open?.has(k)) return;
+      // Another span already finished or still open on this id: a reused id, reported once per start.
+      if (opsPerId.has(id) || (open?.size ?? 0) > 0) diagnostics.push({ code: "core.id_conflict", id });
+      if (!open) started.set(id, (open = new Map()));
+      open.set(k, { event: e, order, attempts: 1, seg });
       return;
     }
-    started.delete(id);
-    const prev = finished.get(id);
-    if (prev === undefined) finished.set(id, { event: e, order, attempts: 1, seg });
-    else if (replay(prev.event, e))
-      return; // a deterministic re-run: keep the first
-    else if (!sameOperation(prev.event, e)) {
-      // A different event reusing an id: both kept, and visible.
-      if (extra.some((x) => x.id === id && replay(x.event, e))) return;
-      extra.push({ event: e, order, attempts: 1, seg, id });
-      diagnostics.push({ code: "core.id_conflict", id });
-    } else {
+    if (open && open.size > 0) {
+      // Close the open span of this operation; else the one of the same type and tool (set() added a call_id); else
+      // the earliest open one (set() changed more).
+      const f = e as { tool_name?: string };
+      let close: string | undefined = open.has(k) ? k : undefined;
+      if (close === undefined)
+        for (const [key, p] of open)
+          if (p.event.type === e.type && (p.event as { tool_name?: string }).tool_name === f.tool_name) {
+            close = key;
+            break;
+          }
+      open.delete(close ?? (open.keys().next().value as string));
+    }
+    const prev = finished.get(k);
+    if (prev === undefined) {
+      const ops = opsPerId.get(id) ?? 0;
+      if (ops > 0) diagnostics.push({ code: "core.id_conflict", id }); // a different event reusing an id: both kept
+      opsPerId.set(id, ops + 1);
+      finished.set(k, { event: e, order, attempts: 1, seg });
+    } else if (!replay(prev.event, e)) {
       // The same operation finished again with another outcome (a retry): the last wins at its own place, counted,
-      // and named, so a step that forgot durableStep can never replace another step's event silently.
-      finished.set(id, { event: e, order, attempts: prev.attempts + 1, seg });
+      // and named, so a step that forgot durableStep can never replace another step's event silently. An identical
+      // re-run (a deterministic replay) keeps the first.
+      finished.set(k, { event: e, order, attempts: prev.attempts + 1, seg });
       diagnostics.push({ code: "core.id_replaced", id });
     }
   });
   const placed: Placed[] = [...finished.values(), ...extra];
-  for (const p of started.values())
+  for (const p of [...started.values()].flatMap((m) => [...m.values()]))
     placed.push(
       live(p.seg)
         ? p

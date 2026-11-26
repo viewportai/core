@@ -767,3 +767,28 @@ def test_async_chain_started_without_a_loop_runs_when_flushed() -> None:
         say("one")
     sink.flush_sync()
     assert store.calls == [0, 1]
+
+
+def test_jsonl_read_requires_an_object_event_and_a_safe_integer_seq(tmp_path: Path) -> None:
+    store = jsonl(tmp_path)
+    key: TrajectoryKey = {"trajectory_id": "trj_1"}
+    store.append(key, [seg("seg_a", "2026-01-01T00:00:00.000Z")])
+    file = tmp_path / "_" / hx("trj_1") / f"{hx('seg_a')}.records.jsonl"
+    base = '{"trajectory_id":"trj_1","segment_id":"seg_a","kind":"event","seq":%s,"event":%s}\n'
+    ok = '{"type":"message","id":"e","role":"assistant","content":"e"}'
+    lines = [
+        base % ("3.0", ok),  # JS JSON.parse gives 3
+        base % ("4e0", ok),
+        base % ("5", "null"),  # no event object
+        base % ("6", '"x"'),
+        base % ("7", "[]"),
+        base % ("1.5", ok),
+        base % ("true", ok),
+        base % ("9007199254740992", ok),  # 2**53, not safe
+        base % ("1e400", ok),
+        base % ("9007199254740991", ok),
+    ]
+    file.write_text(file.read_text() + "".join(lines), encoding="utf-8")
+    seqs = [r["seq"] for r in store.read(key)[0]]
+    assert seqs == [0, 3, 4, 9007199254740991]
+    assert all(type(s) is int for s in seqs)

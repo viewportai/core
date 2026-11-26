@@ -1,13 +1,14 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { memory, readTrajectory, type StoreSink, storeSink, type TrajectoryStore } from "../src/store/index.js";
+import { jsonl, memory, readTrajectory, type StoreSink, storeSink, type TrajectoryStore } from "../src/store/index.js";
 import { type CrashAdapter, type CrashScenarios, FakeClock, runCrashScenarios } from "../src/testing/index.js";
 import { loadYaml } from "../src/yaml/index.js";
 
 /** Core's adapter for its own scenarios: the store is the durable state; sinks live and die with their process. */
-function storeAdapter(): CrashAdapter<{ sink?: StoreSink }> {
-  let store: TrajectoryStore = memory();
+function storeAdapter(make: () => TrajectoryStore = memory): CrashAdapter<{ sink?: StoreSink }> {
+  let store: TrajectoryStore = make();
   let clock = new FakeClock();
   const tool = (s: Record<string, unknown>) => ({
     type: "tool_call" as const,
@@ -17,7 +18,7 @@ function storeAdapter(): CrashAdapter<{ sink?: StoreSink }> {
   });
   return {
     reset() {
-      store = memory();
+      store = make();
       clock = new FakeClock();
     },
     process: () => ({}),
@@ -47,10 +48,26 @@ function storeAdapter(): CrashAdapter<{ sink?: StoreSink }> {
   };
 }
 
-describe("crash conformance: spec/conformance/crash/store.yaml", async () => {
-  const doc = loadYaml(readFileSync(join(import.meta.dirname, "..", "..", "spec", "conformance", "crash", "store.yaml"), "utf8"))
+const scenarios = () =>
+  loadYaml(readFileSync(join(import.meta.dirname, "..", "..", "spec", "conformance", "crash", "store.yaml"), "utf8"))
     .value as CrashScenarios;
-  const results = await runCrashScenarios(doc, storeAdapter());
+
+describe("crash conformance: spec/conformance/crash/store.yaml (memory)", async () => {
+  const results = await runCrashScenarios(scenarios(), storeAdapter());
+  for (const r of results) it(r.name, () => expect(r.failures).toEqual([]));
+});
+
+describe("crash conformance: spec/conformance/crash/store.yaml (jsonl files)", async () => {
+  const dirs: string[] = [];
+  const results = await runCrashScenarios(
+    scenarios(),
+    storeAdapter(() => {
+      const d = mkdtempSync(join(tmpdir(), "vp-crash-"));
+      dirs.push(d);
+      return jsonl(d);
+    }),
+  );
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
   for (const r of results) it(r.name, () => expect(r.failures).toEqual([]));
 });
 
@@ -61,6 +78,7 @@ describe("runCrashScenarios", () => {
         cases: [
           { name: "unknown", steps: [{ do: "nope" }] },
           { name: "throws", steps: [{ do: "boom", expect: { error: "x.code" } }] },
+          { name: "throws unexpectedly", steps: [{ do: "boom" }] },
           { name: "mismatch", steps: [{ do: "one", expect: 2 }], expect: { n: 1 } },
         ],
       },
@@ -79,6 +97,7 @@ describe("runCrashScenarios", () => {
     expect(results.map((r) => [r.name, r.passed, r.failures.length])).toEqual([
       ["unknown", false, 1],
       ["throws", true, 0],
+      ["throws unexpectedly", false, 1],
       ["mismatch", false, 2],
     ]);
   });

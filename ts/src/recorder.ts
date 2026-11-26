@@ -159,7 +159,7 @@ export async function traceSettled<T>(fn: () => T | Promise<T>, options: TraceOp
   const clock = options.clock ?? outer?.clock;
   const ids = options.ids ?? outer?.ids;
   if (options.tenant !== undefined && outer?.tenant !== undefined && options.tenant !== outer.tenant)
-    throw new ViewportError("core.tenant_mismatch", `a trace for tenant "${options.tenant}" inside tenant "${outer.tenant}"`);
+    throw new ViewportError("core.tenant_mismatch", `tenant "${options.tenant}" inside "${outer.tenant}"`);
   const tenant = options.tenant ?? outer?.tenant;
   const inherited = { ...(clock ? { clock } : {}), ...(ids ? { ids } : {}), ...(tenant !== undefined ? { tenant } : {}) };
   const recorder = new TrajectoryRecorder({ ...options, ...inherited });

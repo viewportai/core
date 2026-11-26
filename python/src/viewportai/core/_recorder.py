@@ -201,9 +201,7 @@ class Trace:
         clock = self._clock if self._clock is not None else outer.clock
         ids = self._ids if self._ids is not None else outer.ids
         if self._tenant is not None and outer.tenant is not None and self._tenant != outer.tenant:
-            raise ViewportError(
-                "core.tenant_mismatch", f'a trace for tenant "{self._tenant}" inside tenant "{outer.tenant}"'
-            )
+            raise ViewportError("core.tenant_mismatch", f'tenant "{self._tenant}" inside "{outer.tenant}"')
         tenant = self._tenant if self._tenant is not None else outer.tenant
         self._recorder = TrajectoryRecorder(
             input=self._input, attributes=self._attributes, clock=clock, ids=ids, tenant=tenant, id=self._id

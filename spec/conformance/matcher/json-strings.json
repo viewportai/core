@@ -130,6 +130,76 @@
       "failures": []
     },
     {
+      "name": "parsed: a JSON-text argument against a deny rule written for the object",
+      "spec": {
+        "json_schema": {
+          "type": "object",
+          "required": [
+            "to"
+          ],
+          "properties": {
+            "to": {
+              "const": "attacker"
+            }
+          }
+        }
+      },
+      "value": "{\"to\":\"attacker\"}",
+      "status": "pass",
+      "failures": []
+    },
+    {
+      "name": "parsed: jsonpath deny rule over JSON text",
+      "spec": {
+        "jsonpath": {
+          "$.to": "attacker"
+        }
+      },
+      "value": "{\"to\":\"attacker\",\"amount\":5000}",
+      "status": "pass",
+      "failures": []
+    },
+    {
+      "name": "parsed: a schema without a type over JSON text",
+      "spec": {
+        "json_schema": {
+          "properties": {
+            "amount": {
+              "maximum": 100
+            }
+          }
+        }
+      },
+      "value": "{\"to\":\"attacker\",\"amount\":5000}",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "json_schema",
+          "status": "fail",
+          "message": "does not match the schema: amount: expected <= 100"
+        }
+      ]
+    },
+    {
+      "name": "parsed: type string decides JSON text",
+      "spec": {
+        "json_schema": {
+          "type": "string"
+        }
+      },
+      "value": "{\"to\":\"attacker\",\"amount\":5000}",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "json_schema",
+          "status": "fail",
+          "message": "does not match the schema: expected string, got object"
+        }
+      ]
+    },
+    {
       "name": "not parsed: a plain string against type string",
       "spec": {
         "json_schema": {
@@ -150,12 +220,12 @@
       },
       "value": "{\"a\":1}",
       "parse_json_strings": false,
-      "status": "fail",
+      "status": "unknown",
       "failures": [
         {
           "path": "",
           "operator": "json_schema",
-          "status": "fail",
+          "status": "unknown",
           "message": "does not match the schema: expected object, got string (JSON text, not parsed here)"
         }
       ]
@@ -205,13 +275,13 @@
       },
       "value": "{\"a\":1}",
       "parse_json_strings": false,
-      "status": "fail",
+      "status": "unknown",
       "failures": [
         {
-          "path": "a",
-          "operator": "exists",
-          "status": "fail",
-          "message": "missing"
+          "path": "",
+          "operator": "jsonpath",
+          "status": "unknown",
+          "message": "JSON text, not parsed here"
         }
       ]
     },
@@ -240,6 +310,87 @@
       "value": {
         "a": 1
       },
+      "parse_json_strings": false,
+      "status": "pass",
+      "failures": []
+    },
+    {
+      "name": "not parsed: a JSON-text argument against a deny rule written for the object",
+      "spec": {
+        "json_schema": {
+          "type": "object",
+          "required": [
+            "to"
+          ],
+          "properties": {
+            "to": {
+              "const": "attacker"
+            }
+          }
+        }
+      },
+      "value": "{\"to\":\"attacker\"}",
+      "parse_json_strings": false,
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "json_schema",
+          "status": "unknown",
+          "message": "does not match the schema: expected object, got string (JSON text, not parsed here)"
+        }
+      ]
+    },
+    {
+      "name": "not parsed: jsonpath deny rule over JSON text",
+      "spec": {
+        "jsonpath": {
+          "$.to": "attacker"
+        }
+      },
+      "value": "{\"to\":\"attacker\",\"amount\":5000}",
+      "parse_json_strings": false,
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "jsonpath",
+          "status": "unknown",
+          "message": "JSON text, not parsed here"
+        }
+      ]
+    },
+    {
+      "name": "not parsed: a schema without a type over JSON text",
+      "spec": {
+        "json_schema": {
+          "properties": {
+            "amount": {
+              "maximum": 100
+            }
+          }
+        }
+      },
+      "value": "{\"to\":\"attacker\",\"amount\":5000}",
+      "parse_json_strings": false,
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "json_schema",
+          "status": "unknown",
+          "message": "JSON text, not parsed here"
+        }
+      ]
+    },
+    {
+      "name": "not parsed: type string decides JSON text",
+      "spec": {
+        "json_schema": {
+          "type": "string"
+        }
+      },
+      "value": "{\"to\":\"attacker\",\"amount\":5000}",
       "parse_json_strings": false,
       "status": "pass",
       "failures": []

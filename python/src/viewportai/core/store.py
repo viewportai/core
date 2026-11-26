@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NotRequired, Protocol, Re
 
 from ._errors import ViewportError
 from ._generated import ErrorInfo, Event, Trajectory
-from ._json import MISSING, format_number, parse_json, quote, stable_json, to_json_value
+from ._json import MAX_SAFE_INTEGER, MISSING, format_number, parse_json, quote, stable_json, to_json_value
 from ._recorder import Trace, trace
 from ._sink import coerce_event, current_scope, with_ids, with_sink
 from ._time import SYSTEM_CLOCK, Clock, IdGenerator, UlidIds, iso_timestamp, round_ms
@@ -202,8 +202,23 @@ def _nn(v: Any, default: Any) -> Any:  # noqa: ANN401 - JSON values
 # ---------------------------------------------------------------- ordering, shared by every store
 
 
+# Strict RFC 3339 with an offset (what core writes); anything else is treated as having no time, in both languages.
+_RFC3339: Final = re.compile(
+    r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-](\d{2}):(\d{2}))", re.ASCII
+)
+
+
 def _ms_or_none(iso: object) -> float | None:
     """``msOf``: the time of an RFC 3339 timestamp in milliseconds, or ``None`` when it does not parse."""
+    m = _RFC3339.fullmatch(iso) if isinstance(iso, str) else None
+    if m is None:
+        return None
+    y, mo, d, h, mi, se, oh, om = (int(x) if x is not None else 0 for x in m.groups())
+    # A real calendar instant only: no Feb 30, no hour 24, no year 0, no leap seconds (both languages agree).
+    leap = y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)
+    days = (31, 29 if leap else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)[mo - 1] if 1 <= mo <= 12 else 0
+    if y < 1 or not 1 <= d <= days or h > 23 or mi > 59 or se > 59 or oh > 23 or om > 59:
+        return None
     n = _ms(iso)
     return n if math.isfinite(n) else None
 
@@ -404,7 +419,66 @@ def _hex_name(s: object, what: str) -> str:
 
 
 def _unhex(h: str) -> str:
-    return bytes.fromhex(h).decode("utf-8", errors="replace")
+    return bytes.fromhex(h).decode("utf-8", errors="replace")  # keeps a leading BOM, like ignoreBOM: true
+
+
+def _ours(name: str) -> bool:
+    """A name this store wrote: lowercase hex of well-formed UTF-8 (so ``ff`` and its U+FFFD twin never both list)."""
+    if _HEX.fullmatch(name) is None or len(name) > 200:
+        return False
+    text = bytes.fromhex(name).decode("utf-8", errors="replace")
+    return text.encode("utf-8").hex() == name
+
+
+_MAX_RECORD_DEPTH: Final = 256
+"""Records nested deeper than this are skipped in both languages (each parser's own limit differs)."""
+
+
+def _finite_numbers(root: object) -> bool:
+    """Finite numbers only and bounded nesting, checked without recursion. An integer that rounds past the largest
+    double is Infinity in JavaScript, so it is skipped here too (``float`` rounds the same way and overflows)."""
+    stack: list[tuple[object, int]] = [(root, 0)]
+    while stack:
+        v, depth = stack.pop()
+        if isinstance(v, bool):
+            continue
+        if isinstance(v, int):
+            try:
+                float(v)
+            except OverflowError:
+                return False
+        elif isinstance(v, float):
+            if not math.isfinite(v):
+                return False
+        elif isinstance(v, (list, dict)):
+            if depth >= _MAX_RECORD_DEPTH:
+                return False
+            items = cast("list[object]", v) if isinstance(v, list) else list(cast("dict[str, object]", v).values())
+            stack.extend((x, depth + 1) for x in items)
+    return True
+
+
+def _well_formed(r: dict[str, Any]) -> bool:
+    """The fields stitching reads, with the right types; anything else is skipped identically in both languages
+    (TypeScript ``wellFormed``)."""
+    kind = r["kind"]
+
+    def opt(d: Mapping[str, Any], *names: str) -> bool:
+        return all(n not in d or isinstance(d[n], str) for n in names)
+
+    if kind == "segment":
+        return isinstance(r.get("started_at"), str) and opt(r, "episode_id", "tenant") and _finite_numbers(r)
+    if kind == "end":
+        return isinstance(r.get("ended_at"), str) and _finite_numbers(r)
+    if kind not in ("start", "event"):
+        return False
+    e = r.get("event")
+    return (
+        isinstance(e, dict)
+        and isinstance(cast("dict[str, Any]", e).get("type"), str)
+        and opt(cast("dict[str, Any]", e), "id", "started_at", "episode_id", "wait_id", "tool_name", "call_id")
+        and _finite_numbers(r)
+    )
 
 
 class JsonlStore:
@@ -435,12 +509,28 @@ class JsonlStore:
     @staticmethod
     def _parse_lines(text: str) -> _Records:
         out: _Records = []
+        seen: set[tuple[str, int]] = set()
         for line in text.split("\n"):
             if line == "":
                 continue
             ok, value = parse_json(line)
-            if ok:  # a line that does not parse is a torn write (a crash or full disk mid-record): never committed
-                out.append(cast("TrajectoryRecord", value))
+            # A line that does not parse is a torn write (a crash or full disk mid-record): never committed. Only a
+            # record this store wrote counts; a duplicate (segment_id, seq), e.g. from a write retried after a failed
+            # fsync, is read once.
+            if not ok or not isinstance(value, dict):
+                continue
+            r = cast("dict[str, Any]", value)
+            seg, seq = r.get("segment_id"), _safe_seq(r.get("seq"))
+            if (
+                isinstance(r.get("kind"), str)
+                and isinstance(seg, str)
+                and seq is not None
+                and _well_formed(r)
+                and (seg, seq) not in seen
+            ):
+                r["seq"] = seq
+                seen.add((seg, seq))
+                out.append(r)
         return out
 
     def _read_all(self, k: TrajectoryKey) -> _Records:
@@ -448,7 +538,12 @@ class JsonlStore:
         if not os.path.isdir(d):
             return []
         return log_order(
-            [r for f in os.listdir(d) if f.endswith(_SUFFIX) for r in self._parse_lines(self._text(os.path.join(d, f)))]
+            [
+                r
+                for f in os.listdir(d)
+                if f.endswith(_SUFFIX) and not os.path.isdir(os.path.join(d, f))
+                for r in self._parse_lines(self._text(os.path.join(d, f)))
+            ]
         )
 
     def _write_all(self, fd: int, text: str) -> None:
@@ -484,6 +579,9 @@ class JsonlStore:
                 self._write_all(fd, ("" if newline else "\n") + _dumps(r) + "\n")
                 if self._fsync:
                     os.fsync(fd)
+            except BaseException:
+                self._files[file] = (last, False)  # the write may have left torn bytes: the next one starts a new line
+                raise
             finally:
                 os.close(fd)
             self._files[file] = (r["seq"], True)
@@ -501,11 +599,10 @@ class JsonlStore:
         out: _Stored = []
         for t in tenants:
             td = os.path.join(self._dir, t)
-            ours = t == "_" or (t.startswith("t") and _HEX.fullmatch(t[1:]) is not None and len(t) <= 201)
-            if not os.path.isdir(td) or not ours:
+            if not os.path.isdir(td) or not (t == "_" or (t.startswith("t") and _ours(t[1:]))):
                 continue
             for name in sorted(os.listdir(td)):
-                if not _HEX.fullmatch(name) or len(name) > 200 or not os.path.isdir(os.path.join(td, name)):
+                if not _ours(name) or not os.path.isdir(os.path.join(td, name)):
                     continue
                 key = cast(
                     "TrajectoryKey",
@@ -995,11 +1092,6 @@ def _stripped(e: Mapping[str, Any]) -> str:
     return stable_json({k: v for k, v in e.items() if k not in ("started_at", "latency_ms", "episode_id")})
 
 
-def _same_operation(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
-    """A retry of the same operation (same type, tool and call), as opposed to a different event reusing an id."""
-    return all(a.get(k, _MISS) == b.get(k, _MISS) for k in ("type", "tool_name", "call_id"))
-
-
 def _hk(v: object) -> str:
     """A dictionary key for an id or wait id of any JSON type (``1`` and ``true`` stay distinct, as in JavaScript)."""
     return stable_json(v)
@@ -1036,6 +1128,20 @@ class _Placed:
     attempts: int = 1
 
 
+def _safe_seq(value: object) -> int | None:
+    """``seq`` as a safe integer (abs <= 2**53 - 1), or None. Like JS ``JSON.parse``, ``3.0`` and ``4e0`` are the
+    integer 3 and 4; a bool is not a number."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            return None
+        value = int(value)
+    if isinstance(value, int) and abs(value) <= MAX_SAFE_INTEGER:
+        return value
+    return None
+
+
 def stitch(records: Sequence[TrajectoryRecord]) -> Trajectory:
     """Stitch records into one trajectory (any order; they are put in log order first). Pure and O(n log n); the rules
     are DESIGN.md's and the vectors in spec/conformance/stitch/ pin them in both languages. Records are never
@@ -1044,6 +1150,8 @@ def stitch(records: Sequence[TrajectoryRecord]) -> Trajectory:
 
 
 def _stitch_dict(input_records: Sequence[TrajectoryRecord]) -> dict[str, Any]:
+    if len(input_records) == 0:
+        raise ViewportError("core.trajectory_not_found", "no records to stitch")
     records = log_order(input_records)
     segs: dict[str, _Seg] = {}
     for r in records:
@@ -1077,10 +1185,15 @@ def _stitch_dict(input_records: Sequence[TrajectoryRecord]) -> dict[str, Any]:
     def live(s: _Seg) -> bool:
         return newest[s.episode] is s and s.end is None
 
+    # Keyed by (id, type, tool, call): a retry of the same operation replaces its earlier finish, a different event that
+    # reuses the id is its own entry (reported once), and every lookup is O(1).
+    def op_key(e: Mapping[str, Any]) -> str:
+        return stable_json([e.get("id"), e.get("type"), e.get("tool_name"), e.get("call_id")])
+
     finished: dict[str, _Placed] = {}
+    ops_per_id: dict[str, int] = {}
     extra: list[_Placed] = []
-    extra_seen: set[tuple[str, str]] = set()
-    started: dict[str, _Placed] = {}
+    started: dict[str, dict[str, _Placed]] = {}  # open spans per id, keyed by operation, in start order
     diagnostics: list[dict[str, Any]] = []
     for order, r in enumerate(records):
         if r["kind"] not in ("start", "event"):
@@ -1092,32 +1205,49 @@ def _stitch_dict(input_records: Sequence[TrajectoryRecord]) -> dict[str, Any]:
             if r["kind"] == "event":
                 extra.append(_Placed(e, order, seg))
             continue
-        key = _hk(eid)
+        id_key = _hk(eid)
+        key = op_key(e)
+        # Every open span is kept. A finish closes the open start of its own operation, or else the earliest open start
+        # of its id (``set()`` may have added call_id or changed fields first). A replayed start of an operation that
+        # already finished is not a new span; a start that reuses a finished id for another operation is reported.
+        open_spans = started.get(id_key)
         if r["kind"] == "start":
-            if key not in finished and key not in started:
-                started[key] = _Placed(e, order, seg)
+            if key in finished or (open_spans is not None and key in open_spans):
+                continue
+            # Another span already finished or still open on this id: a reused id, reported once per start.
+            if id_key in ops_per_id or open_spans:
+                diagnostics.append({"code": "core.id_conflict", "id": eid})
+            if open_spans is None:
+                open_spans = started[id_key] = {}
+            open_spans[key] = _Placed(e, order, seg)
             continue
-        started.pop(key, None)
+        if open_spans:
+            # Close the open span of this operation; else the one of the same type and tool (``set()`` added a
+            # call_id); else the earliest open one (``set()`` changed more).
+            close: str | None = key if key in open_spans else None
+            if close is None:
+                for k2, p in open_spans.items():
+                    if p.event.get("type", _MISS) == e.get("type", _MISS) and p.event.get("tool_name", _MISS) == e.get(
+                        "tool_name", _MISS
+                    ):
+                        close = k2
+                        break
+            del open_spans[close if close is not None else next(iter(open_spans))]
         prev = finished.get(key)
         if prev is None:
+            ops = ops_per_id.get(id_key, 0)
+            if ops > 0:
+                diagnostics.append({"code": "core.id_conflict", "id": eid})  # a different event reusing an id
+            ops_per_id[id_key] = ops + 1
             finished[key] = _Placed(e, order, seg)
-        elif _replay(prev.event, e):
-            continue  # a deterministic re-run: keep the first
-        elif not _same_operation(prev.event, e):
-            # A different event reusing an id: both kept, and visible.
-            ident = (key, _stripped(e))
-            if ident in extra_seen:
-                continue
-            extra_seen.add(ident)
-            extra.append(_Placed(e, order, seg))
-            diagnostics.append({"code": "core.id_conflict", "id": eid})
-        else:
+        elif not _replay(prev.event, e):
             # The same operation finished again with another outcome (a retry): the last wins at its own place,
             # counted, and named, so a step that forgot durable_step can never replace another step's event silently.
+            # An identical re-run (a deterministic replay) keeps the first.
             finished[key] = _Placed(e, order, seg, prev.attempts + 1)
             diagnostics.append({"code": "core.id_replaced", "id": eid})
     placed = [*finished.values(), *extra]
-    for p in started.values():
+    for p in (p for spans in started.values() for p in spans.values()):
         if live(p.seg):
             placed.append(p)
         else:

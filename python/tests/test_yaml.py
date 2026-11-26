@@ -30,7 +30,7 @@ def test_syntax_errors_are_spec_errors() -> None:
     with pytest.raises(SpecError) as info:
         load_yaml("a: [1, 2\n")
     assert info.value.issues[0].code == "yaml_syntax"
-    assert info.value.issues[0].line == 2
+    assert (info.value.issues[0].line, info.value.issues[0].column) == (1, 4)  # where the [ opens
 
 
 def test_alias_expansion_is_capped() -> None:

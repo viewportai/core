@@ -103,7 +103,6 @@ def parse_invariants(
     file: str | None = None,
     at: Sequence[PathSegment] = (),
     locate: Callable[[Sequence[PathSegment]], Any] | None = None,
-    parse_json_strings: bool = True,
 ) -> list[ParsedInvariant]:
     """Validate an ``invariants:`` list and return it normalized. Raises ``SpecError`` (``core.invariant_invalid``)
     listing every problem; warnings (``invariant.uncorrelated``) are returned on each invariant, never raised.
@@ -171,7 +170,6 @@ def parse_invariants(
                 at=format_path(path),
                 operators=_OPERATORS,
                 file=file,
-                parse_json_strings=parse_json_strings,
             )
         except SpecError as e:
             issues.extend(e.issues)
@@ -210,7 +208,11 @@ def parse_invariants(
                 add([*path, "ok"], "type", "expected true or false")
             globs(s["tool"], [*path, "tool"])
             if "args" in s:
-                matcher(s["args"], [*path, "args"])
+                # A field pattern or operators over the object; null, a list or a scalar would match nothing.
+                if isinstance(s["args"], Mapping):
+                    matcher(cast("Mapping[str, object]", s["args"]), [*path, "args"])
+                else:
+                    add([*path, "args"], "type", "expected an object: a field pattern or operators")
             return
         if "approval" in s:
             for k in keys:
@@ -247,7 +249,11 @@ def parse_invariants(
             if not isinstance(s["event"], str) or not s["event"]:
                 add([*path, "event"], "type", "expected an event type")
             if "where" in s:
-                matcher(s["where"], [*path, "where"])
+                # A field pattern or operators over the object; null, a list or a scalar would match nothing.
+                if isinstance(s["where"], Mapping):
+                    matcher(cast("Mapping[str, object]", s["where"]), [*path, "where"])
+                else:
+                    add([*path, "where"], "type", "expected an object: a field pattern or operators")
             return
         add(path, "selector_invalid", "a selector needs tool, approval or event")
 
