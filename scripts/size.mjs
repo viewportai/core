@@ -10,9 +10,9 @@ const { build } = createRequire(join(ts, "package.json"))("esbuild");
 // adversarial-review fixes (strict JSON Schema, JSON-only frozen tool args, non-finite and depth guards) cost about
 // 2 KB, and the alternatives were shortening messages pinned by cross-language vectors or moving canonical JSON
 // out of the main entry, which breaks Evals, HITL and Context imports. Gzipped the entry is about 19 KB.
-// 53 KB, approved by the owner on 2026-11-25 (52 KB earlier that day): the closing adversarial review's fail-closed
-// fixes cost about 200 bytes more. Size budgets are technical calls from here on; changes are reported, not asked.
-const LIMIT = 53 * 1024;
+// 55 KB (technical call, 2026-11-25; 53 KB approved by the owner earlier that day): recording now masks secret
+// arguments (`writeOnly` in the input schema) with keyed markers, so trajectories never hold the plaintext.
+const LIMIT = 55 * 1024;
 const entries = [
   "index.js",
   "testing/index.js",

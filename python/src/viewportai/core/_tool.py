@@ -17,6 +17,7 @@ import inspect
 import json
 import math
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from types import MappingProxyType
@@ -37,11 +38,13 @@ from typing import (
 from pydantic import BaseModel, ConfigDict, ValidationError, create_model
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaMode, JsonSchemaValue
 
+from ._canonical import jcs
 from ._errors import SpecError, SpecIssue
 from ._generated import ToolCallEvent, ToolDescriptor
-from ._json import format_number, to_json_value
+from ._json import format_number, reveal_secrets, to_json_value
 from ._jsonschema import compile_json_schema
 from ._path import PathSegment, format_path
+from ._secrets import derive_redact_key, mask_secrets, redaction_key
 from ._sink import InScope, SinkLike, current_scope, deliver, deliver_final, resolve_sink
 from ._time import DEFAULT_IDS, SYSTEM_CLOCK, iso_timestamp, round_ms
 from ._trajectory import to_error_info
@@ -356,8 +359,17 @@ async def _record(tool: Tool[Any], args: object, context: ToolContext | None) ->
     scope = current_scope()
     explicit = context.sink if context is not None else None
     sinks = (resolve_sink(explicit),) if explicit is not None else scope.sinks
-    if not sinks or (scope.recording is tool._identity and explicit is None):
-        return await tool._run(_validated(tool, args), context)
+    if scope.recording is tool._identity and explicit is None:
+        # An outer layer of this same tool validated this call; the body reuses it, or validates substituted args.
+        return await tool._run(args, context)
+    if not sinks:
+        mark = _CALL.set(None)
+        try:
+            checked = _validated(tool, args)
+            with InScope(replace(scope, recording=tool._identity)):
+                return await tool._run(checked, context)
+        finally:
+            _CALL.reset(mark)
     clock = scope.clock or SYSTEM_CLOCK
     ids = scope.ids or DEFAULT_IDS
     t0 = clock.now()
@@ -368,19 +380,24 @@ async def _record(tool: Tool[Any], args: object, context: ToolContext | None) ->
         data["tenant"] = scope.tenant
     if context is not None and context.call_id is not None:
         data["call_id"] = context.call_id
-    data["args"] = args
+    # Secret arguments (``writeOnly: true`` in the schema) run with their real value but are recorded as markers.
+    redact = derive_redact_key(redaction_key(), scope.tenant)
+    data["args"] = mask_secrets(tool.input_schema, to_json_value(args), redact)
     event = ToolCallEvent.model_validate(data)
     deliver(sinks, event, start=True)
+    mark = _CALL.set(None)
     try:
         # Arguments are validated before any middleware runs, so a gate sees exactly what the tool will get. The
         # trajectory keeps its own copy, so nothing the tool does to its arguments rewrites the audit trail.
         args = _validated(tool, args)
-        event = event.model_copy(update={"args": copy.deepcopy(args)})
+        event = event.model_copy(update={"args": copy.deepcopy(mask_secrets(tool.input_schema, args, redact))})
         with InScope(replace(scope, sinks=sinks, parent_id=event.id, recording=tool._identity)):
             result = await tool._run(args, context)
     except BaseException as err:
         deliver_final(sinks, event.model_copy(update={"error": to_error_info(err), "latency_ms": _since(clock, t0)}))
         raise
+    finally:
+        _CALL.reset(mark)
     deliver_final(sinks, event.model_copy(update={"result": result, "latency_ms": _since(clock, t0)}))
     return result
 
@@ -410,11 +427,32 @@ def _takes_context(fn: Callable[..., Any]) -> bool:
     return len(positional) >= 2 and positional[1].default is inspect.Parameter.empty
 
 
+_CALL: ContextVar[tuple[object, object, object] | None] = ContextVar("viewportai_tool_call", default=None)
+"""This call's (validator, validated JSON args, parsed value), set while a recorded call runs its tool."""
+
+
+def _parsed(parse: Callable[[object], object], args: object) -> object:
+    """``parse(args)``, unless ``args`` are this call's validated args (the very object, or a copy canonically equal
+    to it, such as a gate re-reading its grant): then the value already parsed, so a transforming validator never runs
+    twice on one call. Different args are validated as input."""
+    call = _CALL.get()
+    if call is not None and call[0] is parse and (args is call[1] or _same_args(args, call[1])):
+        return call[2]
+    return parse(args)
+
+
+def _same_args(a: object, b: object) -> bool:
+    try:
+        return jcs(a) == jcs(b)
+    except Exception:
+        return False
+
+
 def _runner(execute: Callable[..., Any], parse: Callable[[object], object] | None) -> _Runner:
     takes_context = _takes_context(execute)
 
     async def run(args: object, context: ToolContext | None) -> object:
-        value = parse(args) if parse is not None else args
+        value = _parsed(parse, args) if parse is not None else args
         out = execute(value, context if context is not None else ToolContext()) if takes_context else execute(value)
         return await out if inspect.isawaitable(out) else out
 
@@ -565,12 +603,15 @@ def _json_validator(parse: Callable[[object], object] | None) -> Callable[[objec
 
     def validate(args: object) -> object:
         parsed = parse(args)
+        out = parsed
         if isinstance(parsed, BaseModel):
             try:
-                return parsed.model_dump(mode="json", by_alias=True)
+                # Secrets keep their real value: what a gate digests and the tool runs with is what the caller sent.
+                out = reveal_secrets(parsed, parsed.model_dump(mode="json", by_alias=True))
             except (TypeError, ValueError):  # a field with no JSON form: keep the validated Python values
-                return parsed.model_dump(mode="python", by_alias=True)
-        return parsed
+                out = parsed.model_dump(mode="python", by_alias=True)
+        _CALL.set((parse, out, parsed))  # read by the tool body; the recording layer resets it after the call
+        return out
 
     return validate
 
@@ -667,7 +708,7 @@ def _function_tool(
     names = tuple(fields)
 
     async def run(args: object, context: ToolContext | None) -> object:
-        parsed = parse(args)
+        parsed = _parsed(parse, args)
         ctx = context if context is not None else ToolContext()
         pos = [getattr(parsed, n) for n in positional_only]
         kw: dict[str, object] = {n: getattr(parsed, n) for n in names if n not in positional_only}

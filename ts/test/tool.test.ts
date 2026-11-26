@@ -490,3 +490,31 @@ describe("sinks that throw", () => {
     expect(execute).not.toHaveBeenCalled();
   });
 });
+
+describe("a transforming validator runs once per call", () => {
+  it("passes the call's validated args, or a canonically equal copy, straight through; new args are validated", async () => {
+    let runs = 0;
+    const schema = standard<{ n: string }>({ type: "object", properties: { n: { type: "string" } } }, (v) => {
+      runs++;
+      return { value: { n: `${(v as { n: string }).n}!` } };
+    });
+    const seen: unknown[] = [];
+    const shout = defineTool({ name: "shout", input_schema: schema, execute: (a: { n: string }) => a.n });
+    const replay = (pick: (args: { n: string }) => unknown) =>
+      wrapTool(
+        shout,
+        toolMiddleware(async (call, next) => {
+          seen.push(call.args);
+          return next(pick(call.args as { n: string }));
+        }),
+      );
+    // The very object, then a JSON copy of it (a gate re-reading its stored grant): one validation each.
+    expect(await replay((a) => a).execute({ n: "a" })).toBe("a!");
+    expect(await replay((a) => JSON.parse(JSON.stringify(a))).execute({ n: "a" })).toBe("a!");
+    expect(runs).toBe(2);
+    // Different args are input: validated (and transformed) once.
+    expect(await replay(() => ({ n: "b" })).execute({ n: "a" })).toBe("b!");
+    expect(runs).toBe(4);
+    expect(seen).toEqual([{ n: "a!" }, { n: "a!" }, { n: "a!" }]);
+  });
+});

@@ -28,6 +28,7 @@ result you inspect. An exception means the input was invalid or the world broke.
 | `core.jcs_invalid` | `jcs` / `jcsDigest` (NaN, Infinity, lone surrogates) |
 | `core.tool_args_invalid` | a tool whose arguments fail its schema |
 | `core.tool_schema_invalid` | defining a tool whose JSON Schema `input_schema` core cannot run |
+| `core.redact_key_invalid` | `VIEWPORT_REDACT_KEY` or `decodeRedactKey` / `decode_redact_key` given a malformed or weak key |
 | `core.fake_exhausted` | a `fake_tool` / `fakeTool` called more times than it has responses |
 
 Issue codes inside `SpecError` (`unknown_key`, `required`, `type`, `mixed_keys`, `suspicious_key`,

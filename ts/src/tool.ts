@@ -7,11 +7,13 @@
  * leaves a recorded `tool_call` with an error, and events the gate emits get the call as their parent.
  */
 
+import { jcs } from "./canonical.js";
 import { SpecError, type SpecIssue } from "./errors.js";
 import type { ToolCallEvent, ToolDescriptor } from "./generated/types.js";
 import { isPlainObject, typeName } from "./json.js";
 import { compileJsonSchema } from "./jsonschema.js";
 import { formatPath, type PathSegment } from "./path.js";
+import { deriveRedactKey, maskSecrets, redactionKey } from "./secrets.js";
 import { _scope, type SinkLike } from "./sink.js";
 import { isoTimestamp, roundMs, systemClock } from "./time.js";
 import { toErrorInfo } from "./trajectory.js";
@@ -170,11 +172,28 @@ function jsonSchemaParser(name: string, schema: Record<string, unknown>, own = t
   };
 }
 
-/** The tool body re-checks args a middleware substituted through `next(args)`; validated ones pass straight through. */
+/**
+ * The tool body re-checks args a middleware substituted through `next(args)`. Validated ones pass straight through:
+ * the very object, or a copy canonically equal to the args this call validated (a gate re-reading its grant), so a
+ * transforming validator never runs twice on one call. Different args are validated as input.
+ */
 const guarded = (tool: Tool, parse: ParseArgs): Tool => ({
   ...tool,
-  execute: async (args: unknown, context?: ToolContext) => tool.execute(validated(args) ? args : await parse(args), context),
+  execute: async (args: unknown, context?: ToolContext) => {
+    if (validated(args)) return tool.execute(args, context);
+    const call = _scope.get()?.validated;
+    if (call !== undefined && call.parse === parse && sameArgs(args, call.args)) return tool.execute(call.args, context);
+    return tool.execute(await parse(args), context);
+  },
 });
+
+function sameArgs(a: unknown, b: unknown): boolean {
+  try {
+    return jcs(a) === jcs(b);
+  } catch {
+    return false;
+  }
+}
 
 /** A Standard Schema issue path step as a core path segment: numbers stay indexes, everything else is a key. */
 function segment(p: PropertyKey | { readonly key: PropertyKey }): PathSegment {
@@ -311,7 +330,7 @@ async function record(
   if (sinks.length === 0) {
     if (!parse) return raw.execute(args, context);
     const parsed = await parse(args);
-    return _scope.run({ ...s, sinks: [], recording: origin }, () => raw.execute(parsed, context));
+    return _scope.run({ ...s, sinks: [], recording: origin, validated: { parse, args: parsed } }, () => raw.execute(parsed, context));
   }
   const clock = s?.clock ?? systemClock;
   const ids = s?.ids ?? _scope.shared().ids;
@@ -333,10 +352,11 @@ async function record(
       invalid = { error };
     }
   }
-  event.args = input;
+  // Secret arguments (`writeOnly: true` in the schema) run with their real value but are recorded as markers.
+  event.args = maskSecrets(raw.input_schema, input, deriveRedactKey(redactionKey(), s?.tenant));
   _scope.deliver(sinks, event, "start");
   if (invalid) throw failed(invalid.error);
-  const inner = { ...s, sinks, parentId: event.id as string, recording: origin };
+  const inner = { ...s, sinks, parentId: event.id as string, recording: origin, ...(parse ? { validated: { parse, args: input } } : {}) };
   let result: unknown;
   try {
     result = await _scope.run(inner, () => raw.execute(input, context));

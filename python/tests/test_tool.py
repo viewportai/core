@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Annotated, Any, assert_type, cast
+import json
+from collections.abc import Callable
+from typing import Annotated, Any, ClassVar, assert_type, cast
 
 import pytest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from viewportai.core._errors import SpecError, ViewportError
 from viewportai.core._generated import ApprovalEvent, Event, ToolCallEvent
@@ -354,3 +356,104 @@ class TestMiddleware:
             assert await wrapped.execute({"order_id": "A-1", "amount": 1}) == "raw"
         assert len(t.trajectory.tool_calls()) == 1
         assert wrap_tool(wrapped) is not wrapped
+
+
+class Card(BaseModel):
+    holder: str
+    number: SecretStr
+
+
+class _AllEvents:
+    """A sink keeping span starts too, so a test can check every event a trajectory export would see."""
+
+    def __init__(self) -> None:
+        self.events: list[Event] = []
+
+    def emit(self, event: Event) -> None:
+        self.events.append(event)
+
+    def start(self, event: Event) -> None:
+        self.events.append(event)
+
+
+class TestSecrets:
+    """A pydantic secret runs with its real value (middleware, gate digests, the tool), but no recorded event holds the
+    plaintext: trajectories carry `[redacted hmac:...]` markers (HITL H6-3, coordinator follow-up)."""
+
+    async def test_digest_and_tool_see_the_secret_and_no_event_holds_it(self) -> None:
+        import hashlib
+
+        from viewportai.core._json import stable_json
+
+        digests: list[str] = []
+        ran: list[str] = []
+        numbers = ["4111111111111111", "5500000000000004", "340000000000009"]
+
+        @tool
+        async def charge(card: Card) -> str:
+            ran.append(card.number.get_secret_value())
+            return "ok"
+
+        @tool_middleware
+        async def gate(call: ToolCall, next: ToolNext) -> object:
+            digests.append(hashlib.sha256(stable_json(call.args).encode()).hexdigest())
+            return await next()
+
+        gated = wrap_tool(gate(charge))  # recorded: arguments are validated before the middleware runs
+        sink = _AllEvents()
+        with with_sink(sink):
+            await gated.execute({"card": {"holder": "Ann", "number": numbers[0]}})
+            await gated.execute({"card": {"holder": "Ann", "number": numbers[1]}})
+            await gated.execute({"card": Card(holder="Ann", number=SecretStr(numbers[2]))})
+        assert ran == numbers
+        expected = [
+            hashlib.sha256(stable_json({"card": {"holder": "Ann", "number": n}}).encode()).hexdigest() for n in numbers
+        ]
+        assert digests == expected  # the gate digested the real values, so each card gets its own digest
+        calls = [e for e in sink.events if isinstance(e, ToolCallEvent)]
+        assert len(calls) == 6  # three starts and three finals
+        recorded = [e.model_dump_json() for e in calls]
+        for text in recorded:
+            assert all(n not in text for n in numbers)
+        markers = [cast("dict[str, Any]", e.args)["card"]["number"] for e in calls]
+        assert all(m.startswith("[redacted hmac:") and len(m) == len("[redacted hmac:]") + 12 for m in markers)
+        assert len({markers[0], markers[2], markers[4]}) == 3  # distinct cards stay distinguishable
+
+
+class Shout(BaseModel):
+    n: str
+
+    @field_validator("n")
+    @classmethod
+    def exclaim(cls, v: str) -> str:
+        Shout.runs += 1
+        return v + "!"
+
+    runs: ClassVar[int] = 0
+
+
+class TestValidatesOnce:
+    """A transforming validator runs once per call: the call's validated args, or a canonically equal copy (a gate
+    re-reading its grant), pass straight through; different args are validated as input (HITL TS report)."""
+
+    async def test_once(self) -> None:
+        @tool
+        async def shout(s: Shout) -> str:
+            return s.n
+
+        def replay(pick: Callable[[Any], Any]) -> Tool[Any]:
+            @tool_middleware
+            async def again(call: ToolCall, next: ToolNext) -> object:
+                return await next(pick(call.args))
+
+            return wrap_tool(again(shout))
+
+        Shout.runs = 0
+        assert await replay(lambda a: a).execute({"s": {"n": "a"}}) == "a!"
+        assert await replay(lambda a: json.loads(json.dumps(a))).execute({"s": {"n": "a"}}) == "a!"
+        assert Shout.runs == 2
+        assert await replay(lambda a: {"s": {"n": "b"}}).execute({"s": {"n": "a"}}) == "b!"
+        assert Shout.runs == 4
+        async with trace():
+            assert await replay(lambda a: json.loads(json.dumps(a))).execute({"s": {"n": "a"}}) == "a!"
+        assert Shout.runs == 5

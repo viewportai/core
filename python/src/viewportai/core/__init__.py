@@ -98,6 +98,7 @@ from ._recorder import (
     TrajectoryRecorder,
     trace,
 )
+from ._secrets import decode_redact_key, derive_redact_key, mask_secrets, redaction_key, redaction_marker
 from ._sink import (
     Sink,
     SinkLike,
@@ -226,7 +227,9 @@ __all__ = [
     "current_clock",
     "current_ids",
     "current_span_id",
+    "decode_redact_key",
     "deep_equal",
+    "derive_redact_key",
     "did_you_mean",
     "edit_distance",
     "emit",
@@ -246,6 +249,7 @@ __all__ = [
     "jcs_digest",
     "join_path",
     "json_type",
+    "mask_secrets",
     "match",
     "model_calls",
     "new_id",
@@ -255,6 +259,8 @@ __all__ = [
     "query_path",
     "query_path_nodes",
     "range_issues",
+    "redaction_key",
+    "redaction_marker",
     "round_ms",
     "span",
     "stable_json",

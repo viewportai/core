@@ -33,5 +33,15 @@ Both packages (`@viewportai/core` and `viewport-core`) are versioned in lockstep
   - One leading byte order mark is dropped and CRLF is read as LF before any check, so Windows-authored files load
     the same in both languages.
   - An unclosed `[` or `{` is reported where it opens (`unclosed [; add the matching ]`), not at the end of the file.
+- Secret tool arguments: a value declared secret (`writeOnly: true` in the input schema, which pydantic's
+  `SecretStr` and `SecretBytes` emit) runs with its real value, so middleware, gate digests and the tool see what the
+  caller sent (Python no longer masks it as `"**********"`, which let an approval for one value redeem for any).
+  Every recorded `tool_call` event, start and final, holds `[redacted hmac:<first 12 hex of HMAC-SHA256(tenant key,
+  value)>]` instead, the marker HITL shows approvers. One master key for all packages, `VIEWPORT_REDACT_KEY`
+  (default random per process), and one derivation, HMAC-SHA256(master, "viewport.redact:" + tag): new exports
+  `decodeRedactKey`, `deriveRedactKey`, `redactionMarker`, `maskSecrets`, `redactionKey` (Python
+  snake_case, from `viewportai.core`), error code `core.redact_key_invalid`, vectors in `spec/conformance/secrets/`.
+- Tools: a transforming validator runs once per call. Args a middleware passes on that are canonically equal to the
+  call's validated args go straight to the tool; different args are validated as input.
 - Durable store: records nested deeper than 256, or holding an integer past the double range, are skipped in both
   languages without recursion, so one such record no longer breaks `read` or `list` in Python.

@@ -65,6 +65,7 @@ export {
   trace,
   traceSettled,
 } from "./recorder.js";
+export { decodeRedactKey, deriveRedactKey, maskSecrets, redactionKey, redactionMarker } from "./secrets.js";
 export { sha256Hex } from "./sha256.js";
 export {
   currentClock,

@@ -35,6 +35,8 @@ interface Scope {
   readonly tenant?: string;
   /** Identity of the tool whose call is being recorded, so stacked layers of one tool record a call once. */
   readonly recording?: object;
+  /** This call's validated arguments and the validator that produced them, so the tool body never re-validates them. */
+  readonly validated?: { readonly parse: object; readonly args: unknown };
 }
 
 interface Storage {

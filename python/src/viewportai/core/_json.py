@@ -23,6 +23,7 @@ __all__ = [
     "format_value",
     "json_type",
     "parse_json",
+    "reveal_secrets",
     "stable_json",
     "to_json_value",
 ]
@@ -266,6 +267,42 @@ MISSING: Final = Missing.MISSING
 writes as ``undefined``: ``match(spec, MISSING)`` reads "got nothing", and recorders leave the field out."""
 
 
+def reveal_secrets(model: BaseModel, dumped: object) -> object:
+    """``dumped`` (``model``'s JSON-mode dump) with every pydantic secret (``SecretStr``, ``SecretBytes``,
+    ``Secret[T]``) holding its real value instead of ``"**********"``. Arguments are compared, digested and run
+    with what the caller sent: a masked value would let an approval for one card redeem for any card. A secret type
+    hides a value from ``repr`` and logs, not from the trajectory; redact trajectories with a redaction policy."""
+    if not isinstance(dumped, dict):
+        return dumped
+    out = cast("dict[str, object]", dumped)
+    for name, info in type(model).model_fields.items():
+        key = info.serialization_alias or info.alias or name
+        if key in out:
+            out[key] = _reveal(getattr(model, name, None), out[key])
+    return out
+
+
+def _reveal(value: object, dumped: object) -> object:
+    reveal: object = getattr(value, "get_secret_value", None)
+    if callable(reveal) and hasattr(type(value), "get_secret_value"):
+        secret: object = reveal()
+        if isinstance(secret, bytes):
+            return secret.decode("utf-8", errors="replace")
+        return to_json_value(secret)
+    if isinstance(value, BaseModel):
+        return reveal_secrets(value, dumped)
+    if isinstance(value, (list, tuple)) and isinstance(dumped, list):
+        items = cast("Sequence[object]", value)
+        parts = cast("list[object]", dumped)
+        if len(items) == len(parts):
+            return [_reveal(v, d) for v, d in zip(items, parts, strict=True)]
+        return parts
+    if isinstance(value, Mapping) and isinstance(dumped, dict):
+        by_key = {str(k): v for k, v in cast("Mapping[object, object]", value).items()}
+        return {k: _reveal(by_key.get(k), d) for k, d in cast("dict[str, object]", dumped).items()}
+    return dumped
+
+
 def to_json_value(value: object) -> object:
     """Plain JSON data for anything core reads: pydantic models (dumped by alias; core's wire models leave out
     fields that were never set, so ``null`` is never confused with missing; other models keep every field), any
@@ -277,7 +314,7 @@ def to_json_value(value: object) -> object:
         wire = any(
             c.__module__ == "viewportai.core._model_base" and c.__name__ == "WireModel" for c in type(value).__mro__
         )
-        return value.model_dump(mode="json", by_alias=True, exclude_unset=wire)
+        return reveal_secrets(value, value.model_dump(mode="json", by_alias=True, exclude_unset=wire))
     if isinstance(value, Mapping):
         m = cast("Mapping[object, object]", value)
         return {k: to_json_value(v) for k, v in m.items()}
