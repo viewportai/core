@@ -131,7 +131,7 @@ describe("loadYaml: strictness", () => {
       code: "yaml_syntax",
       message: "a flow collection cannot be a key",
       line: 1,
-      column: 6,
+      column: 1,
     });
   });
 

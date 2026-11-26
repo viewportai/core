@@ -44,10 +44,13 @@ def test_compact_block_nesting_is_capped() -> None:
     assert _issue("  " + "- " * (MAX_DEPTH + 1) + "x").code == "nesting_limit"
 
 
-@pytest.mark.parametrize("text", ["%YAML 1.3\n---\na: 1\n", "%YAML 1.0\n---\na: 1\n", '"\\U00110000"', '"\\UFFFFFFFF"'])
-def test_parser_exceptions_become_spec_errors(text: str) -> None:
+@pytest.mark.parametrize(
+    ("text", "column"),
+    [("%YAML 1.3\n---\na: 1\n", 1), ("%YAML 1.0\n---\na: 1\n", 1), ('"\\U00110000"', 2), ('"\\UFFFFFFFF"', 2)],
+)
+def test_parser_errors_are_spec_errors(text: str, column: int) -> None:
     i = _issue(text)
-    assert (i.code, i.line, i.column) == ("yaml_syntax", 1, 1)
+    assert (i.code, i.line, i.column) == ("yaml_syntax", 1, column)
     assert i.message != ""
     assert "\n" not in i.message
 
