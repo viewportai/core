@@ -1,4 +1,4 @@
-/** Regression tests for the adversarial reviews of core, the twin of python/tests/test_review_regressions.py. */
+/** Regression tests for fail-closed matching, gate integrity and parser edges; twin of python/tests/test_regressions.py. */
 
 import { describe, expect, it, vi } from "vitest";
 import { SpecError, ViewportError } from "../src/errors.js";
@@ -229,7 +229,7 @@ describe("low: checkBudget rejects unknown keys", () => {
   });
 });
 
-describe("round 2: YAML positions stay linear on long lines", () => {
+describe("YAML positions stay linear on long lines", () => {
   it("loads an 80,000 item one-line flow sequence quickly, with code point columns", () => {
     const text = `a: [${Array.from({ length: 80_000 }, (_, i) => i).join(", ")}]\n`;
     const t0 = performance.now();
@@ -240,7 +240,7 @@ describe("round 2: YAML positions stay linear on long lines", () => {
   });
 });
 
-describe("round 2 (final review)", () => {
+describe("fail-closed matching and gate integrity", () => {
   it("H1: a json_schema pattern on a lone surrogate is unknown, so a deny rule cannot be dodged", () => {
     const rule = { args: { json_schema: { properties: { cmd: { pattern: "rm\\s+-rf" } }, required: ["cmd"] } } };
     expect(match(rule, { args: { cmd: "rm -rf / \ud800" } }).status).toBe("unknown");
@@ -354,7 +354,7 @@ describe("validate: false (context built-ins)", () => {
   });
 });
 
-describe("round 3 (re-review of the final fixes)", () => {
+describe("non-JSON and non-finite args, hostile errors", () => {
   const schema = { type: "object", properties: { amount: { type: "number", maximum: 100 } } } as const;
 
   it("non-JSON args (class instances, Maps, Dates) are refused, never kept by reference", async () => {

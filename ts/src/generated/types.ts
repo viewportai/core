@@ -52,7 +52,7 @@ export interface Trajectory {
   /** Set when the run failed. */
   error?: ErrorInfo | null;
   attributes?: Attributes;
-  /** The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=). */
+  /** The tenant this run or event belongs to. Optional; filled from the scope by trace(tenant=). */
   tenant?: string;
   events: Event[];
 }
@@ -105,7 +105,7 @@ export interface EventBase {
   started_at?: Timestamp;
   latency_ms?: Duration;
   attributes?: Attributes;
-  /** The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=). */
+  /** The tenant this run or event belongs to. Optional; filled from the scope by trace(tenant=). */
   tenant?: string;
   /** The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching. */
   episode_id?: string;

@@ -1,6 +1,6 @@
 # Viewport Core conformance vectors
 
-Language-neutral vectors that pin every shared semantic (FOUNDATIONS 2.5) and every Matcher verdict, failure
+Language-neutral vectors that pin every shared semantic and every Matcher verdict, failure
 and message. The TypeScript runner (`ts/test/conformance.test.ts`) and the Python runner
 (`python/tests/test_conformance.py`) both read every file here and compare their output to `expected` exactly.
 Because both compare to the same bytes, a divergence between the languages fails at least one of them.

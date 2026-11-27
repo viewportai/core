@@ -1,4 +1,4 @@
-"""Injectable time and ids (FOUNDATIONS principle 6: deterministic by default).
+"""Injectable time and ids (deterministic by default).
 
 Byte-identical to ``time.ts``: the same timestamp format, the same duration rounding and the same ULID encoding, so
 a trajectory recorded in Python and one recorded in TypeScript with the same fake clock and random bytes are equal.

@@ -8,7 +8,7 @@ body:
     validations: { required: true }
   - type: textarea
     id: repro
-    attributes: { label: Reproduction, description: "Smallest skill folder and code that shows the problem" }
+    attributes: { label: Reproduction, description: "Smallest input (matcher, YAML, schema, tool) and code that shows the problem, and which language" }
     validations: { required: true }
   - type: textarea
     id: expected

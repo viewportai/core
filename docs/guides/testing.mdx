@@ -33,7 +33,7 @@ In pytest, a `MatchResult` is truthy only when it passes and its `repr` shows th
 ## Crash conformance
 
 `runCrashScenarios(doc, adapter)` / `run_crash_scenarios(doc, adapter)` run scenario files where named processes
-share only durable state and switching to a new process name is a crash of the previous one (FOUNDATIONS 12.3).
+share only durable state and switching to a new process name is a crash of the previous one.
 Step and final expectations are matcher specs. A package plugs in its durable boundaries through an adapter
 (`reset`, `process`, `ops`, `final`); core runs its own store scenarios from `spec/conformance/crash/store.yaml`
 this way, and HITL runs its consume and settle scenarios through the same harness.

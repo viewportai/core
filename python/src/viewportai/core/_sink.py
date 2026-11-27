@@ -1,4 +1,4 @@
-"""The ambient sink (FOUNDATIONS 8.1), the twin of ``sink.ts``.
+"""The ambient sink, the twin of ``sink.ts``.
 
 Events emitted anywhere inside a ``trace()`` or ``with_sink()`` scope reach every enclosing sink, so HITL ``approval``
 and Context ``skill_load`` events show up in an Evals trajectory with zero config. Every API that reads the ambient
@@ -88,7 +88,7 @@ class Scope:
     clock: Clock | None = None
     ids: IdGenerator | None = None
     tenant: str | None = None
-    """Filled into events that have no ``tenant`` (FOUNDATIONS 12.2)."""
+    """Filled into events that have no ``tenant``."""
     recording: object | None = None
     """Identity of the tool whose call is being recorded, so one call is never recorded twice."""
     tool_server: object | None = None
@@ -220,7 +220,7 @@ def emit(event: Event | Mapping[str, Any], *, sink: SinkLike | None = None) -> N
 def with_ids(ids: IdGenerator) -> InScope:
     """Make every id in a ``with`` / ``async with`` block with ``ids``. A durable host seeds each step with its
     execution identity, ``with with_ids(SeededIds(f"{workflow_id}:{step_id}")):``, so a step that re-executes emits
-    the same ids and readers dedupe it (FOUNDATIONS 12.1)."""
+    the same ids and readers dedupe it."""
     return InScope(replace(current_scope(), ids=ids))
 
 

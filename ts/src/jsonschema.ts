@@ -3,7 +3,7 @@
  * runtime. It is an interpreter (no `new Function`), so it runs on edge runtimes, and Python has a line-for-line
  * twin, so both languages accept, reject and explain identically:
  *
- * - `pattern` and `patternProperties` use RE2 (FOUNDATIONS 2.5), string lengths count code points, equality is
+ * - `pattern` and `patternProperties` use RE2, string lengths count code points, equality is
  *   core's `deepEqual` (1 == 1.0, booleans are not numbers).
  * - `format` is an annotation only. Only local `$ref` (`#`, `#/json/pointer`) is resolved.
  * - Unsupported keywords are rejected when the schema is compiled: `unevaluatedProperties`, `unevaluatedItems`,

@@ -1,5 +1,5 @@
 /**
- * JSON semantics shared by Python and TypeScript (FOUNDATIONS 2.5): deep equality, JSON types, number printing,
+ * JSON semantics shared by Python and TypeScript: deep equality, JSON types, number printing,
  * value formatting for messages, and a stable serializer. Conformance vectors pin every function here.
  */
 

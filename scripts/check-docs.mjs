@@ -1,4 +1,4 @@
-// Docs gate (FOUNDATIONS 11, leads-brief "Examples and docs convention"):
+// Docs gate:
 // - docs/**/*.mdx holds no ts/python code: it pulls regions of examples/<lang>/<name>/main.<ext> with Fumadocs
 //   `<include lang="ts">../../examples/ts/<name>/main.ts#region</include>`. Every include must resolve to such an
 //   example (which `make examples` runs) and name a region that exists (`// #region x` / `# region x`).

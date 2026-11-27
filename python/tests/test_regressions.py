@@ -1,4 +1,4 @@
-"""Regression tests for the first adversarial review of core (each named for its finding)."""
+"""Regression tests for fail-closed matching, gate integrity and parser edges; twin of ts/test/regressions.test.ts."""
 
 from __future__ import annotations
 
@@ -250,7 +250,7 @@ async def test_low_context_heuristic_ignores_optional_second_parameter() -> None
     assert calls == [({"a": 1}, 3)]
 
 
-# ---------------------------------------------------------------- review round 2 (TS parity pass)
+# ---------------------------------------------------------------- JSON Schema tools, depth messages, spans
 
 
 _DELETE_SCHEMA: dict[str, Any] = {
@@ -337,7 +337,7 @@ def test_r2_missing_is_one_public_sentinel() -> None:
     assert TrajectoryRecorder(input=MISSING).finish(output=MISSING).input is None
 
 
-# ---------------------------------------------------------------- final review (round 2)
+# ---------------------------------------------------------------- fail-closed matching, gate integrity, sink errors
 
 
 def test_f_h1_pattern_on_a_lone_surrogate_is_unknown() -> None:
@@ -473,7 +473,7 @@ async def test_validate_false_records_copies_and_keeps_the_schema_but_does_not_c
         Tool(name="x", input_schema=AgentEvent, execute=load_skill, validate=False)  # type: ignore[call-overload]
 
 
-# ---------------------------------------------------------------- re-review of the final fixes (round 3)
+# ------------------------------------------------------ non-JSON and non-finite args, hostile errors, pickling
 
 _PAY_SCHEMA: dict[str, Any] = {"type": "object", "properties": {"amount": {"type": "number", "maximum": 100}, "p": {}}}
 

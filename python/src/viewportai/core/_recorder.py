@@ -44,7 +44,7 @@ class TrajectoryRecorder:
         id: str | None = None,
     ) -> None:
         self.tenant = tenant
-        """The tenant this run belongs to (FOUNDATIONS 12.2)."""
+        """The tenant this run belongs to."""
         self._clock: Clock = clock if clock is not None else SYSTEM_CLOCK
         self._ids: IdGenerator = ids if ids is not None else UlidIds(clock=self._clock)
         self.id: str = id if id is not None else self._ids.next("trj")

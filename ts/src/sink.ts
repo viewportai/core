@@ -1,5 +1,5 @@
 /**
- * The ambient sink (FOUNDATIONS 8.1). Events emitted anywhere inside a `trace()` or `withSink()` scope reach every
+ * The ambient sink. Events emitted anywhere inside a `trace()` or `withSink()` scope reach every
  * enclosing sink, so HITL `approval` and Context `skill_load` events show up in an Evals trajectory with zero
  * config. Every API that reads the ambient scope also accepts an explicit sink.
  *
@@ -31,7 +31,7 @@ interface Scope {
   readonly parentId?: string;
   readonly clock?: Clock;
   readonly ids?: IdGenerator;
-  /** Filled into events that have no `tenant` (FOUNDATIONS 12.2). */
+  /** Filled into events that have no `tenant`. */
   readonly tenant?: string;
   /** Identity of the tool whose call is being recorded, so stacked layers of one tool record a call once. */
   readonly recording?: object;

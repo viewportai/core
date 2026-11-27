@@ -1,5 +1,5 @@
-"""Twin of the review round 3 tests in ts/test: BOM after the start, final newline, compact nesting, raw parser
-exceptions, malformed jsonl records and open spans per operation."""
+"""Twin of the YAML and store edge-case tests in ts/test/regressions.test.ts: BOM after the start, final
+newline, compact nesting, raw parser exceptions, malformed jsonl records and open spans per operation."""
 
 from __future__ import annotations
 

@@ -1,7 +1,7 @@
 """A small JSON Schema 2020-12 interpreter for the ``json_schema`` matcher operator, where user schemas arrive at
 runtime. Line-for-line twin of ``ts/src/jsonschema.ts``, so both languages accept, reject and explain identically:
 
-- ``pattern`` and ``patternProperties`` use RE2 (FOUNDATIONS 2.5), string lengths count code points, equality is
+- ``pattern`` and ``patternProperties`` use RE2, string lengths count code points, equality is
   core's ``deep_equal`` (1 == 1.0, booleans are not numbers).
 - ``format`` is an annotation only. Only local ``$ref`` (``#``, ``#/json/pointer``) is resolved.
 - Unsupported keywords are rejected when the schema is compiled: ``unevaluatedProperties``, ``unevaluatedItems``,

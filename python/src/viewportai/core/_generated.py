@@ -107,7 +107,7 @@ class AgentEvent(EventMethods, WireModel):
     attributes: dict[str, Any] | None = None
     """Free-form attributes with namespaced keys."""
     tenant: str | None = None
-    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
+    """The tenant this run or event belongs to. Optional; filled from the scope by trace(tenant=)."""
     episode_id: str | None = None
     """The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching."""
     name: str
@@ -140,7 +140,7 @@ class ModelCallEvent(EventMethods, WireModel):
     attributes: dict[str, Any] | None = None
     """Free-form attributes with namespaced keys."""
     tenant: str | None = None
-    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
+    """The tenant this run or event belongs to. Optional; filled from the scope by trace(tenant=)."""
     episode_id: str | None = None
     """The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching."""
     model: str
@@ -180,7 +180,7 @@ class ToolCallEvent(EventMethods, WireModel):
     attributes: dict[str, Any] | None = None
     """Free-form attributes with namespaced keys."""
     tenant: str | None = None
-    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
+    """The tenant this run or event belongs to. Optional; filled from the scope by trace(tenant=)."""
     episode_id: str | None = None
     """The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching."""
     tool_name: str
@@ -215,7 +215,7 @@ class ApprovalEvent(EventMethods, WireModel):
     attributes: dict[str, Any] | None = None
     """Free-form attributes with namespaced keys."""
     tenant: str | None = None
-    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
+    """The tenant this run or event belongs to. Optional; filled from the scope by trace(tenant=)."""
     episode_id: str | None = None
     """The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching."""
     decision: Literal["allow", "deny", "ask"]
@@ -259,7 +259,7 @@ class SkillLoadEvent(EventMethods, WireModel):
     attributes: dict[str, Any] | None = None
     """Free-form attributes with namespaced keys."""
     tenant: str | None = None
-    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
+    """The tenant this run or event belongs to. Optional; filled from the scope by trace(tenant=)."""
     episode_id: str | None = None
     """The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching."""
     skill: str
@@ -298,7 +298,7 @@ class SkillUnloadEvent(EventMethods, WireModel):
     attributes: dict[str, Any] | None = None
     """Free-form attributes with namespaced keys."""
     tenant: str | None = None
-    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
+    """The tenant this run or event belongs to. Optional; filled from the scope by trace(tenant=)."""
     episode_id: str | None = None
     """The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching."""
     skill: str
@@ -327,7 +327,7 @@ class ContextAssemblyEvent(EventMethods, WireModel):
     attributes: dict[str, Any] | None = None
     """Free-form attributes with namespaced keys."""
     tenant: str | None = None
-    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
+    """The tenant this run or event belongs to. Optional; filled from the scope by trace(tenant=)."""
     episode_id: str | None = None
     """The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching."""
     tokens: int
@@ -362,7 +362,7 @@ class HandoffEvent(EventMethods, WireModel):
     attributes: dict[str, Any] | None = None
     """Free-form attributes with namespaced keys."""
     tenant: str | None = None
-    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
+    """The tenant this run or event belongs to. Optional; filled from the scope by trace(tenant=)."""
     episode_id: str | None = None
     """The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching."""
     from_agent: str | None = None
@@ -389,7 +389,7 @@ class MessageEvent(EventMethods, WireModel):
     attributes: dict[str, Any] | None = None
     """Free-form attributes with namespaced keys."""
     tenant: str | None = None
-    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
+    """The tenant this run or event belongs to. Optional; filled from the scope by trace(tenant=)."""
     episode_id: str | None = None
     """The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching."""
     role: Literal["system", "user", "assistant", "tool"]
@@ -417,7 +417,7 @@ class SuspendEvent(EventMethods, WireModel):
     attributes: dict[str, Any] | None = None
     """Free-form attributes with namespaced keys."""
     tenant: str | None = None
-    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
+    """The tenant this run or event belongs to. Optional; filled from the scope by trace(tenant=)."""
     episode_id: str | None = None
     """The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching."""
     wait_id: str
@@ -450,7 +450,7 @@ class ResumeEvent(EventMethods, WireModel):
     attributes: dict[str, Any] | None = None
     """Free-form attributes with namespaced keys."""
     tenant: str | None = None
-    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
+    """The tenant this run or event belongs to. Optional; filled from the scope by trace(tenant=)."""
     episode_id: str | None = None
     """The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching."""
     wait_id: str
@@ -480,7 +480,7 @@ class UnknownEvent(EventMethods, WireModel):
     attributes: dict[str, Any] | None = None
     """Free-form attributes with namespaced keys."""
     tenant: str | None = None
-    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
+    """The tenant this run or event belongs to. Optional; filled from the scope by trace(tenant=)."""
     episode_id: str | None = None
     """The episode of a long-horizon run this event belongs to; readTrajectory stamps it when stitching."""
 
@@ -533,7 +533,7 @@ class Trajectory(TrajectoryMethods, WireModel):
     attributes: dict[str, Any] | None = None
     """Free-form attributes with namespaced keys."""
     tenant: str | None = None
-    """The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."""
+    """The tenant this run or event belongs to. Optional; filled from the scope by trace(tenant=)."""
     events: list[Event]
 
 

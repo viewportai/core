@@ -1,6 +1,6 @@
 {
   "fn": "format_number",
-  "description": "ECMAScript Number::toString in both languages (FOUNDATIONS 2.5)",
+  "description": "ECMAScript Number::toString in both languages",
   "cases": [
     { "name": "integer", "args": [42], "result": "42" },
     { "name": "integral float prints as integer", "args": [1.0], "result": "1" },

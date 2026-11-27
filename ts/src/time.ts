@@ -1,4 +1,4 @@
-/** Injectable time and ids (FOUNDATIONS principle 6: deterministic by default). */
+/** Injectable time and ids (deterministic by default). */
 
 /**
  * A source of time. `now()` is epoch milliseconds, monotonic within a process, with sub-millisecond precision.

@@ -1,4 +1,4 @@
-"""``viewportai.core.store``: durable trajectories (FOUNDATIONS 12.1). One logical run, executed many times across
+"""``viewportai.core.store``: durable trajectories. One logical run, executed many times across
 threads, processes and episodes, recorded as an append-only log of records and stitched into one trajectory with no
 duplicates. Identical to TypeScript's ``@viewportai/core/store``; the stitching rules are pinned by
 ``spec/conformance/stitch/`` and documented in core DESIGN.md, "Durable trajectories and tenants".
@@ -127,7 +127,7 @@ _CROCKFORD: Final = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
 class SeededIds:
-    """Deterministic ids for durable runs (FOUNDATIONS 12.1): ``<prefix>_`` plus 26 Crockford characters of
+    """Deterministic ids for durable runs: ``<prefix>_`` plus 26 Crockford characters of
     ``sha256(jcs([seed, prefix, n]))``, with a counter per prefix. Seed it with the host's execution identity
     (``f"{tenant}:{workflow_id}:{step_id}"``) through ``with_ids`` or ``durable_step``, and a step that re-executes
     emits the same ids, which recorders and ``read_trajectory`` dedupe. They look like ULIDs but do not sort by time.
@@ -862,7 +862,7 @@ def store_sink(
     ordinal: int | None = None,
 ) -> StoreSink:
     """Open a segment of ``trajectory_id`` in ``store`` and return the sink that records into it. ``redact`` runs on
-    every record before it is written (FOUNDATIONS 8.3): drop or mask personal data there. ``ordinal`` is how many
+    every record before it is written: drop or mask personal data there. ``ordinal`` is how many
     segments the trajectory already had when this one opened; it orders recoveries despite clock skew."""
     return StoreSink(
         store,

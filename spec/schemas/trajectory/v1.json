@@ -48,7 +48,7 @@
     "tenant": {
       "type": "string",
       "minLength": 1,
-      "description": "The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."
+      "description": "The tenant this run or event belongs to. Optional; filled from the scope by trace(tenant=)."
     },
     "events": {
       "type": "array",
@@ -183,7 +183,7 @@
         "tenant": {
           "type": "string",
           "minLength": 1,
-          "description": "The tenant this run or event belongs to (FOUNDATIONS 12.2). Optional; filled from the scope by trace(tenant=)."
+          "description": "The tenant this run or event belongs to. Optional; filled from the scope by trace(tenant=)."
         },
         "episode_id": {
           "type": "string",

@@ -1,6 +1,6 @@
 """Base classes for the generated wire models in ``_generated.py``.
 
-Every wire shape is a pydantic model that serializes by alias and keeps "null is not missing" (FOUNDATIONS 2.5):
+Every wire shape is a pydantic model that serializes by alias and keeps "null is not missing":
 ``to_dict()`` emits exactly the fields that were read or set, so an explicit ``None`` survives a round trip and an
 untouched default never appears. Unknown fields and unknown event types are kept as they came.
 """

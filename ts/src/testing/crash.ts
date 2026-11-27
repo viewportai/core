@@ -1,5 +1,5 @@
 /**
- * The shared crash-conformance harness (FOUNDATIONS 12.3). A scenario is data: steps run by named processes that
+ * The shared crash-conformance harness. A scenario is data: steps run by named processes that
  * share only durable state; switching to a new process name is a crash of the previous one (its in-memory objects
  * are dropped and the next step runs against a fresh instance built from the durable state). Every package plugs
  * its durable boundaries in through an adapter and runs the same files in both languages. Twin of Python's

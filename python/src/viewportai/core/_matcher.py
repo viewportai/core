@@ -742,7 +742,7 @@ def _is_json_text(v: object, parse: bool) -> bool:
 
 
 def _json_document(v: object, parse: bool) -> tuple[bool, object]:
-    """``json_schema`` and ``jsonpath`` read strings as JSON documents (FOUNDATIONS 2.5), unless compiled not to."""
+    """``json_schema`` and ``jsonpath`` read strings as JSON documents, unless compiled not to."""
     return parse_json(v) if parse and isinstance(v, str) else (True, v)
 
 

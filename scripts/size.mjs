@@ -1,19 +1,16 @@
-// Bundle budget (FOUNDATIONS 3.1): what an app bundler ships for `import "@viewportai/core"`, minified, with
-// dependencies (re2js, yaml) left out, must stay under 50 KB. Prints minified and gzip sizes per entry.
+// Bundle budget: what an app bundler ships for `import "@viewportai/core"`, minified, with dependencies (re2js) left
+// out, must stay under LIMIT. Prints minified and gzip sizes per entry, and checks a budget per typical import set.
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
 const ts = join(import.meta.dirname, "..", "ts");
 const { build } = createRequire(join(ts, "package.json"))("esbuild");
-// FOUNDATIONS 3.1 targets "under 50 KB of JS". Raised to 52 KB (2026-11-25, core lead, pending owner review): the
-// adversarial-review fixes (strict JSON Schema, JSON-only frozen tool args, non-finite and depth guards) cost about
-// 2 KB, and the alternatives were shortening messages pinned by cross-language vectors or moving canonical JSON
-// out of the main entry, which breaks Evals, HITL and Context imports. Gzipped the entry is about 19 KB.
-// 56 KB (technical calls, 2026-11-25; 53 KB approved by the owner earlier that day): recording masks secret
-// arguments (`writeOnly` in the input schema) with keyed markers, so trajectories never hold the plaintext (55 KB),
-// and reads the shared redaction key in every form people paste (`openssl rand -hex 32` as it is) (56 KB), and the
-// tool server Evals replays production runs with (57 KB). Next: a size pass before v0.1 (the matcher is 16 KB of it).
+// The original target was 50 KB. What it costs now and why: strict JSON Schema, JSON-only frozen tool args and the
+// non-finite and depth guards (about 2 KB; the alternatives were shortening messages pinned by cross-language vectors
+// or moving canonical JSON out of the main entry, which Evals, HITL and Context import), keyed markers for secret
+// arguments and a redaction key that decodes in every form people paste (about 4 KB), and the tool server (1 KB).
+// Gzipped the entry is about 19 KB. The matcher is 16 KB of it and is the place to look in a size pass.
 const LIMIT = 57 * 1024;
 // Budgets per typical import set (KB, minified), measured 2026-11-25 with headroom; see `sets` below.
 const SET_BUDGETS = { defineTool: 28, trace: 9, matcher: 39, invariants: 46, store: 24, yaml: 24 };

@@ -1,4 +1,4 @@
-"""``viewportai.core.testing``: deterministic fakes and builders for tests (FOUNDATIONS 9), the twin of
+"""``viewportai.core.testing``: deterministic fakes and builders for tests, the twin of
 ``@viewportai/core/testing``. Public API, semver covered, used by core's own tests."""
 
 from __future__ import annotations
@@ -396,7 +396,7 @@ def fake_tool(
     return fake
 
 
-# ---------------------------------------------------------------- crash conformance (FOUNDATIONS 12.3)
+# ---------------------------------------------------------------- crash conformance
 
 
 @dataclass(frozen=True, slots=True)

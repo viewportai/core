@@ -1,9 +1,10 @@
 # Viewport Core: design
 
-Status: v0.1 design, reviewed by api-designer (see "Review log" at the end).
-Binding inputs: `../FOUNDATIONS.md` v2 (sections 2, 3.1, 4, 6, 8.1, 9, 10), `../CLAUDE.md`.
+Status: v0.1 built in TypeScript and Python, unreleased. This document is the design and its decision record: the
+numbered sections describe the system as built, "Design decisions" and the later sections explain the choices that
+are not obvious, and the [decision log](#decision-log) at the end records what changed while building it and why.
 
-Core is the small shared runtime under Viewport Test, HITL and Context. Its users are mostly those packages,
+Core is the small shared runtime under Viewport Evals, HITL, Context and Console. Its users are mostly those packages,
 plus power users writing adapters, middlewares and custom assertions. It must be stable early, boring in the
 best way, and identical in behavior across Python and TypeScript.
 
@@ -115,7 +116,7 @@ Operators:
 | `not` | matcher | the matcher fails |
 | `judge` | `{ rubric, threshold?, judge?, options? }` | the configured Judge passes it (`score >= threshold` when both exist) |
 
-Results are tri-state with Kleene logic (FOUNDATIONS 14, from the HITL design). `unknown` means the question
+Results are tri-state with Kleene logic (from the HITL design). `unknown` means the question
 could not be answered: a typed operator met the wrong JSON type (`gt` on a string, `fields` on an array, `regex`
 on a number) or a JSON-in-string value did not parse. A missing value is always `fail`, never `unknown`. AND
 (operator objects, field patterns, arrays, `all_of`): fail beats unknown beats pass. OR (`any_of`, `contains` over
@@ -123,7 +124,7 @@ arrays): pass beats unknown beats fail. `not` swaps pass and fail and keeps unkn
 `pass`. Security consumers (HITL) treat `unknown` as matching deny and ask rules and not matching allow rules.
 `compileMatcher(spec, { operators })` is an allowlist: any other operator is a load error (`operator_not_allowed`).
 
-The old operator names (`type`, `path`, `length`, `schema`) were renamed in FOUNDATIONS v2.1 because they collide
+The old operator names (`type`, `path`, `length`, `schema`) were renamed before v0.1 because they collide
 with common tool-argument names. Used as field-pattern keys with an operator-shaped value they are a load error
 (`suspicious_key`) with a did-you-mean, and so is any field-pattern key one edit away from an operator of five or
 more letters (`contans`). To match such a field, use `fields`.
@@ -166,14 +167,14 @@ languages: they use `formatValue` (JSON with sorted keys, ECMAScript number prin
   deep equality). Formats are annotations only. Only local `$ref` is resolved. Unsupported keywords
   (`unevaluated*`, `$dynamicRef`, `$recursiveRef`) are load errors.
 
-## 5. Ambient sink and recording (FOUNDATIONS 8.1)
+## 5. Ambient sink and recording
 
 - One context-local scope: `{ sinks, parentId }`. Python: a `ContextVar`. Node: `AsyncLocalStorage` stored on
   `globalThis[Symbol.for("viewportai.sink")]` so duplicate copies of core share it, obtained through
   `process.getBuiltinModule("node:async_hooks")` or `globalThis.AsyncLocalStorage` (Workers, Edge). Without either,
   a synchronous stack fallback is used and documented.
 - `emit(event, { sink })`: an explicit sink replaces the ambient chain. Otherwise the event goes to every sink in
-  scope, innermost first, so a Test `trace()` around a HITL-gated tool sees the HITL `approval` events. If the event
+  scope, innermost first, so an Evals `trace()` around a HITL-gated tool sees the HITL `approval` events. If the event
   has no `parent_id` and a span is open, the span id is filled in. A throwing sink never stops the other sinks from
   seeing the event; the first error is then raised to the emitter. The one exception is the closing event of a span
   or tool call that succeeded: a sink failure there is reported (Python `logging` on `viewportai.core`, TS
@@ -190,7 +191,7 @@ languages: they use `formatValue` (JSON with sorted keys, ECMAScript number prin
 - `TrajectoryRecorder` is a Sink that assigns missing event ids and builds the final `Trajectory`
   (`finish({ output, error })`). Adapters that translate a framework stream use it directly.
 
-## 6. Errors (FOUNDATIONS 6)
+## 6. Errors
 
 `ViewportError(code, message, { cause, details })`, `docsUrl` = `https://docs.getviewport.com/errors/<code>`.
 `SpecError(issues, { code = "core.spec_invalid", file })`. Message: one line per issue,
@@ -231,22 +232,21 @@ YAML alias expansion is capped (10,000 aliased nodes) against entity-expansion a
 
 ## 10. Out of scope
 
-LLM judges (Test owns them), pricing tables (Test), policies and approvals (HITL), skills (Context), OTel spans
-(packages, behind optional peers), JSONL trajectory streaming files (Test, using these types), framework adapters.
+LLM judges (Evals owns them), pricing tables (Evals), policies and approvals (HITL), skills (Context), OTel spans
+(packages, behind optional peers), JSONL trajectory streaming files (Evals, using these types), framework adapters.
 
-## Deviations / clarifications to FOUNDATIONS
+## Design decisions
 
 1. `fields` operator added to matcher/v1, and mixed operator/field objects are a load error. Without it a pattern
    could never match a field named `type`, `path` or `length`, and a typo like `{ equals: 1, contans: 2 }` silently
    became a field pattern (a fail-open risk for HITL policy conditions).
-2. `exists: true` treats `null` as present, matching "null is not missing" in 2.5. Use `type: null` for nulls.
+2. `exists: true` treats `null` as present, because null is not missing. Use `type: null` for nulls.
 3. String operators (`contains`, `regex`, `starts_with`...) apply to strings only and never stringify other values.
 4. "Integers beyond +/-2^53": enforced for any integral number (so `1e300` is rejected in both languages, since JS
    cannot tell it from an integer). The YAML loader applies the same rule to every integer it reads.
 5. YAML: one parser for the Viewport YAML subset, written line for line in TS (`ts/src/yaml/parse.ts`) and Python
    (`_yaml_parse.py`), so a document loads to the same value in both or is refused by both, with the same issue (pulled
-   into v0.1 when the closing review of the two-library design found new value disagreements; technical call,
-   coordinator, 2026-11-25). Neither package has a YAML library at runtime; `yaml` and `ruamel.yaml` are test-only
+   into v0.1 when the closing review of the two-library design kept finding value disagreements). Neither package has a YAML library at runtime; `yaml` and `ruamel.yaml` are test-only
    oracles in the differential harness (`make yaml-differential`).
    - The subset: block mappings and sequences (compact and indentless forms), JSON-compatible flow collections,
      plain, single- and double-quoted scalars, literal and folded block scalars, `&anchor`/`*alias` (an alias expands
@@ -274,8 +274,8 @@ LLM judges (Test owns them), pricing tables (Test), policies and approvals (HITL
      both libraries refuse, and zero values that differ where both libraries agree. Known difference from a library
      reading: object key order, since a JS object lists integer-like keys first (`{"2": .., "b": ..}`); values are
      equal and JSON object order carries no meaning.
-6. Events are ordered by completion; the `agent`-first ordering in the 2.3 example is illustrative. `model_call`
-   and `agent` events may carry `error` (ErrorInfo), additive to 2.3.
+6. Events are ordered by completion; an `agent` span is recorded when it ends, after the events inside it. `model_call`
+   and `agent` events may carry `error` (ErrorInfo), an additive field.
 7. `trajectory/v1` requires only `events`; everything else is optional so hand-written fixtures stay small. Writers
    always emit `$schema`, `id` and `started_at`.
 8. Canonical JSON is exactly the receipt rules; user payloads use RFC 8785 JCS (`jcs`, `jcsDigest`) instead of a
@@ -284,7 +284,7 @@ LLM judges (Test owns them), pricing tables (Test), policies and approvals (HITL
    ajv (which compiles with `new Function`) and not two different libraries (which explain failures differently).
 10. Python `match` / TS `match` are sync; `amatch` / `matchAsync` support judges (section 2).
 
-## Durable trajectories and tenants (FOUNDATIONS 12.1, 12.2; CR-CORE-1/2/3/5, Console K1-K3)
+## Durable trajectories and tenants
 
 Problem: a run on a durable runtime (DBOS, Temporal, LangGraph checkpoints) is many executions: worker threads,
 replays that skip completed steps, recovery in another process, and episodes over days. An in-memory recorder in
@@ -323,7 +323,7 @@ whole = read_trajectory(store, "trj_booking_42", tenant="acme")
 - **Records** (`trajectory-record/v1`, schema in `spec/schemas/`): every record has `trajectory_id`, `segment_id`,
   `seq` (per segment, from 0), and `kind`: `segment` (opens: `episode_id?`, `tenant?`, `started_at`, `input?`,
   `attributes?`), `start` (a span opened: `event`), `event` (a finished event: `event`) or `end` (closes:
-  `ended_at`, `output?`, `error?`). A `redact(record)` hook runs before `append` (FOUNDATIONS 8.3).
+  `ended_at`, `output?`, `error?`). A `redact(record)` hook runs before `append`.
 - **Writing.** `storeSink(store, { trajectoryId, episodeId?, tenant?, attributes?, redact? })` is a Sink with
   `flush()` and `close({ output, error })`. `durableTrace(fn, options)` opens one (appending to an existing
   trajectory by default; `exclusive: true` raises `core.trajectory_exists`), seeds the scope with
@@ -364,26 +364,26 @@ whole = read_trajectory(store, "trj_booking_42", tenant="acme")
 - **Retries.** A step a durable runtime retries keeps its seeded ids, so the last attempt wins; earlier attempts are
   kept as `attributes.attempts` on the winning event (count) in v0.1, and an `attempts: "all"` read is planned.
 - **At-least-once.** `append` may see a record twice; `(segment_id, seq)` makes it a no-op. Sections 9 and 10 are
-  amended: the store subpath does IO and owns the record log format; `*.trajectory.jsonl` (FOUNDATIONS 2.3) stays
+  amended: the store subpath does IO and owns the record log format; `*.trajectory.jsonl` stays
   the single-trajectory export format.
 
-## Planned (P1 from the Harrison feedback; additive, not yet built)
+## Planned (additive, not yet built)
 
-- **CR-CORE-4, tool annotations.** `Tool.annotations` aligned with MCP (`read_only`, `destructive`, `idempotent`,
+- **Tool annotations.** `Tool.annotations` aligned with MCP (`read_only`, `destructive`, `idempotent`,
   `open_world`, all optional booleans) plus `risk` (`low | medium | high`), in `tool/v1` and the `Tool` type,
   passed through `defineTool` / `@tool(annotations=...)` and recorded on `tool_call` events as
   `attributes.annotations`. HITL reads it for defaults (`destructive` asks), Evals asserts on it. Adapters map MCP
   `annotations` (`readOnlyHint` and so on) one to one.
-- **CR-CORE-6, language-neutral artifact (FOUNDATIONS 3.2, M4).** `spec/` already holds the schemas and vectors
+- **Language-neutral artifact.** `spec/` already holds the schemas and vectors
   both runners execute. The artifact is a versioned tarball of `spec/schemas` and `spec/conformance` plus a
   `MANIFEST.json` (vector files, function names, argument and result conventions, the `$special` encoding) and a
   one-page runner guide, so Go and PHP implement `jcs`, `canonical_json`, `canonical_digest`, the matcher and
-  receipt verification against the same files. Built by `make artifact`; published with each release once the
-  owner decides whether `protocol` hosts it.
-- **CR-CORE-7, dev releases.** Release automation tags a green `main` as `0.1.0.devN` (PyPI) / `0.1.0-dev.N` (npm
-  `dev` dist-tag) when the owner approves publishing; no editable path dependencies in published metadata (sibling
+  receipt verification against the same files. Built by `make artifact`; published with each release once it is
+  decided whether `protocol` hosts it.
+- **Dev releases.** Release automation tags a green `main` as `0.1.0.devN` (PyPI) / `0.1.0-dev.N` (npm
+  `dev` dist-tag) once publishing starts; no editable path dependencies in published metadata (sibling
   packages pin a dev version in CI, `[tool.uv.sources]` stays dev-only and is not shipped).
-- **Crash conformance (FOUNDATIONS 12.3), proposed home: core.** `spec/conformance/crash/` holds scenarios as data:
+- **Crash conformance (built; kept here as its spec).** `spec/conformance/crash/` holds scenarios as data:
   a workflow of named steps, the durable boundaries of each (`record`, `flush`; for HITL `consume`, `effect`,
   `settle`), a crash point, and the expected end state after recovery. Core ships the harness that runs a scenario
   in two processes (crash with exit, recover in a fresh process) for each language, the `TrajectoryStore`
@@ -394,9 +394,9 @@ whole = read_trajectory(store, "trj_booking_42", tenant="acme")
   store, the `trajectory-record/v1` JSON Schema and reference Postgres DDL in `spec/store/`, and a worked DBOS
   example in CI (the acceptance test today uses a DBOS-like fixture, not DBOS itself).
 
-## Tool server (Evals replay, `replay.tools: recorded`; approved and built)
+## Tool server (Evals replay, `replay.tools: recorded`; built)
 
-Evals replays a production run by serving every tool the result production recorded (Evals DESIGN 20.3). Sinks only
+Evals replays a production run by serving every tool the result production recorded. Sinks only
 observe, and an Evals middleware only reaches tools Evals itself wraps, so core needs one scope-level hook.
 
 - **API.** TS: `withToolServer(server, fn)`, `type ToolServer = (call: ToolServerCall) => ToolServed | undefined |
@@ -423,16 +423,16 @@ observe, and an Evals middleware only reaches tools Evals itself wraps, so core 
   identically apart from the attribute; a served error is verbatim; `null` runs the tool; the innermost server
   answers; a gate that denies first means the server is never asked.
 
-## Amendments
+## Decision log
 
-- 2026-11-25 (core lead, build phase): synced with FOUNDATIONS v2.1/v2.2, which postdate this design's review:
+- 2026-11-25, build phase: synced with the shared spec's later revisions:
   operator renames (`is`, `len`, `json_schema`, `jsonpath`), `glob`, tri-state `MatchResult`, the operator
   allowlist, `jcs`/`jcsDigest`, `stableJson`, `parseDuration`. Schema validation is a subpath in both languages
   (`@viewportai/core/schema`, `viewportai.core.schema`) so the main TS bundle stays small. The Python quickstart
   calls `tool_calls()` as a method, as the API table always said. The `json_schema` operator uses core's own
   interpreter in both languages so messages are identical.
 
-- 2026-11-25 (core lead, adversarial review round 1): tool arguments are validated (strictly, as JSON) before any
+- 2026-11-25, first hardening pass: tool arguments are validated (strictly, as JSON) before any
   middleware runs, so a gate sees exactly what the tool gets; the `json_schema` interpreter rejects unknown keywords
   (annotations and `x-` keys allowed), malformed keyword values and `$ref` cycles that never consume input, and has
   an evaluation budget (beyond it the operator is `unknown`); operator names written in another case or with
@@ -441,15 +441,15 @@ observe, and an Evals middleware only reaches tools Evals itself wraps, so core 
   unknown keys; tool recording dedupes by tool identity, not name (a tool calling itself recursively records only
   the outer call, a documented limit).
 
-- 2026-11-25 (core lead, TS parity pass after round 1): the round 1 fixes are now in TypeScript too (JSON Schema
+- 2026-11-25, TypeScript parity pass: the first hardening pass's fixes are now in TypeScript too (JSON Schema
   strictness, ref cycles and evaluation budget, YAML recursion/depth/merge/overflow, `checkBudget` unknown keys).
   The evaluation limit has two messages, one for steps and one for depth. Tools whose `input_schema` is a plain
   JSON Schema now validate their arguments with core's interpreter in both languages (before, only pydantic models
-  and Standard Schemas were validated, so the C1 gate bypass was still open for JSON Schema tools); an
+  and Standard Schemas were validated, so a gate could still be bypassed for JSON Schema tools); an
   uncompilable schema raises `core.tool_schema_invalid` when the tool is defined. YAML `__proto__` is a plain key
   in TypeScript. Every one of these is pinned by shared vectors or a regression test in both languages.
 
-- 2026-11-25 (core lead, final adversarial review): fail-open fixes. A `json_schema` pattern that meets a string or
+- 2026-11-25, final hardening pass: fail-open fixes. A `json_schema` pattern that meets a string or
   key with a lone surrogate, and any non-finite number (NaN, Infinity, an integer past the double range), make the
   result undecidable (`unknown`) in both languages; matcher operators other than `exists` are `unknown` on
   non-finite numbers; NaN/Infinity are never valid tool arguments and never valid schema bounds. Tool arguments
@@ -464,10 +464,10 @@ observe, and an Evals middleware only reaches tools Evals itself wraps, so core 
   google-re2 (status and code agree); the YAML parsers treat U+2028 and U+0085 in plain scalars differently and
   word syntax errors differently (code, path and position rules agree); Python walks the whole value before
   matching, so a value nested past ~1000 levels is `unknown` in Python even where TS (which only walks what a rule
-  reads) decides it. Open for the owner: `json_schema` and `jsonpath` read a string value as a JSON document; HITL
-  policies may want a non-coercing mode.
+  reads) decides it. `json_schema` and `jsonpath` read a string value as a JSON document by default; the non-coercing
+  mode HITL uses is below.
 
-- 2026-11-25 (core lead): `invariant/v1` (requested by HITL and Evals, packages lead approved). Core owns the schema,
+- 2026-11-25: `invariant/v1` (requested by HITL and Evals). Core owns the schema,
   the normative semantics (docs/concepts/invariants.mdx, which is the reference both evaluators follow), the shared
   vectors in spec/conformance/invariants/ (seeded from HITL's 17 replay and 8 invalid cases) and
   `parseInvariants` / `parse_invariants` on a subpath (`@viewportai/core/invariants`) so the main bundle stays under
@@ -475,33 +475,8 @@ observe, and an Evals middleware only reaches tools Evals itself wraps, so core 
   error code is `core.invariant_invalid`. Types are hand-written (the schema uses unions the codegen does not emit),
   and both conformance runners check that the schema accepts every invariant the parser accepts.
 
-- 2026-11-25 (owner decisions): main bundle budget 52 KB minified, raised to 53 KB the same day (approved; the
-  closing review's fail-closed fixes cost about 200 bytes; size budgets are technical calls from now on); a matcher mode in which `json_schema` and
+- 2026-11-25, decisions: main bundle budget 52 KB minified, raised the same day (the closing review's fail-closed
+  fixes cost about 200 bytes; per-import budgets live in `scripts/size.mjs`); a matcher mode in which `json_schema` and
   `jsonpath` do not parse string values as JSON, the default for HITL policy conditions (Evals keeps parsing): compile-time
   `parseJsonStrings` / `parse_json_strings`, default true, HITL passes false; pinned by vectors in both languages); the Postgres trajectory store lives outside core
-  (core owns the interface and record format); core hosts the crash-conformance harness (FOUNDATIONS 12.3).
-
-## Review log
-
-- 2026-11-25 adversarial review round 1 (Python): fixed in c0bd3fd; TS parity in caa1887..6bdbbcf.
-- 2026-11-25 final adversarial review (both languages, ~4,500 differential matcher cases, 20,000 random floats for
-  JCS): 3 high, 6 medium, 10 low. Highs and mediums fixed except the string-as-JSON coercion (owner decision);
-  lows fixed or documented above.
-
-## Build status
-
-Kept current so a restart can resume (newest state, 2026-11-25).
-
-- [x] Schemas v1 and codegen (TS types, ajv standalone validators, pydantic models, fold tables)
-- [x] TS engine (all modules in section 8)
-- [x] Python parity: matcher, JSONPath, RE2, folding, range, durations, JSON Schema interpreter, schema validation,
-      strict YAML, ids/clock, canonical JSON/JCS, trajectory helpers, sink/span/trace, tools/middlewares, testing
-- [x] Conformance: ~600 vectors (matcher, semantics, valid/invalid schemas, YAML), runners in both languages
-- [x] Python tests 866, coverage 97%; pyright strict, mypy strict, ruff clean
-- [x] TS tests to > 90% coverage (99%)
-- [x] Makefile (FOUNDATIONS 10.2), CI and release workflows (not run), release-please, hygiene files, CHANGELOG
-- [x] README quickstarts, docs/ MDX (index, quickstart, 4 concepts, 2 guides, 4 reference pages), every snippet runs
-- [x] Examples in both languages with no keys, output parity checked by `make examples`
-- [x] Feature-lead requests in `_work/core-requests.md` (all DONE)
-- [x] Adversarial review (round 1 and a final round), fixes, regression tests in both languages
-- [x] Full `make check` green
+  (core owns the interface and record format); core hosts the crash-conformance harness.

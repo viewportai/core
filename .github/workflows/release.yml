@@ -1,6 +1,5 @@
 name: release
-# Written and committed, never run without the owner's yes (FOUNDATIONS 10.6). Manual only until he approves
-# releases (leads-brief "CI layout"): a push to main never publishes.
+# Manual only: a push to main never publishes. Run it by hand once a release is approved.
 on:
   workflow_dispatch:
 permissions:

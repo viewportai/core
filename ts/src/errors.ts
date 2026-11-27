@@ -1,5 +1,5 @@
 /**
- * The Viewport error model (FOUNDATIONS section 6).
+ * The Viewport error model.
  *
  * Exceptions mean "you used it wrong" or "the world broke". Outcomes (a failed match, an over-budget run) are
  * values. Every Viewport package subclasses these, so `instanceof ViewportError` works across packages, and it

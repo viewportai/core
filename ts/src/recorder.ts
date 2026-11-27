@@ -15,7 +15,7 @@ export interface RecorderOptions {
   attributes?: Record<string, unknown>;
   clock?: Clock;
   ids?: IdGenerator;
-  /** The tenant this run belongs to: on the trajectory, and on every event emitted in a `trace` (FOUNDATIONS 12.2). */
+  /** The tenant this run belongs to: on the trajectory, and on every event emitted in a `trace`. */
   tenant?: string;
 }
 

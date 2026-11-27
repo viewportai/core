@@ -1,4 +1,4 @@
-# One task interface (FOUNDATIONS 10.2). `make check` runs everything in order.
+# One task interface. `make check` runs everything in order.
 PNPM := corepack pnpm
 UV := uv
 .PHONY: setup setup-ts setup-py fix lint lint-ts lint-py types types-ts types-py test test-ts test-py \
@@ -58,7 +58,7 @@ size:
 	node scripts/size.mjs
 
 examples:
-	node scripts/run-examples.mjs
+	@node scripts/run-examples.mjs
 
 docs:
 	node scripts/check-docs.mjs

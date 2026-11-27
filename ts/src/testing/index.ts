@@ -1,5 +1,5 @@
 /**
- * `@viewportai/core/testing`: deterministic fakes and builders for tests (FOUNDATIONS 9). Public API, semver
+ * `@viewportai/core/testing`: deterministic fakes and builders for tests. Public API, semver
  * covered, used by core's own tests.
  */
 

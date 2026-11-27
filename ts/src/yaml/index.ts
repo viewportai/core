@@ -165,7 +165,6 @@ export function loadYaml<T = unknown>(source: string, options: LoadYamlOptions =
         if (first) throw issue(child, "duplicate_key", `duplicate key ${JSON.stringify(key)} (first at line ${first.line})`, kpos);
         seen.set(key, kpos);
         const at: Loc = { key: kpos, value: kpos };
-        // biome-ignore lint/suspicious/noAssignInExpressions: create the child table on first use
         (loc.children ??= new Map()).set(key, at);
         // defineProperty, not assignment: `__proto__` is data here, never the object's prototype.
         Object.defineProperty(out, key, {
@@ -181,7 +180,6 @@ export function loadYaml<T = unknown>(source: string, options: LoadYamlOptions =
       if (tag !== undefined && tag !== `${TAG}seq`) throw unsupportedTag(tag, pathOf(link), here);
       return node.items.map((item, i) => {
         const at: Loc = { value: here };
-        // biome-ignore lint/suspicious/noAssignInExpressions: create the child table on first use
         (loc.children ??= new Map()).set(i, at);
         return convert(item, { parent: link, seg: i }, at, alias, depth + 1);
       });

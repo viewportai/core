@@ -1,4 +1,4 @@
-"""RE2 regular expressions (FOUNDATIONS 2.5): linear time, no lookaround or backreferences, identical semantics to
+"""RE2 regular expressions: linear time, no lookaround or backreferences, identical semantics to
 TypeScript's re2js. Flags: ``i`` (case-insensitive), ``m`` (multi-line), ``s`` (dot matches newline).
 """
 

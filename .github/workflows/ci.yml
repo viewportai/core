@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: "${{ matrix.node }}", cache: pnpm }
       # Build first: types-ts checks examples/ts, which import @viewportai/core (and /testing, /store) from dist.
-      - run: make setup-ts build-ts lint-ts types-ts test-ts codegen-check
+      - run: make setup-ts build-ts size lint-ts types-ts test-ts codegen-check
   python:
     runs-on: ubuntu-latest
     strategy:

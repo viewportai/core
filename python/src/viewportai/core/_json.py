@@ -1,4 +1,4 @@
-"""JSON semantics shared with TypeScript (FOUNDATIONS 2.5): deep equality, JSON types, ECMAScript number printing,
+"""JSON semantics shared with TypeScript: deep equality, JSON types, ECMAScript number printing,
 value formatting for messages, a stable serializer. Conformance vectors pin every function here.
 """
 

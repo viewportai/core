@@ -1,5 +1,5 @@
 /**
- * `@viewportai/core/store`: durable trajectories (FOUNDATIONS 12.1). One logical run, executed many times across
+ * `@viewportai/core/store`: durable trajectories. One logical run, executed many times across
  * threads, processes and episodes, recorded as an append-only log of records and stitched into one trajectory with
  * no duplicates. Identical to Python's `viewportai.core.store`; the stitching rules are pinned by
  * spec/conformance/stitch/ and documented in core DESIGN.md, "Durable trajectories and tenants".
@@ -68,7 +68,7 @@ export interface TrajectoryStore {
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 /**
- * Deterministic ids for durable runs (FOUNDATIONS 12.1): `<prefix>_` plus 26 Crockford characters of
+ * Deterministic ids for durable runs: `<prefix>_` plus 26 Crockford characters of
  * `sha256(jcs([seed, prefix, n]))`, with a counter per prefix. Seed it with the host's execution identity
  * (`${tenant}:${workflowId}:${stepId}`) through `withIds` or `durableStep`, and a step that re-executes emits the
  * same ids, which recorders and `readTrajectory` dedupe. They look like ULIDs but do not sort by time. Identical in
@@ -90,7 +90,7 @@ export class SeededIds implements IdGenerator {
 /**
  * Run `fn` with `ids` making every id in the scope. A durable host seeds each step with its execution identity,
  * `withIds(new SeededIds(`${workflowId}:${stepId}`), step)` (or uses `durableStep`), so a step that re-executes
- * emits the same ids and readers dedupe it (FOUNDATIONS 12.1). Python: `viewportai.core.with_ids`.
+ * emits the same ids and readers dedupe it. Python: `viewportai.core.with_ids`.
  */
 export function withIds<T>(ids: IdGenerator, fn: () => T): T {
   return _scope.run({ sinks: [], ..._scope.get(), ids }, fn);
@@ -432,7 +432,7 @@ export interface StoreSinkOptions {
   tenant?: string;
   input?: unknown;
   attributes?: Record<string, unknown>;
-  /** Runs on every record before it is written (FOUNDATIONS 8.3): drop or mask personal data here. */
+  /** Runs on every record before it is written: drop or mask personal data here. */
   redact?: (record: TrajectoryRecord) => TrajectoryRecord;
   clock?: Clock;
   /** How many segments the trajectory already had when this one opened; orders recoveries despite clock skew. */

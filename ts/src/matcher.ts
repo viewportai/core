@@ -177,7 +177,7 @@ export interface JudgeVerdict {
   reason?: string;
 }
 
-/** Grades `judge` operators. Core ships no LLM code; Test provides LLM judges. */
+/** Grades `judge` operators. Core ships no LLM code; Evals provides LLM judges. */
 export type Judge = (request: JudgeRequest) => Promise<JudgeVerdict>;
 
 export interface MatchOptions {
@@ -820,7 +820,7 @@ const JSON_TEXT = "JSON text, not parsed here";
 /** A string holding a JSON object or array, met by a matcher compiled not to parse strings. */
 const isJsonText = (v: Value, parse: boolean) => !parse && typeof v === "string" && /^\s*[[{]/.test(v) && parseJson(v).ok;
 
-/** `json_schema` and `jsonpath` read strings as JSON documents (FOUNDATIONS 2.5), unless compiled not to. */
+/** `json_schema` and `jsonpath` read strings as JSON documents, unless compiled not to. */
 function jsonDocument(v: Value, parse: boolean): { ok: true; value: unknown } | { ok: false } {
   return parse && typeof v === "string" ? parseJson(v) : { ok: true, value: v };
 }
