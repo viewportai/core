@@ -139,9 +139,9 @@ What each line shows:
 
 ## Install
 
-Not yet on npm or PyPI; the first release is planned for December 2026. Until then, install from source. You need Node
-22.6+ with corepack (the package itself runs on 22.3+; the examples use type stripping), Python 3.11+ and
-[uv](https://docs.astral.sh/uv/), which downloads a suitable Python if yours is older:
+Packages are not on npm/PyPI yet; install from source. You need Node 22.6+ with corepack (the package itself runs on
+22.3+; the examples use type stripping), Python 3.11+ and [uv](https://docs.astral.sh/uv/), which downloads a suitable
+Python if yours is older:
 
 ```sh
 git clone https://github.com/viewportai/core.git

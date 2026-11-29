@@ -6,7 +6,7 @@ Both packages (`@viewportai/core` and `viewport-core`) are versioned in lockstep
 
 ## [0.1.0] - Unreleased
 
-The first release of both packages. Not yet on npm or PyPI; it is planned for December 2026.
+The first version of both packages. Not on npm or PyPI yet; install from source.
 
 ### Added
 
