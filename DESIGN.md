@@ -1,6 +1,6 @@
 # Viewport Core: design
 
-Status: v0.1 built in TypeScript and Python, unreleased. This document is the design and its decision record: the
+Status: v0.1.0 built in TypeScript and Python, released 2026-11-29. This document is the design and its decision record: the
 numbered sections describe the system as built, "Design decisions" and the later sections explain the choices that
 are not obvious, and the [decision log](#decision-log) at the end records what changed while building it and why.
 
