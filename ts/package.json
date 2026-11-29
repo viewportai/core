@@ -1,6 +1,6 @@
 {
   "name": "@viewportai/core",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "The shared runtime under Viewport Evals, HITL and Context: trajectory schemas and types, the Matcher engine, errors, tools and middlewares, and the ambient event sink.",
   "license": "Apache-2.0",
   "type": "module",
