@@ -31,11 +31,17 @@ applied to a missing value fails, except `exists`, `not`, `any_of` and `all_of`,
 matching, with no filesystem access and no symlink resolution: repeated `/` collapse, `.` segments drop, `..`
 removes the segment before it, and a trailing `/` drops (the pattern is normalized the same way). So
 `{ glob: "/tmp/**" }` fails on `/tmp/../etc/passwd`, which is `/etc/passwd`, and `{ glob: "/etc/**" }` passes on
-it. A value whose `..` would climb above the root (`/../etc`) or above the start of a relative path (`a/../..`) is
-`unknown`, so a deny rule treats it as a match and an allow rule or an eval does not: the glob fails closed. Only
-`/` separates segments: a backslash, `%2e%2e` or any other encoding is literal text, never a separator or a dot.
-A path glob with a `..` segment is a load error. Any glob value containing NUL is `unknown`. `*` still crosses
-`/`, so `/tmp/*` and `/tmp/**` mean the same thing. A pattern without `/` matches the raw string.
+it. In a path glob `*`, `?` and negated classes stay inside one segment, `**` crosses segments, and a segment that is
+only `**` also matches no segment: `/home/*/public/**` does not match `/home/a/private/x/public/y`, and `/a/**/b`
+matches `/a/b`. `/etc/**` does not match `/etc` itself.
+
+The glob fails closed: the result is `unknown` (a deny rule treats it as a match; an allow rule, an eval and `not`
+do not) when a `..` would climb above the root (`/../etc`) or above the start of a relative path (`a/../..`), when
+an absolute pattern meets a value that is not absolute (`etc/passwd`, `~/.ssh/id_rsa`, the empty string), and for
+any glob value containing NUL. Pass policies absolute, resolved paths. Only `/` separates segments: a backslash,
+`%2e%2e` or any other encoding is literal text. Matching is case-sensitive, so on a case-insensitive filesystem
+`/Users/*/.ssh/**` does not match `/Users/a/.SSH/id_rsa`; normalize case before matching there. A path glob with a
+`..` segment is a load error. A pattern without `/` matches the raw string, and its `*` crosses `/`.
 
 JSONPath is a subset of RFC 9535: `$`, `.name`, `['name']`, `[n]`, `[-n]`, `[*]`, `.*`. Filters, slices, unions
 and `..` are load errors. Regex is RE2 in both languages: linear time, no lookaround, no backreferences, `\d` and

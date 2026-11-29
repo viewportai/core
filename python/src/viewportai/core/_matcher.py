@@ -457,7 +457,7 @@ class _Compiler:
             if path and ".." in pattern.split("/"):
                 self.issue(segs, "glob_invalid", 'invalid glob: a path glob may not contain a ".." segment')
                 return _Op(name, _NeverRegex(), pattern, path=path)
-            rx = glob_to_regex(cast("str", normalize_path(pattern)) if path else pattern)
+            rx = glob_to_regex(cast("str", normalize_path(pattern)), path=True) if path else glob_to_regex(pattern)
             if isinstance(rx, str):
                 self.issue(segs, "glob_invalid", rx)
                 return _Op(name, _NeverRegex(), pattern, path=path)
@@ -604,11 +604,13 @@ def normalize_path(text: str) -> str | None:
     return joined or "."
 
 
-def glob_to_regex(glob: str) -> CompiledRegex | str:
+def glob_to_regex(glob: str, path: bool = False) -> CompiledRegex | str:
     """Translate a glob to an anchored RE2 pattern, or return an error message.
 
     ``*`` matches any run (including none and newlines), ``?`` one code point, ``[...]`` a class (``!`` or ``^``
-    first negates, ``a-z`` ranges, ``]`` first is literal), ``\\x`` the literal x.
+    first negates, ``a-z`` ranges, ``]`` first is literal), ``\\x`` the literal x. With ``path``, ``*``, ``?`` and
+    negated classes stay inside one segment (never match ``/``), ``**`` matches across segments, and a ``**/``
+    segment also matches no segment at all (``/a/**/b`` matches ``/a/b``).
     """
 
     def lit(c: str) -> str:
@@ -620,10 +622,22 @@ def glob_to_regex(glob: str) -> CompiledRegex | str:
     n = len(chars)
     while i < n:
         c = chars[i]
-        if c == "*":
+        if c == "*" and path:
+            j = i
+            while j + 1 < n and chars[j + 1] == "*":
+                j += 1
+            if j == i:
+                out += "[^/]*"
+            elif j + 1 < n and chars[j + 1] == "/" and (i == 0 or chars[i - 1] == "/"):
+                out += "(?:.*/)?"
+                j += 1
+            else:
+                out += ".*"
+            i = j
+        elif c == "*":
             out += ".*"
         elif c == "?":
-            out += "."
+            out += "[^/]" if path else "."
         elif c == "\\":
             if i + 1 >= n:
                 return "invalid glob: trailing backslash"
@@ -653,7 +667,7 @@ def glob_to_regex(glob: str) -> CompiledRegex | str:
                 j += 1
             if j >= n:
                 return f'invalid glob: unclosed "[" at position {_utf16_index(glob, i)}'
-            out += f"[{cls}]"
+            out += f"[{cls}{'/' if path and cls.startswith('^') else ''}]"
             i = j
         else:
             out += lit(c)
@@ -882,7 +896,9 @@ def _eval_ops(ops: tuple[_Op, ...], v: object, at: list[PathSegment], out: list[
                 bad(name, "unknown", f"expected a string without NUL characters, got {format_value(v)}")
             else:
                 subject = normalize_path(v) if o.path else v
-                if subject is None:
+                if o.path and cast("str", o.raw).startswith("/") and not v.startswith("/"):
+                    bad(name, "unknown", f"expected an absolute path, got {format_value(v)}")
+                elif subject is None:
                     bad(name, "unknown", f"expected a path that stays inside its root, got {format_value(v)}")
                 elif not cast("CompiledRegex", o.arg).test(subject):
                     bad(name, "fail", f"expected to match glob {format_value(o.raw)}, got {format_value(v)}")

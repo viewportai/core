@@ -14,6 +14,9 @@
 
 import { jcs } from "./canonical.js";
 import { ViewportError } from "./errors.js";
+import { hasLoneSurrogate } from "./json.js";
+import { resolvePointer } from "./jsonschema.js";
+import { tryCompileRegex } from "./regex.js";
 import { sha256Hex } from "./sha256.js";
 
 const encoder = new TextEncoder();
@@ -107,43 +110,110 @@ export function redactionMarker(value: unknown, key: Uint8Array | string): strin
 }
 
 const MAX_DEPTH = 256;
+/** Schema nodes visited per call. Past it the whole value is masked: an analysis that ran out never shows a secret. */
+const MAX_STEPS = 100_000;
 type Schema = Record<string, unknown>;
 const isObject = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
+const list = (x: unknown): unknown[] => (Array.isArray(x) ? x : []);
+const map = (x: unknown): Record<string, unknown> => (isObject(x) ? x : {});
+// Keywords whose value is one schema, a list of schemas, or a map of schemas: every place a schema can sit.
+const ONE =
+  "not if then else items contains additionalProperties additionalItems unevaluatedProperties unevaluatedItems propertyNames contentSchema".split(
+    " ",
+  );
+const LISTS = "allOf anyOf oneOf prefixItems items".split(" ");
+const MAPS = "properties patternProperties dependentSchemas $defs definitions".split(" ");
+// Applied to the same value (no input consumed).
+const IN_PLACE = "allOf anyOf oneOf not if then else".split(" ");
+class Unsure extends Error {}
+
+/** How many objects carry `writeOnly: true` anywhere in `node` (`known`: only where a schema can sit). */
+function countWriteOnly(node: unknown, known: boolean, depth = 0): number {
+  if (depth > MAX_DEPTH) throw new Unsure();
+  if (Array.isArray(node)) return known ? 0 : node.reduce((n: number, x) => n + countWriteOnly(x, known, depth + 1), 0);
+  if (!isObject(node)) return 0;
+  let n = node.writeOnly === true ? 1 : 0;
+  if (!known) {
+    for (const v of Object.values(node)) n += countWriteOnly(v, known, depth + 1);
+    return n;
+  }
+  for (const k of ONE) if (isObject(node[k])) n += countWriteOnly(node[k], known, depth + 1);
+  for (const k of LISTS) for (const x of list(node[k])) n += countWriteOnly(x, known, depth + 1);
+  for (const k of MAPS) for (const x of Object.values(map(node[k]))) n += countWriteOnly(x, known, depth + 1);
+  return n;
+}
 
 /**
- * `value` with every part its schema marks `writeOnly: true` replaced by its marker. Follows local `$ref`s
- * (`#/$defs/...`, `#/definitions/...`), `properties`, `additionalProperties`, `items`, `prefixItems` and the
- * branches of `anyOf`, `oneOf` and `allOf`, at most 256 levels deep. `key` is the tenant's key (`deriveRedactKey`).
- * Returns `value` itself when nothing is secret.
+ * `value` with every part its schema marks `writeOnly: true` replaced by its marker. It fails closed: every
+ * applicator counts (`properties`, `patternProperties`, `additionalProperties`, `items`, `prefixItems`, `contains`,
+ * `allOf`, `anyOf`, `oneOf`, `not`, `if` / `then` / `else`, `dependentSchemas`, the `unevaluated*` keywords) whether
+ * or not it would apply, `writeOnly` beside a `$ref` counts, and `$ref` resolves as the validator resolves it (`#`,
+ * any local JSON pointer). When the schema cannot be fully analyzed (a `writeOnly` outside any schema position, a
+ * `$ref` that does not resolve, `$dynamicRef`, an invalid pattern, more than 256 levels or 100,000 steps) the part
+ * that could not be analyzed, or the whole value, becomes one marker. `key` is the tenant's key
+ * (`deriveRedactKey`). Returns `value` itself when nothing is secret.
  */
 export function maskSecrets(schema: unknown, value: unknown, key: Uint8Array | string): unknown {
   if (!isObject(schema) || !JSON.stringify(schema).includes('"writeOnly":true')) return value;
-  const defs = { ...(isObject(schema.definitions) ? schema.definitions : {}), ...(isObject(schema.$defs) ? schema.$defs : {}) };
-  const resolve = (node: unknown): Schema | undefined => {
-    let s = node;
-    for (let hops = 0; isObject(s) && typeof s.$ref === "string" && hops < 32; hops++) {
-      const m = /^#\/(?:\$defs|definitions)\/(.+)$/.exec(s.$ref);
-      s = m ? defs[m[1] as string] : undefined;
+  const whole = () => (value === undefined || value === null ? value : redactionMarker(value, key));
+  let steps = 0;
+  const marker = (v: unknown) => (v === null ? v : redactionMarker(v, key));
+  // Every schema that applies to the same value as `nodes`, through $ref and the in-place applicators.
+  const expand = (nodes: unknown[]): Schema[] => {
+    const out: Schema[] = [];
+    const seen = new Set<unknown>();
+    const queue = [...nodes];
+    while (queue.length > 0) {
+      const n = queue.shift();
+      if (!isObject(n) || seen.has(n)) continue;
+      if (++steps > MAX_STEPS) throw new Unsure();
+      seen.add(n);
+      out.push(n);
+      if ("$dynamicRef" in n || "$recursiveRef" in n) throw new Unsure();
+      if ("$ref" in n) {
+        const target = typeof n.$ref === "string" ? resolvePointer(schema, n.$ref) : undefined;
+        if (target === undefined) throw new Unsure();
+        queue.push(target);
+      }
+      for (const k of IN_PLACE) queue.push(...(Array.isArray(n[k]) ? n[k] : [n[k]]));
+      queue.push(...Object.values(map(n.dependentSchemas)));
     }
-    return isObject(s) ? s : undefined;
+    return out;
   };
-  const walk = (node: unknown, v: unknown, depth: number): unknown => {
-    const s = resolve(node);
-    if (s === undefined || depth > MAX_DEPTH || v === undefined) return v;
-    if (s.writeOnly === true && v !== null) return redactionMarker(v, key);
-    let out: unknown = v;
-    for (const word of ["allOf", "anyOf", "oneOf"]) {
-      const branches = s[word];
-      if (Array.isArray(branches)) for (const b of branches) out = walk(b, out, depth + 1);
+  const walk = (nodes: unknown[], v: unknown, depth: number): unknown => {
+    if (v === undefined || nodes.length === 0) return v;
+    let all: Schema[];
+    try {
+      if (depth > MAX_DEPTH) throw new Unsure();
+      all = expand(nodes);
+      if (all.some((s) => s.writeOnly === true || countWriteOnly(s.propertyNames, false) + countWriteOnly(s.contentSchema, false) > 0))
+        return marker(v);
+    } catch (e) {
+      if (e instanceof Unsure) return marker(v);
+      throw e;
     }
-    if (isObject(out)) {
-      const props = isObject(s.properties) ? s.properties : {};
-      const extra = isObject(s.additionalProperties) ? s.additionalProperties : undefined;
+    if (isObject(v)) {
       const copy: Record<string, unknown> = {};
-      for (const [name, item] of Object.entries(out)) {
-        const sub = Object.hasOwn(props, name) ? props[name] : extra;
+      for (const [name, item] of Object.entries(v)) {
+        const subs: unknown[] = [];
+        let unsure = false;
+        for (const s of all) {
+          const props = map(s.properties);
+          let named = Object.hasOwn(props, name);
+          if (named) subs.push(props[name]);
+          for (const [p, sub] of Object.entries(map(s.patternProperties))) {
+            const re = tryCompileRegex(p);
+            if (typeof re === "string" || hasLoneSurrogate(name)) unsure = true;
+            else if (re.test(name)) {
+              named = true;
+              subs.push(sub);
+            }
+          }
+          if (!named) subs.push(s.additionalProperties);
+          subs.push(s.unevaluatedProperties);
+        }
         Object.defineProperty(copy, name, {
-          value: sub === undefined ? item : walk(sub, item, depth + 1),
+          value: unsure ? marker(item) : walk(subs.filter(isObject), item, depth + 1),
           enumerable: true,
           writable: true,
           configurable: true,
@@ -151,14 +221,24 @@ export function maskSecrets(schema: unknown, value: unknown, key: Uint8Array | s
       }
       return copy;
     }
-    if (Array.isArray(out)) {
-      const prefix = Array.isArray(s.prefixItems) ? s.prefixItems : [];
-      return out.map((item, i) => {
-        const sub = i < prefix.length ? prefix[i] : s.items;
-        return sub === undefined ? item : walk(sub, item, depth + 1);
+    if (Array.isArray(v))
+      return v.map((item, i) => {
+        const subs: unknown[] = [];
+        for (const s of all) {
+          const prefix = Array.isArray(s.prefixItems) ? s.prefixItems : Array.isArray(s.items) ? s.items : [];
+          if (i < prefix.length) subs.push(prefix[i]);
+          else subs.push(Array.isArray(s.items) ? s.additionalItems : s.items);
+          subs.push(s.contains, s.unevaluatedItems);
+        }
+        return walk(subs.filter(isObject), item, depth + 1);
       });
-    }
-    return out;
+    return v;
   };
-  return walk(schema, value, 0);
+  try {
+    if (countWriteOnly(schema, false) > countWriteOnly(schema, true)) return whole();
+  } catch (e) {
+    if (e instanceof Unsure) return whole();
+    throw e;
+  }
+  return walk([schema], value, 0);
 }

@@ -7,8 +7,8 @@ that proves they agree.
 
 ## Setup
 
-Requirements: Node 22.6 or newer (the examples run with `--experimental-strip-types`) with corepack, which provides
-the pinned pnpm; Python 3.11 or newer; and [uv](https://docs.astral.sh/uv/).
+Requirements: Node 22.18 or newer (the build tooling requires it; the built package runs on 22.3+) with corepack,
+which provides the pinned pnpm; Python 3.11 or newer; and [uv](https://docs.astral.sh/uv/).
 
 ```sh
 git clone https://github.com/viewportai/core.git

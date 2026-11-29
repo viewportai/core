@@ -219,6 +219,40 @@
           "message": "expected string or object, got number"
         }
       ]
+    },
+    {
+      "name": "\\Q...\\E quoting is refused in both languages",
+      "spec": {
+        "regex": "\\Q\\C"
+      },
+      "issues": [
+        {
+          "path": "regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: \\Q...\\E quoting is not supported; escape each character instead"
+        }
+      ]
+    },
+    {
+      "name": "\\Q with a duplicate group inside is refused the same way",
+      "spec": {
+        "regex": "\\Q(?<n>(?<n>"
+      },
+      "issues": [
+        {
+          "path": "regex",
+          "code": "regex_invalid",
+          "message": "invalid RE2 pattern: \\Q...\\E quoting is not supported; escape each character instead"
+        }
+      ]
+    },
+    {
+      "name": "an escaped backslash before Q is a literal backslash and Q",
+      "spec": {
+        "regex": "^\\\\Q$"
+      },
+      "value": "\\Q",
+      "status": "pass"
     }
   ]
 }

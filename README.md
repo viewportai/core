@@ -125,23 +125,27 @@ What each line shows:
   keeps its line and column, so errors point at `case.yaml:3:3`.
 - **The matcher.** One value-matching language for eval expectations and policy conditions, as plain data that YAML,
   JSON, Python and TypeScript share. Results are tri-state (`pass`, `fail`, `unknown`), regex is RE2, and load errors
-  come with a did-you-mean. A `glob` with a `/` matches the lexically normalized path, so `/tmp/**` never admits
-  `/tmp/../etc/passwd`. 22 operators: [matcher concept page](docs/concepts/matcher.mdx).
+  come with a did-you-mean. A `glob` with a `/` matches the lexically normalized path with segment-bound `*`, so
+  `/tmp/**` never admits `/tmp/../etc/passwd`, and a non-absolute value against an absolute pattern is `unknown`.
+  22 operators: [matcher concept page](docs/concepts/matcher.mdx).
 - **Recording.** A tool built with `defineTool` / `@tool` validates its arguments against its input schema and
   records a `tool_call` event into whatever `trace()` scope is active, across packages, with zero config.
 - **Clock and ids.** `FakeClock` and `SequentialIds` make the recorded ids and timestamps stable, so trajectories
   can be compared in tests.
 - **The redaction key.** An argument marked `writeOnly` (pydantic `SecretStr` emits it) reaches middleware and the
   tool with its real value, but the recording holds only an HMAC marker. One key, `VIEWPORT_REDACT_KEY`, is shared
-  by every package, so HITL shows approvers the same marker the trajectory holds.
+  by every package, so HITL shows approvers the same marker the trajectory holds. Set it in every process: without
+  it each process uses its own random key and markers do not line up across processes. Masking fails closed: a
+  schema it cannot fully analyze masks the whole argument.
 - **The tool server.** `withToolServer` / `tool_server` answers calls where the tool body would run: after
   validation and inside every middleware, so gates still decide first. Evals replays recorded results this way.
 
 ## Install
 
-Packages are not on npm/PyPI yet; install from source. You need Node 22.6+ with corepack (the package itself runs on
-22.3+; the examples use type stripping), Python 3.11+ and [uv](https://docs.astral.sh/uv/), which downloads a suitable
-Python if yours is older:
+Packages are not on npm/PyPI yet; install from source. Building from source needs Node 22.18 or later with
+corepack (the build tooling requires it, and older Node ships a corepack that cannot verify current pnpm releases; the
+built package itself runs on Node 22.3+), Python 3.11+ and [uv](https://docs.astral.sh/uv/), which downloads a suitable
+Python if yours is older. On Node 25 and later, corepack is no longer bundled: run `npm install -g corepack` first.
 
 ```sh
 git clone https://github.com/viewportai/core.git
@@ -150,7 +154,7 @@ cd core && make setup && corepack pnpm --dir ts run build
 
 pnpm may print "Ignored build scripts: esbuild"; that is expected and needs no action.
 
-After the release: `npm install @viewportai/core` or `pip install viewport-core` (or `uv add viewport-core`).
+Registry packages are not published yet; until they are, this from-source build is the only supported install.
 
 ## Getting started in 5 minutes
 
@@ -162,7 +166,7 @@ uv run --project python python examples/python/runtime_tour/main.py
 make examples   # every example in both languages, checking each pair prints the same output
 ```
 
-Node 22 prints an `ExperimentalWarning` about type stripping; that is expected (newer Node versions strip types by
+Node may print an `ExperimentalWarning` about type stripping; that is expected (newer Node versions strip types by
 default and accept the flag). Every example folder linked below runs the same way. Then try a change: in
 `examples/ts/runtime-tour/main.ts` or `examples/python/runtime_tour/main.py`, change `lte: 100` to `lte: 10`, and
 the fourth line prints `fail`.

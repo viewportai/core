@@ -1,5 +1,5 @@
 {
-  "description": "Path globs: a pattern with a slash matches lexically normalized paths and fails closed on traversal",
+  "description": "Path globs: a pattern with a slash matches lexically normalized paths, `*` and `?` stay in one segment, `**` crosses, and traversal or a non-absolute value against an absolute pattern fails closed",
   "cases": [
     {
       "name": "traversal out of the prefix is normalized away",
@@ -342,15 +342,224 @@
       "status": "pass"
     },
     {
-      "name": "star still crosses slashes in a path glob",
+      "name": "a glob without a slash: star crosses slashes",
+      "spec": {
+        "glob": "*.log"
+      },
+      "value": "srv/app/x.log",
+      "status": "pass"
+    },
+    {
+      "name": "star stays inside one segment in a path glob",
       "spec": {
         "glob": "/tmp/*"
       },
       "value": "/tmp/a/b",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "fail",
+          "message": "expected to match glob \"/tmp/*\", got \"/tmp/a/b\""
+        }
+      ],
+      "message": "expected to match glob \"/tmp/*\", got \"/tmp/a/b\""
+    },
+    {
+      "name": "star in the middle stays inside one segment",
+      "spec": {
+        "glob": "/home/*/public/**"
+      },
+      "value": "/home/a/private/x/public/y",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "fail",
+          "message": "expected to match glob \"/home/*/public/**\", got \"/home/a/private/x/public/y\""
+        }
+      ],
+      "message": "expected to match glob \"/home/*/public/**\", got \"/home/a/private/x/public/y\""
+    },
+    {
+      "name": "star in the middle matches one segment",
+      "spec": {
+        "glob": "/home/*/public/**"
+      },
+      "value": "/home/a/public/y/z",
       "status": "pass"
     },
     {
-      "name": "absolute value against a relative pattern",
+      "name": "star with a suffix stays in its directory",
+      "spec": {
+        "glob": "/srv/app/*.log"
+      },
+      "value": "/srv/app/x/y.log",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "fail",
+          "message": "expected to match glob \"/srv/app/*.log\", got \"/srv/app/x/y.log\""
+        }
+      ],
+      "message": "expected to match glob \"/srv/app/*.log\", got \"/srv/app/x/y.log\""
+    },
+    {
+      "name": "question mark never matches a slash",
+      "spec": {
+        "glob": "/a?b"
+      },
+      "value": "/a/b",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "fail",
+          "message": "expected to match glob \"/a?b\", got \"/a/b\""
+        }
+      ],
+      "message": "expected to match glob \"/a?b\", got \"/a/b\""
+    },
+    {
+      "name": "a negated class never matches a slash",
+      "spec": {
+        "glob": "/a[!x]b"
+      },
+      "value": "/a/b",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "fail",
+          "message": "expected to match glob \"/a[!x]b\", got \"/a/b\""
+        }
+      ],
+      "message": "expected to match glob \"/a[!x]b\", got \"/a/b\""
+    },
+    {
+      "name": "double star crosses segments",
+      "spec": {
+        "glob": "/tmp/**"
+      },
+      "value": "/tmp/a/b/c",
+      "status": "pass"
+    },
+    {
+      "name": "double star does not match the directory itself",
+      "spec": {
+        "glob": "/etc/**"
+      },
+      "value": "/etc",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "fail",
+          "message": "expected to match glob \"/etc/**\", got \"/etc\""
+        }
+      ],
+      "message": "expected to match glob \"/etc/**\", got \"/etc\""
+    },
+    {
+      "name": "a double star segment matches zero segments",
+      "spec": {
+        "glob": "/a/**/b"
+      },
+      "value": "/a/b",
+      "status": "pass"
+    },
+    {
+      "name": "a double star segment matches many segments",
+      "spec": {
+        "glob": "/a/**/b"
+      },
+      "value": "/a/x/y/b",
+      "status": "pass"
+    },
+    {
+      "name": "a leading double star segment",
+      "spec": {
+        "glob": "**/*.py"
+      },
+      "value": "a.py",
+      "status": "pass"
+    },
+    {
+      "name": "a leading double star segment matches nested files",
+      "spec": {
+        "glob": "**/*.py"
+      },
+      "value": "src/pkg/a.py",
+      "status": "pass"
+    },
+    {
+      "name": "double star inside a name crosses segments",
+      "spec": {
+        "glob": "/a/x**y"
+      },
+      "value": "/a/x/q/y",
+      "status": "pass"
+    },
+    {
+      "name": "an absolute pattern against a relative value is undecidable",
+      "spec": {
+        "glob": "/etc/**"
+      },
+      "value": "etc/passwd",
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "unknown",
+          "message": "expected an absolute path, got \"etc/passwd\""
+        }
+      ],
+      "message": "expected an absolute path, got \"etc/passwd\" (undecidable)"
+    },
+    {
+      "name": "an absolute pattern against a home-relative value is undecidable",
+      "spec": {
+        "glob": "/Users/*/.ssh/**"
+      },
+      "value": "~/.ssh/id_rsa",
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "unknown",
+          "message": "expected an absolute path, got \"~/.ssh/id_rsa\""
+        }
+      ],
+      "message": "expected an absolute path, got \"~/.ssh/id_rsa\" (undecidable)"
+    },
+    {
+      "name": "an absolute pattern against an empty value is undecidable",
+      "spec": {
+        "glob": "/tmp/*"
+      },
+      "value": "",
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "unknown",
+          "message": "expected an absolute path, got \"\""
+        }
+      ],
+      "message": "expected an absolute path, got \"\" (undecidable)"
+    },
+    {
+      "name": "a relative pattern against an absolute value fails",
       "spec": {
         "glob": "tmp/*"
       },
@@ -365,23 +574,6 @@
         }
       ],
       "message": "expected to match glob \"tmp/*\", got \"/tmp/a\""
-    },
-    {
-      "name": "relative value against an absolute pattern",
-      "spec": {
-        "glob": "/tmp/*"
-      },
-      "value": "tmp/a",
-      "status": "fail",
-      "failures": [
-        {
-          "path": "",
-          "operator": "glob",
-          "status": "fail",
-          "message": "expected to match glob \"/tmp/*\", got \"tmp/a\""
-        }
-      ],
-      "message": "expected to match glob \"/tmp/*\", got \"tmp/a\""
     },
     {
       "name": "a path glob may not climb",

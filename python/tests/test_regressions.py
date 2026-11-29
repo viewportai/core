@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
-from typing import Any, cast
+from typing import Annotated, Any, cast
 
 import pytest
+from pydantic import BaseModel, Field
 
 from viewportai.core import (
     AgentEvent,
@@ -890,3 +892,62 @@ def test_normalize_path_is_lexical_and_refuses_to_climb() -> None:
 def test_a_path_glob_with_a_dotdot_segment_is_a_load_error() -> None:
     with pytest.raises(SpecError, match=r'may not contain a "\.\." segment'):
         compile_matcher({"glob": "/tmp/../etc/*"})
+
+
+# ---------------------------------------------------------------- outsider review round 1
+
+
+class _Card(BaseModel):
+    number: str
+    cvc: str
+
+
+async def test_b1_pydantic_write_only_beside_a_ref_is_masked() -> None:
+    Card = _Card
+
+    @tool
+    async def pay(card: Annotated[_Card, Field(json_schema_extra={"writeOnly": True})]) -> str:
+        """Pay."""
+        return "ok"
+
+    async with trace() as t:
+        await pay(Card(number="4242424242424242", cvc="123"))
+    recorded = json.dumps([e.model_dump(mode="json") for e in t.trajectory.events])
+    assert "4242" not in recorded
+    assert "123" not in json.dumps(t.trajectory.tool_calls()[0].args)
+
+
+def test_b1_and_i1_every_applicator_and_past_the_cap_are_masked() -> None:
+    from viewportai.core import mask_secrets
+
+    schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {"secret": {"type": "string", "writeOnly": True}, "child": {"$ref": "#"}},
+        "patternProperties": {"^pin_": {"type": "string", "writeOnly": True}},
+        "dependentSchemas": {"user": {"properties": {"password": {"type": "string", "writeOnly": True}}}},
+    }
+    value: dict[str, object] = {"secret": "s3cret-deep"}
+    for _ in range(300):
+        value = {"secret": "s3cret", "child": value}
+    flat = {"secret": "s3cret", "pin_1": "1234", "user": "a", "password": "s3cret"}
+    for v in (flat, value):
+        out = json.dumps(mask_secrets(schema, v, "conformance-redact-key-0123456789"))
+        assert "s3cret" not in out
+        assert "1234" not in out
+
+
+def test_i2_yaml_aliases_are_capped_by_expanded_size_and_depth() -> None:
+    big = "a: &a " + "x" * 300_000 + "\nb: [" + ", ".join(["*a"] * 8) + "]\n"
+    with pytest.raises(SpecError, match="aliases expand to more than 2097152 code points"):
+        load_yaml(big)
+    chain = "a0: &a0 x\n" + "".join(f"a{i}: &a{i} [*a{i - 1}]\n" for i in range(1, 66))
+    with pytest.raises(SpecError, match="aliases nest deeper than 64 levels"):
+        load_yaml(chain)
+
+
+def test_i3_and_i4_absolute_globs_fail_closed_and_star_stays_in_one_segment() -> None:
+    assert compile_matcher({"glob": "/etc/**"}).match("etc/passwd").status == "unknown"
+    assert compile_matcher({"glob": "/Users/*/.ssh/**"}).match("~/.ssh/id_rsa").status == "unknown"
+    assert compile_matcher({"glob": "/home/*/public/**"}).match("/home/a/private/x/public/y").status == "fail"
+    assert compile_matcher({"glob": "/srv/app/*.log"}).match("/srv/app/x/y.log").status == "fail"
+    assert compile_matcher({"glob": "/a/**/b"}).match("/a/b").status == "pass"

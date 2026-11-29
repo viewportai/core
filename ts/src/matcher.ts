@@ -432,7 +432,7 @@ class Compiler {
           return never;
         }
         const source = path ? (normalizePath(pattern) as string) : pattern;
-        const re = hasLoneSurrogate(pattern) ? never.re : globToRegex(source);
+        const re = hasLoneSurrogate(pattern) ? never.re : globToRegex(source, path);
         if (typeof re === "string") {
           this.issue(segs, "glob_invalid", re);
           return never;
@@ -523,15 +523,27 @@ export function normalizePath(text: string): string | undefined {
 /**
  * Translate a glob to an anchored RE2 pattern. `*` matches any run (including none and newlines), `?` one code
  * point, `[...]` a class (`!` or `^` first negates, `a-z` ranges, `]` first is literal), `\\x` the literal x.
+ * With `path`, `*`, `?` and negated classes stay inside one segment (never match `/`), a double star matches across
+ * segments, and a segment that is only a double star also matches no segment at all, so `/a/`, a double star and
+ * `/b` together match `/a/b`. (Written out here, the pattern would close this comment.)
  */
-export function globToRegex(glob: string): CompiledRegex | string {
+export function globToRegex(glob: string, path = false): CompiledRegex | string {
   const chars = Array.from(glob);
   const lit = (c: string) => (/[\\.+*?()|[\]{}^$-]/.test(c) ? `\\${c}` : c);
   let re = "";
   for (let i = 0; i < chars.length; i++) {
     const c = chars[i] as string;
-    if (c === "*") re += ".*";
-    else if (c === "?") re += ".";
+    if (c === "*" && path) {
+      let j = i;
+      while (chars[j + 1] === "*") j++;
+      if (j === i) re += "[^/]*";
+      else if (chars[j + 1] === "/" && (i === 0 || chars[i - 1] === "/")) {
+        re += "(?:.*/)?";
+        j++;
+      } else re += ".*";
+      i = j;
+    } else if (c === "*") re += ".*";
+    else if (c === "?") re += path ? "[^/]" : ".";
     else if (c === "\\") {
       if (i + 1 >= chars.length) return "invalid glob: trailing backslash";
       re += lit(chars[++i] as string);
@@ -554,7 +566,7 @@ export function globToRegex(glob: string): CompiledRegex | string {
         else cls += lit(d);
       }
       if (j >= chars.length) return `invalid glob: unclosed "[" at position ${i}`;
-      re += `[${cls}]`;
+      re += `[${cls}${path && cls.startsWith("^") ? "/" : ""}]`;
       i = j;
     } else re += lit(c);
   }
@@ -762,7 +774,9 @@ function* evalOps(ops: Op[], v: Value, at: PathSegment[], out: Failures): Eval {
             break;
           }
           const subject = o.path ? normalizePath(v) : v;
-          if (subject === undefined) bad(o.op, "unknown", `expected a path that stays inside its root, got ${formatValue(v)}`);
+          if (o.path && o.pattern.startsWith("/") && !v.startsWith("/"))
+            bad(o.op, "unknown", `expected an absolute path, got ${formatValue(v)}`);
+          else if (subject === undefined) bad(o.op, "unknown", `expected a path that stays inside its root, got ${formatValue(v)}`);
           else if (!o.re.test(subject)) bad(o.op, "fail", `expected to match glob ${formatValue(o.pattern)}, got ${formatValue(v)}`);
         }
         break;

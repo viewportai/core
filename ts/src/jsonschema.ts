@@ -236,7 +236,8 @@ function resolveRef(root: unknown, ref: string): { node: Schema; at: PathSegment
   return typeof node === "boolean" || isPlainObject(node) ? { node, at } : undefined;
 }
 
-const resolvePointer = (root: unknown, ref: string): Schema | undefined => resolveRef(root, ref)?.node;
+/** The schema a local `$ref` (`#` or a JSON pointer) resolves to, as the validator resolves it, or undefined. */
+export const resolvePointer = (root: unknown, ref: string): Schema | undefined => resolveRef(root, ref)?.node;
 
 const plural = (n: number, word: string) => `${formatNumber(n)} ${word}${n === 1 ? "" : "s"}`;
 

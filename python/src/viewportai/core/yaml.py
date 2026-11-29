@@ -9,7 +9,8 @@
 - Keys are always strings: the key's text (``1: a`` gives ``"1"``).
 - One leading BOM is dropped and CRLF read as LF first. No tabs anywhere (write ``\\t`` in a double-quoted value),
   no other carriage return, no control or line-separator characters: refused before parsing.
-- Aliases expand (copies, not shared references), capped at 10,000 aliased nodes against expansion attacks. Nesting
+- Aliases expand (copies, not shared references), capped at 10,000 aliased nodes, 2,097,152 expanded code points
+  (scalar values and keys) and 64 levels of aliases inside aliases, against expansion attacks. Nesting
   is at most 256 levels; documents are at most MAX_YAML_LENGTH and values at most MAX_SCALAR_LENGTH code points.
 - ``locate(path)`` maps any path in the value back to a 1-based line and column (in code points) for issues.
 """
@@ -30,6 +31,8 @@ from ._steps import Step, run
 from ._yaml_parse import MAX_DEPTH, MAX_SCALAR_LENGTH, YamlParseError, YNode, parse_yaml
 
 __all__ = [
+    "MAX_ALIAS_DEPTH",
+    "MAX_ALIAS_LENGTH",
     "MAX_ALIAS_NODES",
     "MAX_DEPTH",
     "MAX_SCALAR_LENGTH",
@@ -41,6 +44,10 @@ __all__ = [
 
 MAX_ALIAS_NODES: Final = 10_000
 """Most aliased nodes one document may expand to."""
+MAX_ALIAS_LENGTH: Final = 2_097_152
+"""Most code points (scalar values and keys) aliases may expand to in one document: the document size limit."""
+MAX_ALIAS_DEPTH: Final = 64
+"""Deepest chain of aliases inside aliased nodes."""
 
 MAX_YAML_LENGTH: Final = 2_097_152
 """Longest document, in code points."""
@@ -209,6 +216,13 @@ class _Converter:
         self.located = _Loc(SourcePosition(1, 1))
         self.expanding: set[int] = set()
         self.aliased = 0
+        self.aliased_length = 0
+
+    def grow(self, text: str, link: _Link | None, at: SourcePosition) -> None:
+        self.aliased_length += len(text)
+        if self.aliased_length > MAX_ALIAS_LENGTH:
+            message = f"aliases expand to more than {MAX_ALIAS_LENGTH} code points"
+            raise _Fail(_issue(_where(link), "alias_limit", message, at))
 
     def convert(self, node: YNode, link: _Link | None, loc: _Loc, alias: SourcePosition | None, depth: int) -> Step:
         here = alias or self.pos(node.at)
@@ -220,6 +234,8 @@ class _Converter:
             if self.aliased > MAX_ALIAS_NODES:
                 message = f"aliases expand to more than {MAX_ALIAS_NODES} nodes"
                 raise _Fail(_issue(_where(link), "alias_limit", message, here))
+            if node.kind == "scalar":
+                self.grow(node.value, link, here)
         if node.kind == "alias":
             target = node.target
             if node.recursive or (target is not None and id(target) in self.expanding):
@@ -227,6 +243,9 @@ class _Converter:
                 raise _Fail(_issue(_where(link), "alias_recursive", message, here))
             if target is None:
                 raise _Fail(_issue(_where(link), "yaml_syntax", f"unknown alias *{node.value}", here))
+            if len(self.expanding) >= MAX_ALIAS_DEPTH:
+                message = f"aliases nest deeper than {MAX_ALIAS_DEPTH} levels"
+                raise _Fail(_issue(_where(link), "alias_limit", message, here))
             self.expanding.add(id(target))
             try:
                 return (yield self.convert(target, link, loc, here, depth))
@@ -247,6 +266,8 @@ class _Converter:
                 if key == "" and k.plain:
                     raise _Fail(_issue(_where(link), "yaml_syntax", "a key cannot be empty", kpos))
                 child = _Link(link, key)
+                if alias is not None:
+                    self.grow(key, child, kpos)
                 if (k.plain and key == "<<" and k.tag is None) or k.tag == f"{_TAG}merge":
                     message = "merge keys (<<) are not supported; repeat the fields or use an alias"
                     raise _Fail(_issue(_where(child), "merge_key", message, kpos))

@@ -16,6 +16,7 @@ __all__ = ["CompiledRegex", "try_compile_regex"]
 _FLAGS = re.compile(r"[ims]*")
 _SURROGATE = re.compile("[\ud800-\udfff]")
 _ANY_BYTE = re.compile(r"(?<!\\)(?:\\\\)*\\C")
+_QUOTED = re.compile(r"(?<!\\)(?:\\\\)*\\Q")
 # C++ RE2's error texts, rewritten in re2js's words (TypeScript's): one message per error in both languages.
 _MESSAGES = (
     ("missing ): ", "missing closing ): "),
@@ -97,6 +98,8 @@ def try_compile_regex(pattern: str, flags: str = "") -> CompiledRegex | str:
     """Compile, or return an error message. Flags are applied as an inline group so both engines see one pattern."""
     if not _FLAGS.fullmatch(flags):
         return f"invalid flags {quote(flags)}: use i, m, s"
+    if _QUOTED.search(pattern):  # re2js and C++ RE2 disagree inside \Q...\E quoting, so both languages refuse it
+        return "invalid RE2 pattern: \\Q...\\E quoting is not supported; escape each character instead"
     if _SURROGATE.search(pattern):
         return "invalid RE2 pattern: lone surrogate"
     if _ANY_BYTE.search(pattern):

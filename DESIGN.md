@@ -489,3 +489,12 @@ observe, and an Evals middleware only reaches tools Evals itself wraps, so core 
   `unknown`. Backslashes and percent-encodings are literal. A path glob with a `..` segment is a load error.
   Pinned by `spec/conformance/matcher/glob-paths.json`. Symlinks remain out of scope: a lexical check cannot see
   them, so a gate that must resist links resolves the path itself before matching.
+- 2026-11-28, outsider review round 1 (security): secret masking fails closed. The walker counts `writeOnly` beside
+  a `$ref`, follows every applicator whether or not it would apply (over-masking is acceptable, a leak is not),
+  resolves `$ref` with the validator's resolver (`#`, deep and escaped pointers), masks the subtree past 256 levels
+  or 100,000 steps, masks a property an invalid `patternProperties` regex might cover, and masks the whole argument
+  when a `writeOnly` sits outside any schema position or the schema uses `$dynamicRef`. YAML aliases are also capped
+  by expanded size (2,097,152 code points, the document limit) and alias depth (64). Path globs: a non-absolute value
+  against an absolute pattern is `unknown` (policies must receive absolute, resolved paths), and `*`, `?` and negated
+  classes are segment-bound with `**` crossing, matching shell and gitignore conventions before v0.1 freezes them.
+  `\Q...\E` is refused in both languages because re2js and C++ RE2 read it differently.

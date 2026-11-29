@@ -26,12 +26,33 @@ from typing import Any, Final, cast
 
 from ._canonical import jcs
 from ._errors import ViewportError
+from ._jsonschema import _resolve_pointer  # pyright: ignore[reportPrivateUsage]
+from ._regex import try_compile_regex
 from ._steps import Step, run
 
 __all__ = ["decode_redact_key", "derive_redact_key", "mask_secrets", "redaction_key", "redaction_marker"]
 
 _MAX_DEPTH: Final = 256
-_REF: Final = re.compile(r"#/(?:\$defs|definitions)/(.+)")
+_MAX_STEPS: Final = 100_000
+"""Schema nodes visited per call. Past it the value is masked: an analysis that ran out never shows a secret."""
+# Keywords whose value is one schema, a list of schemas, or a map of schemas: every place a schema can sit.
+_ONE: Final = [
+    "not",
+    "if",
+    "then",
+    "else",
+    "items",
+    "contains",
+    "additionalProperties",
+    "additionalItems",
+    "unevaluatedProperties",
+    "unevaluatedItems",
+    "propertyNames",
+    "contentSchema",
+]
+_LISTS: Final = ["allOf", "anyOf", "oneOf", "prefixItems", "items"]
+_MAPS: Final = ["properties", "patternProperties", "dependentSchemas", "$defs", "definitions"]
+_IN_PLACE: Final = ["allOf", "anyOf", "oneOf", "not", "if", "then", "else"]
 _HEX: Final = re.compile(r"(?:[0-9a-fA-F]{2})+")
 _BASE64: Final = re.compile(r"[A-Za-z0-9+/]*={0,2}")
 _SURROGATE: Final = re.compile("[\ud800-\udfff]")
@@ -121,60 +142,156 @@ def redaction_marker(value: object, key: bytes | str) -> str:
     return f"[redacted hmac:{hmac.new(raw, _utf8(text), hashlib.sha256).hexdigest()[:12]}]"
 
 
+class _Unsure(Exception):
+    """The schema could not be fully analyzed here: the part (or the whole value) becomes one marker."""
+
+
+def _items(x: object) -> list[object]:
+    return cast("list[object]", x) if isinstance(x, list) else []
+
+
+def _map(x: object) -> Mapping[str, object]:
+    return cast("Mapping[str, object]", x) if isinstance(x, Mapping) else {}
+
+
+def _schemas(xs: list[object]) -> list[object]:
+    return [x for x in xs if isinstance(x, Mapping)]
+
+
+def _count_write_only(node: object, known: bool) -> Step:
+    """How many objects carry ``writeOnly: true`` anywhere in ``node`` (``known``: only where a schema can sit)."""
+    if isinstance(node, list):
+        if known:
+            return 0
+        total = 0
+        for x in cast("list[object]", node):
+            total += yield _count_write_only(x, known)
+        return total
+    if not isinstance(node, Mapping):
+        return 0
+    o = cast("Mapping[str, object]", node)
+    n = 1 if o.get("writeOnly") is True else 0
+    if not known:
+        for v in o.values():
+            n += yield _count_write_only(v, known)
+        return n
+    for k in _ONE:
+        if isinstance(o.get(k), Mapping):
+            n += yield _count_write_only(o[k], known)
+    for k in _LISTS:
+        for x in _items(o.get(k)):
+            n += yield _count_write_only(x, known)
+    for k in _MAPS:
+        for x in _map(o.get(k)).values():
+            n += yield _count_write_only(x, known)
+    return n
+
+
+def _count(node: object, known: bool) -> int:
+    return cast("int", run(_count_write_only(node, known)))
+
+
 def mask_secrets(schema: object, value: object, key: bytes | str) -> object:
-    """``value`` with every part its schema marks ``writeOnly: true`` replaced by its marker. Follows local ``$ref``s
-    (``#/$defs/...``, ``#/definitions/...``), ``properties``, ``additionalProperties``, ``items``, ``prefixItems`` and
-    the branches of ``anyOf``, ``oneOf`` and ``allOf``, at most 256 levels deep. ``key`` is the tenant's key
-    (``derive_redact_key``). Returns ``value`` itself when nothing is secret."""
+    """``value`` with every part its schema marks ``writeOnly: true`` replaced by its marker. It fails closed: every
+    applicator counts (``properties``, ``patternProperties``, ``additionalProperties``, ``items``, ``prefixItems``,
+    ``contains``, ``allOf``, ``anyOf``, ``oneOf``, ``not``, ``if`` / ``then`` / ``else``, ``dependentSchemas``, the
+    ``unevaluated*`` keywords) whether or not it would apply, ``writeOnly`` beside a ``$ref`` counts, and ``$ref``
+    resolves as the validator resolves it (``#``, any local JSON pointer). When the schema cannot be fully analyzed (a
+    ``writeOnly`` outside any schema position, a ``$ref`` that does not resolve, ``$dynamicRef``, an invalid pattern,
+    more than 256 levels or 100,000 steps) the part that could not be analyzed, or the whole value, becomes one
+    marker. ``key`` is the tenant's key (``derive_redact_key``). Returns ``value`` itself when nothing is secret."""
     if not isinstance(schema, Mapping) or '"writeOnly":true' not in json.dumps(schema, separators=(",", ":")):
         return value
     root = cast("Mapping[str, Any]", schema)
-    defs: dict[str, object] = {}
-    for word in ("definitions", "$defs"):
-        found = root.get(word)
-        if isinstance(found, Mapping):
-            defs.update(cast("Mapping[str, object]", found))
+    steps = 0
 
-    def resolve(node: object) -> Mapping[str, Any] | None:
-        s = node
-        hops = 0
-        while isinstance(s, Mapping) and isinstance(s.get("$ref"), str) and hops < 32:  # pyright: ignore[reportUnknownMemberType]
-            m = _REF.fullmatch(cast("str", s["$ref"]))
-            s = defs.get(m.group(1)) if m else None
-            hops += 1
-        return cast("Mapping[str, Any]", s) if isinstance(s, Mapping) else None
+    def marker(v: object) -> object:
+        return v if v is None else redaction_marker(v, key)
 
-    def walk(node: object, v: object, depth: int) -> Step:
-        s = resolve(node)
-        if s is None or depth > _MAX_DEPTH:
-            return v
-        if s.get("writeOnly") is True and v is not None:
-            return redaction_marker(v, key)
-        out = v
-        for word in ("allOf", "anyOf", "oneOf"):
-            branches = s.get(word)
-            if isinstance(branches, list):
-                for b in cast("list[object]", branches):
-                    out = yield walk(b, out, depth + 1)
-        if isinstance(out, dict):
-            found: object = s.get("properties")
-            props: Mapping[str, object] = cast("Mapping[str, object]", found) if isinstance(found, Mapping) else {}
-            more: object = s.get("additionalProperties")
-            extra: object = cast("object", more) if isinstance(more, Mapping) else None
-            copy: dict[str, object] = {}
-            for name, item in cast("dict[str, object]", out).items():
-                sub: object = props.get(name, extra)
-                copy[name] = item if sub is None else (yield walk(sub, item, depth + 1))
-            return copy
-        if isinstance(out, list):
-            listed: object = s.get("prefixItems")
-            prefix: Sequence[object] = cast("Sequence[object]", listed) if isinstance(listed, list) else []
-            every: object = s.get("items")
-            items: list[object] = []
-            for i, item in enumerate(cast("list[object]", out)):
-                sub = prefix[i] if i < len(prefix) else every
-                items.append(item if sub is None else (yield walk(sub, item, depth + 1)))
-            return items
+    def expand(nodes: Sequence[object]) -> list[Mapping[str, object]]:
+        nonlocal steps
+        out: list[Mapping[str, object]] = []
+        seen: set[int] = set()
+        queue: list[object] = list(nodes)
+        while queue:
+            n: object = queue.pop(0)
+            if not isinstance(n, Mapping):
+                continue
+            if id(cast("object", n)) in seen:
+                continue
+            steps += 1
+            if steps > _MAX_STEPS:
+                raise _Unsure
+            o = cast("Mapping[str, object]", n)
+            seen.add(id(o))
+            out.append(o)
+            if "$dynamicRef" in o or "$recursiveRef" in o:
+                raise _Unsure
+            if "$ref" in o:
+                ref = o["$ref"]
+                target = _resolve_pointer(root, ref) if isinstance(ref, str) else None
+                if target is None:
+                    raise _Unsure
+                queue.append(target)
+            for k in _IN_PLACE:
+                queue.extend(_items(o.get(k)) if isinstance(o.get(k), list) else [o.get(k)])
+            queue.extend(_map(o.get("dependentSchemas")).values())
         return out
 
-    return run(walk(root, value, 0))
+    def walk(nodes: Sequence[object], v: object, depth: int) -> Step:
+        if not nodes:
+            return v
+        try:
+            if depth > _MAX_DEPTH:
+                raise _Unsure
+            every = expand(nodes)
+            if any(
+                s.get("writeOnly") is True
+                or _count(s.get("propertyNames"), False) + _count(s.get("contentSchema"), False) > 0
+                for s in every
+            ):
+                return marker(v)
+        except _Unsure:
+            return marker(v)
+        if isinstance(v, dict):
+            copy: dict[str, object] = {}
+            for name, item in cast("dict[str, object]", v).items():
+                subs: list[object] = []
+                unsure = False
+                for s in every:
+                    props = _map(s.get("properties"))
+                    named = name in props
+                    if named:
+                        subs.append(props[name])
+                    for p, sub in _map(s.get("patternProperties")).items():
+                        rx = try_compile_regex(p)
+                        if isinstance(rx, str) or _SURROGATE.search(name):
+                            unsure = True
+                        elif rx.test(name):
+                            named = True
+                            subs.append(sub)
+                    if not named:
+                        subs.append(s.get("additionalProperties"))
+                    subs.append(s.get("unevaluatedProperties"))
+                copy[name] = marker(item) if unsure else (yield walk(_schemas(subs), item, depth + 1))
+            return copy
+        if isinstance(v, list):
+            out: list[object] = []
+            for i, item in enumerate(cast("list[object]", v)):
+                subs = []
+                for s in every:
+                    listed = s.get("prefixItems") if isinstance(s.get("prefixItems"), list) else s.get("items")
+                    prefix = _items(listed)
+                    if i < len(prefix):
+                        subs.append(prefix[i])
+                    else:
+                        subs.append(s.get("additionalItems") if isinstance(s.get("items"), list) else s.get("items"))
+                    subs.append(s.get("contains"))
+                    subs.append(s.get("unevaluatedItems"))
+                out.append((yield walk(_schemas(subs), item, depth + 1)))
+            return out
+        return v
+
+    if _count(root, False) > _count(root, True):
+        return marker(value)
+    return run(walk([root], value, 0))

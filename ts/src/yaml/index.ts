@@ -9,7 +9,8 @@
  * - Keys are always strings: the key's text (`1: a` gives `"1"`).
  * - One leading BOM is dropped and CRLF read as LF first. No tabs anywhere (write `\t` in a double-quoted value),
  *   no other carriage return, no control or line-separator characters: refused before parsing.
- * - Aliases expand (copies, not shared references), capped at 10,000 aliased nodes against expansion attacks. An
+ * - Aliases expand (copies, not shared references), capped at 10,000 aliased nodes, 2,097,152 expanded code points
+ *   (scalar values and keys) and 64 levels of aliases inside aliases, against expansion attacks. An
  *   alias inside the node it names (`a: &a [*a]`) is an error, and so is nesting deeper than 256 levels. Documents
  *   are at most MAX_YAML_LENGTH and values at most MAX_SCALAR_LENGTH code points.
  * - `__proto__` is an ordinary key, never the object's prototype.
@@ -17,7 +18,7 @@
  */
 
 import { SpecError, type SpecIssue } from "../errors.js";
-import { MAX_SAFE_INTEGER } from "../json.js";
+import { codePointLength, MAX_SAFE_INTEGER } from "../json.js";
 import { formatPath, type PathSegment } from "../path.js";
 import type { SpecSource } from "../schema/index.js";
 import { MAX_DEPTH, MAX_SCALAR_LENGTH, parseYaml, YamlParseError, type YNode } from "./parse.js";
@@ -45,6 +46,10 @@ export interface LoadYamlOptions {
 
 /** Most aliased nodes one document may expand to. */
 export const MAX_ALIAS_NODES = 10_000;
+/** Most code points (scalar values and keys) aliases may expand to in one document: the document size limit. */
+export const MAX_ALIAS_LENGTH = 2_097_152;
+/** Deepest chain of aliases inside aliased nodes. */
+export const MAX_ALIAS_DEPTH = 64;
 
 /** Longest document, in code points. */
 export const MAX_YAML_LENGTH = 2_097_152;
@@ -125,6 +130,7 @@ export function loadYaml<T = unknown>(source: string, options: LoadYamlOptions =
   const located: Loc = { value: { line: 1, column: 1 } };
   const expanding = new Set<YNode>();
   let aliased = 0;
+  let aliasedLength = 0;
   const issue = (link: Link | undefined, code: string, message: string, at: SourcePosition) =>
     new Fail({ path: formatPath(pathOf(link)), code, message, ...at });
 
@@ -135,11 +141,18 @@ export function loadYaml<T = unknown>(source: string, options: LoadYamlOptions =
       throw issue(link, "nesting_limit", `nesting deeper than ${MAX_DEPTH} levels`, here);
     if (alias !== undefined && ++aliased > MAX_ALIAS_NODES)
       throw issue(link, "alias_limit", `aliases expand to more than ${MAX_ALIAS_NODES} nodes`, here);
+    const grow = (text: string, at: Link | undefined, where: SourcePosition) => {
+      aliasedLength += codePointLength(text);
+      if (aliasedLength > MAX_ALIAS_LENGTH)
+        throw issue(at, "alias_limit", `aliases expand to more than ${MAX_ALIAS_LENGTH} code points`, where);
+    };
+    if (alias !== undefined && node.kind === "scalar") grow(node.value, link, here);
     if (node.kind === "alias") {
       const target = node.target;
       if (node.recursive || (target !== undefined && expanding.has(target)))
         throw issue(link, "alias_recursive", `alias *${node.value} refers to a node that contains it`, here);
       if (target === undefined) throw issue(link, "yaml_syntax", `unknown alias *${node.value}`, here);
+      if (expanding.size >= MAX_ALIAS_DEPTH) throw issue(link, "alias_limit", `aliases nest deeper than ${MAX_ALIAS_DEPTH} levels`, here);
       expanding.add(target);
       try {
         return convert(target, link, loc, here, depth);
@@ -159,6 +172,7 @@ export function loadYaml<T = unknown>(source: string, options: LoadYamlOptions =
         const key = k.value;
         if (key === "" && k.plain) throw issue(link, "yaml_syntax", "a key cannot be empty", kpos);
         const child: Link = { parent: link, seg: key };
+        if (alias !== undefined) grow(key, child, kpos);
         if ((k.plain && key === "<<" && k.tag === undefined) || k.tag === `${TAG}merge`)
           throw issue(child, "merge_key", "merge keys (<<) are not supported; repeat the fields or use an alias", kpos);
         const first = seen.get(key);

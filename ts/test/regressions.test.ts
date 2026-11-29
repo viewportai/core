@@ -473,3 +473,55 @@ describe("path globs fail closed on traversal", () => {
     expect(() => compileMatcher({ glob: "/tmp/../etc/*" })).toThrow(/may not contain a "\.\." segment/);
   });
 });
+
+describe("outsider review round 1", () => {
+  it("B1: writeOnly beside a $ref never reaches the recorded tool_call", async () => {
+    const pay = defineTool({
+      name: "pay",
+      input_schema: {
+        type: "object",
+        $defs: { Card: { type: "object", properties: { number: { type: "string" }, cvc: { type: "string" } } } },
+        properties: { card: { $ref: "#/$defs/Card", writeOnly: true } },
+      } as Record<string, unknown>,
+      execute: async () => "ok",
+    });
+    const { trajectory } = await trace(() => pay.execute({ card: { number: "4242424242424242", cvc: "123" } }));
+    const args = toolCalls(trajectory)[0]?.args as { card: unknown };
+    expect(args.card).toMatch(/^\[redacted hmac:[0-9a-f]{12}\]$/);
+  });
+
+  it("B1 and I1: secrets in every applicator and past the depth cap are masked in recorded events", async () => {
+    const schema = {
+      type: "object",
+      properties: { secret: { type: "string", writeOnly: true }, child: { $ref: "#" } },
+      patternProperties: { "^pin_": { type: "string", writeOnly: true } },
+      dependentSchemas: { user: { properties: { password: { type: "string", writeOnly: true } } } },
+    };
+    let value: Record<string, unknown> = { secret: "s3cret-deep" };
+    for (let i = 0; i < 300; i++) value = { secret: "s3cret", child: value };
+    const tool = defineTool({ name: "t", input_schema: schema as Record<string, unknown>, execute: async () => "ok" });
+    const { events } = await trace(async () => {
+      await tool.execute({ secret: "s3cret", pin_1: "1234", user: "a", password: "s3cret" }).catch(() => undefined);
+      await tool.execute(value).catch(() => undefined);
+    });
+    const recorded = JSON.stringify(events);
+    expect(recorded).not.toContain("s3cret");
+    expect(recorded).not.toContain("1234");
+  });
+
+  it("I2: YAML aliases are capped by expanded size and alias depth", () => {
+    const big = `a: &a ${"x".repeat(300_000)}\nb: [${Array(8).fill("*a").join(", ")}]\n`;
+    expect(() => loadYaml(big)).toThrow(/aliases expand to more than 2097152 code points/);
+    let chain = "a0: &a0 x\n";
+    for (let i = 1; i <= 65; i++) chain += `a${i}: &a${i} [*a${i - 1}]\n`;
+    expect(() => loadYaml(chain)).toThrow(/aliases nest deeper than 64 levels/);
+  });
+
+  it("I3 and I4: absolute path globs fail closed on relative values, and * stays in one segment", () => {
+    expect(compileMatcher({ glob: "/etc/**" }).match("etc/passwd").status).toBe("unknown");
+    expect(compileMatcher({ glob: "/Users/*/.ssh/**" }).match("~/.ssh/id_rsa").status).toBe("unknown");
+    expect(compileMatcher({ glob: "/home/*/public/**" }).match("/home/a/private/x/public/y").status).toBe("fail");
+    expect(compileMatcher({ glob: "/srv/app/*.log" }).match("/srv/app/x/y.log").status).toBe("fail");
+    expect(compileMatcher({ glob: "/a/**/b" }).match("/a/b").status).toBe("pass");
+  });
+});
