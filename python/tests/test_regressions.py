@@ -8,7 +8,7 @@ import threading
 from typing import Annotated, Any, cast
 
 import pytest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 
 from viewportai.core import (
     AgentEvent,
@@ -951,3 +951,91 @@ def test_i3_and_i4_absolute_globs_fail_closed_and_star_stays_in_one_segment() ->
     assert compile_matcher({"glob": "/home/*/public/**"}).match("/home/a/private/x/public/y").status == "fail"
     assert compile_matcher({"glob": "/srv/app/*.log"}).match("/srv/app/x/y.log").status == "fail"
     assert compile_matcher({"glob": "/a/**/b"}).match("/a/b").status == "pass"
+
+
+def test_m2_a_plain_def_tool_runs_and_returns_its_value_from_sync_code() -> None:
+    ran: list[str] = []
+
+    @tool
+    def echo(text: str) -> str:
+        """Echo."""
+        ran.append(text)
+        return text.upper()
+
+    assert echo("hi") == "HI"
+    assert ran == ["hi"]
+    with pytest.raises(SpecError):
+        echo(1)  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]  # validated like any tool call
+
+
+async def test_m2_a_plain_def_tool_inside_a_running_loop_raises_and_execute_works() -> None:
+    @tool
+    def echo(text: str) -> str:
+        """Echo."""
+        return text.upper()
+
+    async with trace() as t:
+        with pytest.raises(ViewportError) as err:
+            echo("hi")
+        assert err.value.code == "core.tool_sync_in_loop"
+        assert await echo.execute({"text": "yo"}) == "YO"
+    assert [c.result for c in t.trajectory.tool_calls()] == ["YO"]
+
+
+# ---------------------------------------------------------------- outsider review round 2
+
+
+async def test_r2_a_rejected_call_masks_unknown_keys_and_json_string_payloads() -> None:
+    from viewportai.core import Tool
+
+    schema = {
+        "type": "object",
+        "properties": {"amount": {"type": "number"}, "card_token": {"type": "string", "writeOnly": True}},
+        "required": ["amount", "card_token"],
+        "additionalProperties": False,
+    }
+    charge = Tool(name="charge", input_schema=schema, execute=lambda args: "ok")
+    async with trace() as t:
+        for bad in ({"amount": 1, "cardToken": "SECRET_A"}, json.dumps({"amount": 1, "card_token": "SECRET_B"})):
+            with pytest.raises(SpecError):
+                await charge.execute(bad)
+    assert "SECRET" not in json.dumps([e.model_dump(mode="json") for e in t.trajectory.events])
+
+
+def test_r2_mask_secrets_walks_tuples_and_any_mapping() -> None:
+    from types import MappingProxyType
+
+    from viewportai.core import mask_secrets
+
+    schema = {"type": "object", "additionalProperties": {"type": "array", "items": {"writeOnly": True}}}
+    out = json.dumps(mask_secrets(schema, {"a": ("S2", "S3")}, "conformance-redact-key-0123456789"))
+    assert "S2" not in out
+    assert "S3" not in out
+    proxy = mask_secrets(
+        {"type": "object", "properties": {"a": {"writeOnly": True}}}, MappingProxyType({"a": "S6"}), "k" * 32
+    )
+    assert "S6" not in json.dumps(proxy)
+    odd = mask_secrets(
+        {"type": "object", "properties": {"a": {"type": "string"}, "s": {"writeOnly": True}}}, {"a": {1, 2}}, "k" * 32
+    )
+    assert isinstance(cast("dict[str, object]", odd)["a"], str)  # a set is not JSON: one marker, never passed through
+
+
+async def test_r2_a_secret_str_argument_is_recorded_as_a_marker() -> None:
+    @tool
+    async def login(user: str, password: SecretStr) -> str:
+        """Log in."""
+        return password.get_secret_value()[:1]
+
+    async with trace() as t:
+        assert await login("ann", SecretStr("hunter2")) == "h"
+    assert "hunter2" not in json.dumps([e.model_dump(mode="json") for e in t.trajectory.events])
+
+
+def test_r2_a_sync_tool_from_sync_code_still_returns_its_value() -> None:
+    @tool
+    def echo(text: str) -> str:
+        """Echo."""
+        return text.upper()
+
+    assert echo("hi") == "HI"

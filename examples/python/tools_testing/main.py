@@ -76,8 +76,8 @@ async def main() -> None:
     print(f"provider saw {len(charge_card.calls)} calls")  # the gate stopped the 500 before the provider
     # endregion
 
-    print(f"recorded run passes: {never_over_limit(recorded)}")
-    print(f"leaked fixture caught: {not never_over_limit(leaked)}")
+    print(f"recorded run passes: {str(never_over_limit(recorded)).lower()}")
+    print(f"leaked fixture caught: {str(not never_over_limit(leaked)).lower()}")
 
 
 asyncio.run(main())

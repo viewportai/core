@@ -6,6 +6,11 @@ description: Every matcher/v1 operator, its operand, and when it passes, fails o
 "Unknown" below means the result is `unknown` (undecidable) because the value has the wrong JSON type. Any operator
 applied to a missing value fails, except `exists`, `not`, `any_of` and `all_of`, which decide for themselves.
 
+A field pattern needs its parent to exist: `{ args: { options: { confirm: { exists: false } } } }` fails when
+`options` itself is missing, and is `unknown` when `options` is `null`, because the inner pattern only runs on an
+object. To say "no confirm, wherever options is", write
+`{ any_of: [{ args: { options: { exists: false } } }, { args: { options: { confirm: { exists: false } } } }] }`.
+
 | Operator | Operand | Passes when | Unknown when |
 |---|---|---|---|
 | `equals` | any JSON | deep equal (exact, not partial) | never |

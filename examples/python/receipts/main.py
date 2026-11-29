@@ -56,7 +56,7 @@ chain = append(chain, "issue_refund", {"amount": 12.25}, "approved")
 
 for r in chain:
     print(f"{r['id']} {r['at']} {r['decision']} {r['digest'][:23]}")
-print(f"intact: {first_broken(chain) == -1}")
+print(f"intact: {str(first_broken(chain) == -1).lower()}")
 
 # Someone edits the denied refund to look approved. The edit breaks its digest.
 forged = [{**r, "decision": "approved"} if i == 1 else r for i, r in enumerate(chain)]

@@ -38,7 +38,7 @@ for (const name of readdirSync(join(root, "examples/python")).sort()) {
 for (const [key, out] of outputs) {
   if (!key.startsWith("py:")) continue;
   const twin = outputs.get(`ts:${key.slice(3)}`);
-  if (twin !== undefined && twin.replace(/\btrue\b/g, "True") !== out.replace(/\btrue\b/g, "True")) {
+  if (twin !== undefined && twin !== out) {
     failed++;
     console.log(`DIFF ${key.slice(3)}: Python and TypeScript print different output\n--- python\n${out}--- ts\n${twin}`);
   }

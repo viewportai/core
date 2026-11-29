@@ -8,5 +8,5 @@ from viewportai.core import match
 
 result = match({"amount": {"lte": 100}}, {"amount": 42.5})
 # In a pytest test: assert result (truthy only when it passes; a failure shows the message)
-print(result.passed)  # True
+print(str(result.passed).lower())  # true
 # endregion pytest-matcher

@@ -26,7 +26,7 @@ from typing import Any, Final, cast
 
 from ._canonical import jcs
 from ._errors import ViewportError
-from ._jsonschema import _resolve_pointer  # pyright: ignore[reportPrivateUsage]
+from ._jsonschema import _resolve_pointer, _type_matches  # pyright: ignore[reportPrivateUsage]
 from ._regex import try_compile_regex
 from ._steps import Step, run
 
@@ -191,7 +191,48 @@ def _count(node: object, known: bool) -> int:
     return cast("int", run(_count_write_only(node, known)))
 
 
-def mask_secrets(schema: object, value: object, key: bytes | str) -> object:
+_OBJECT_WORDS: Final = (
+    "properties",
+    "patternProperties",
+    "additionalProperties",
+    "required",
+    "unevaluatedProperties",
+    "dependentSchemas",
+    "propertyNames",
+)
+_ARRAY_WORDS: Final = ("items", "prefixItems", "contains", "unevaluatedItems")
+
+
+def _types_of(s: Mapping[str, object]) -> list[object]:
+    t: object = s.get("type")
+    if t is None:
+        return []
+    return list(cast("list[object]", t)) if isinstance(t, list) else [t]
+
+
+def _mismatch(every: Sequence[Mapping[str, object]], v: object) -> bool:
+    """No schema with a ``type`` admits ``v``, and some schema's type or shape keywords say it is the wrong kind."""
+    if any(_type_matches(t, v) for s in every for t in _types_of(s)):
+        return False
+    return any(
+        _types_of(s)
+        or (not isinstance(v, dict) and any(k in s for k in _OBJECT_WORDS))
+        or (not isinstance(v, list) and any(k in s for k in _ARRAY_WORDS))
+        for s in every
+    )
+
+
+def _container(v: object) -> object:
+    """Any Mapping as a dict and any non-text Sequence as a list (shallow), so tuples and mapping proxies are walked."""
+    value: object = v
+    if isinstance(value, Mapping) and not isinstance(value, dict):
+        return dict(cast("Mapping[object, object]", value))
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray, list)):
+        return list(cast("Sequence[object]", value))
+    return value  # pyright: ignore[reportUnknownVariableType]  # narrowed by the isinstance checks above
+
+
+def mask_secrets(schema: object, value: object, key: bytes | str, *, rejected: bool = False) -> object:
     """``value`` with every part its schema marks ``writeOnly: true`` replaced by its marker. It fails closed: every
     applicator counts (``properties``, ``patternProperties``, ``additionalProperties``, ``items``, ``prefixItems``,
     ``contains``, ``allOf``, ``anyOf``, ``oneOf``, ``not``, ``if`` / ``then`` / ``else``, ``dependentSchemas``, the
@@ -199,14 +240,24 @@ def mask_secrets(schema: object, value: object, key: bytes | str) -> object:
     resolves as the validator resolves it (``#``, any local JSON pointer). When the schema cannot be fully analyzed (a
     ``writeOnly`` outside any schema position, a ``$ref`` that does not resolve, ``$dynamicRef``, an invalid pattern,
     more than 256 levels or 100,000 steps) the part that could not be analyzed, or the whole value, becomes one
-    marker. ``key`` is the tenant's key (``derive_redact_key``). Returns ``value`` itself when nothing is secret."""
+    marker. ``key`` is the tenant's key (``derive_redact_key``). Returns ``value`` itself when nothing is secret.
+
+    Any ``Mapping`` is walked as an object and any ``Sequence`` other than text as an array; a value of any other
+    non-JSON type under a secret-bearing schema becomes one marker. ``rejected=True`` is for arguments that failed
+    validation, where the value may not have the schema's shape at all: then every value no subschema covers (an
+    unknown key such as ``cardToken`` beside ``card_token``, an item past the tuple) and every value of the wrong type
+    for its schema (a JSON string where an object belongs) is masked too."""
     if not isinstance(schema, Mapping) or '"writeOnly":true' not in json.dumps(schema, separators=(",", ":")):
         return value
     root = cast("Mapping[str, Any]", schema)
     steps = 0
 
     def marker(v: object) -> object:
-        return v if v is None else redaction_marker(v, key)
+        if v is None:
+            return v
+        if isinstance(v, (str, bool, int, float, dict, list)):
+            return redaction_marker(cast("object", v), key)
+        return redaction_marker(repr(v), key)  # not JSON: its repr, so the marker is still keyed and stable
 
     def expand(nodes: Sequence[object]) -> list[Mapping[str, object]]:
         nonlocal steps
@@ -239,8 +290,9 @@ def mask_secrets(schema: object, value: object, key: bytes | str) -> object:
         return out
 
     def walk(nodes: Sequence[object], v: object, depth: int) -> Step:
+        v = _container(v)
         if not nodes:
-            return v
+            return marker(v) if rejected else v
         try:
             if depth > _MAX_DEPTH:
                 raise _Unsure
@@ -251,11 +303,16 @@ def mask_secrets(schema: object, value: object, key: bytes | str) -> object:
                 for s in every
             ):
                 return marker(v)
+            if rejected and _mismatch(every, v):
+                return marker(v)
         except _Unsure:
             return marker(v)
+        if v is not None and not isinstance(v, (str, bool, int, float, dict, list)):
+            return marker(v)
         if isinstance(v, dict):
-            copy: dict[str, object] = {}
-            for name, item in cast("dict[str, object]", v).items():
+            copy: dict[object, object] = {}
+            for key_, item in cast("dict[object, object]", v).items():
+                name = key_ if isinstance(key_, str) else str(key_)
                 subs: list[object] = []
                 unsure = False
                 for s in every:
@@ -273,7 +330,7 @@ def mask_secrets(schema: object, value: object, key: bytes | str) -> object:
                     if not named:
                         subs.append(s.get("additionalProperties"))
                     subs.append(s.get("unevaluatedProperties"))
-                copy[name] = marker(item) if unsure else (yield walk(_schemas(subs), item, depth + 1))
+                copy[key_] = marker(item) if unsure else (yield walk(_schemas(subs), item, depth + 1))
             return copy
         if isinstance(v, list):
             out: list[object] = []

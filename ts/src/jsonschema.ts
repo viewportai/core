@@ -241,7 +241,8 @@ export const resolvePointer = (root: unknown, ref: string): Schema | undefined =
 
 const plural = (n: number, word: string) => `${formatNumber(n)} ${word}${n === 1 ? "" : "s"}`;
 
-function typeMatches(t: unknown, v: unknown): boolean {
+/** Whether `v` has JSON Schema type `t` (`integer` is an integral number). */
+export function typeMatches(t: unknown, v: unknown): boolean {
   switch (t) {
     case "integer":
       return isInteger(v);

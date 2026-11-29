@@ -18,7 +18,9 @@ async def main() -> None:
         await asyncio.gather(agent("a"), agent("b"))
     events = t.trajectory.events
     parents = {e.parent_id for e in events if e.type == "approval"}
-    print(parents == {e.id for e in events if e.type == "agent"})  # True: each approval belongs to its own agent
+    print(
+        str(parents == {e.id for e in events if e.type == "agent"}).lower()
+    )  # true: each approval belongs to its own agent
 
 
 asyncio.run(main())

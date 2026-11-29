@@ -15,7 +15,7 @@
 import { jcs } from "./canonical.js";
 import { ViewportError } from "./errors.js";
 import { hasLoneSurrogate } from "./json.js";
-import { resolvePointer } from "./jsonschema.js";
+import { resolvePointer, typeMatches } from "./jsonschema.js";
 import { tryCompileRegex } from "./regex.js";
 import { sha256Hex } from "./sha256.js";
 
@@ -126,6 +126,17 @@ const MAPS = "properties patternProperties dependentSchemas $defs definitions".s
 // Applied to the same value (no input consumed).
 const IN_PLACE = "allOf anyOf oneOf not if then else".split(" ");
 class Unsure extends Error {}
+const OBJECT_WORDS =
+  "properties patternProperties additionalProperties required unevaluatedProperties dependentSchemas propertyNames".split(" ");
+const ARRAY_WORDS = "items prefixItems contains unevaluatedItems".split(" ");
+const typesOf = (s: Schema): unknown[] => (s.type === undefined ? [] : Array.isArray(s.type) ? s.type : [s.type]);
+/** No schema with a `type` admits `v`, and some schema's type or shape keywords say it is the wrong kind of value. */
+const mismatch = (all: Schema[], v: unknown): boolean =>
+  !all.some((s) => typesOf(s).some((t) => typeMatches(t, v))) &&
+  all.some(
+    (s) =>
+      typesOf(s).length > 0 || (!isObject(v) && OBJECT_WORDS.some((k) => k in s)) || (!Array.isArray(v) && ARRAY_WORDS.some((k) => k in s)),
+  );
 
 /** How many objects carry `writeOnly: true` anywhere in `node` (`known`: only where a schema can sit). */
 function countWriteOnly(node: unknown, known: boolean, depth = 0): number {
@@ -152,8 +163,13 @@ function countWriteOnly(node: unknown, known: boolean, depth = 0): number {
  * `$ref` that does not resolve, `$dynamicRef`, an invalid pattern, more than 256 levels or 100,000 steps) the part
  * that could not be analyzed, or the whole value, becomes one marker. `key` is the tenant's key
  * (`deriveRedactKey`). Returns `value` itself when nothing is secret.
+ *
+ * `rejected: true` is for arguments that failed validation, where the value may not have the schema's shape at all:
+ * then every value no subschema covers (an unknown key such as `cardToken` beside `card_token`, an item past the
+ * tuple) and every value of the wrong type for its schema (a JSON string where an object belongs) is masked too.
  */
-export function maskSecrets(schema: unknown, value: unknown, key: Uint8Array | string): unknown {
+export function maskSecrets(schema: unknown, value: unknown, key: Uint8Array | string, options: { rejected?: boolean } = {}): unknown {
+  const rejected = options.rejected === true;
   if (!isObject(schema) || !JSON.stringify(schema).includes('"writeOnly":true')) return value;
   const whole = () => (value === undefined || value === null ? value : redactionMarker(value, key));
   let steps = 0;
@@ -181,13 +197,15 @@ export function maskSecrets(schema: unknown, value: unknown, key: Uint8Array | s
     return out;
   };
   const walk = (nodes: unknown[], v: unknown, depth: number): unknown => {
-    if (v === undefined || nodes.length === 0) return v;
+    if (v === undefined) return v;
+    if (nodes.length === 0) return rejected ? marker(v) : v;
     let all: Schema[];
     try {
       if (depth > MAX_DEPTH) throw new Unsure();
       all = expand(nodes);
       if (all.some((s) => s.writeOnly === true || countWriteOnly(s.propertyNames, false) + countWriteOnly(s.contentSchema, false) > 0))
         return marker(v);
+      if (rejected && mismatch(all, v)) return marker(v);
     } catch (e) {
       if (e instanceof Unsure) return marker(v);
       throw e;

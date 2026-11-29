@@ -9,7 +9,10 @@ import { defineTool, toolMiddleware } from "../src/tool.js";
 
 const _keyHex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const read = (name: string) => JSON.parse(readFileSync(new URL(`../../spec/conformance/secrets/${name}`, import.meta.url), "utf8"));
-const vectors = read("mask.json") as { key: string; cases: Array<{ name: string; schema: unknown; value: unknown; expect: unknown }> };
+const vectors = read("mask.json") as {
+  key: string;
+  cases: Array<{ name: string; schema: unknown; value: unknown; expect: unknown; rejected?: boolean }>;
+};
 const keys = read("keys.json") as {
   decode: Array<{ text: string; bytes_hex: string }>;
   invalid: Array<{ text: string; code: string; message: string }>;
@@ -18,7 +21,8 @@ const keys = read("keys.json") as {
 };
 
 describe("secret masking vectors (shared with Python)", () => {
-  for (const c of vectors.cases) it(c.name, () => expect(maskSecrets(c.schema, c.value, vectors.key)).toEqual(c.expect));
+  for (const c of vectors.cases)
+    it(c.name, () => expect(maskSecrets(c.schema, c.value, vectors.key, { rejected: c.rejected === true })).toEqual(c.expect));
   it("returns the value itself when nothing is secret", () => {
     const value = { a: "b" };
     expect(maskSecrets({ type: "object" }, value, "k")).toBe(value);

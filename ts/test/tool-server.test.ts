@@ -11,7 +11,7 @@ const v = JSON.parse(readFileSync(new URL("../../spec/conformance/tool-server/se
     name: string;
     args: unknown;
     executes: unknown;
-    servers: Array<ToolServed | null>;
+    servers: unknown[];
     gate?: string;
     expect: unknown;
     asked: boolean[];
@@ -41,7 +41,7 @@ describe("tool servers (shared with Python)", () => {
           withToolServer((call) => {
             asked[i] = true;
             expect(call).toEqual({ tool_name: "lookup", args: c.args });
-            return c.servers[i] ?? undefined;
+            return c.servers[i] as ToolServed | null; // null runs the tool, as in Python
           }, inner);
       }
       await withSink((e: Event) => events.push(e), run);

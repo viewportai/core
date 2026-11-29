@@ -18,7 +18,7 @@ async def main() -> None:
 
     call = t.trajectory.tool_calls()[0]
     print(stable_json(call.result))  # {"refund_id":"R-1001"}
-    print(match({"tool_name": "issue_refund", "args": {"amount": {"lte": 100}}}, call).passed)  # True
+    print(str(match({"tool_name": "issue_refund", "args": {"amount": {"lte": 100}}}, call).passed).lower())  # true
 
 
 asyncio.run(main())

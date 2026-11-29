@@ -24,7 +24,7 @@ async def test_refund_flow() -> None:
     print(stable_json([c.args for c in refund.calls]))  # [{"amount":42.5,"order_id":"A-1"}]
     call = t.trajectory.tool_calls("issue_refund")[0]
     print(call.id, int(call.latency_ms or 0))  # evt_2 120
-    print(match({"result": {"refund_id": "R-1"}}, call).passed)  # True
+    print(str(match({"result": {"refund_id": "R-1"}}, call).passed).lower())  # true
 
 
 def test_builder() -> None:

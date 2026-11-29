@@ -10,7 +10,7 @@
 import { jcs } from "./canonical.js";
 import { SpecError, type SpecIssue, ViewportError } from "./errors.js";
 import type { ErrorInfo, ToolCallEvent, ToolDescriptor } from "./generated/types.js";
-import { isPlainObject, typeName } from "./json.js";
+import { formatValue, isPlainObject, typeName } from "./json.js";
 import { compileJsonSchema } from "./jsonschema.js";
 import { formatPath, type PathSegment } from "./path.js";
 import { deriveRedactKey, maskSecrets, redactionKey } from "./secrets.js";
@@ -195,9 +195,9 @@ export interface ToolServerCall {
   tenant?: string;
 }
 
-/** What a tool server answers: a result, an error recorded verbatim, or `undefined` to run the tool. */
+/** What a tool server answers: a result, an error recorded verbatim, or `undefined` / `null` to run the tool. */
 export type ToolServed = { result: unknown } | { error: ErrorInfo };
-export type ToolServer = (call: ToolServerCall) => ToolServed | undefined | Promise<ToolServed | undefined>;
+export type ToolServer = (call: ToolServerCall) => ToolServed | undefined | null | Promise<ToolServed | undefined | null>;
 
 /** Pinned span attribute keys, identical in Python (`SPAN_ATTRIBUTES`). */
 export const SPAN_ATTRIBUTES = { tool_served: "viewport.tool.served" } as const;
@@ -212,7 +212,8 @@ const underTest = () => {
  * Serve tool results instead of running tools inside `fn` (Evals replay serves what production recorded). The server
  * is asked where the tool body would run: after argument validation, inside every middleware and the recording span,
  * so gates still decide first and a served call records as an ordinary `tool_call`, plus the span attribute
- * `viewport.tool.served`. The innermost server answers; `undefined` runs the tool. Outside a test runner the first
+ * `viewport.tool.served`. The innermost server answers; `undefined` or `null` runs the tool, and any answer other
+ * than `{ result }` or `{ error: { type, message } }` is `core.tool_server_invalid`. Outside a test runner the first
  * use warns once, since it replaces real tools; `{ warn: false }` acknowledges it.
  */
 export function withToolServer<T>(server: ToolServer, fn: () => T, options: { warn?: boolean } = {}): T {
@@ -221,6 +222,23 @@ export function withToolServer<T>(server: ToolServer, fn: () => T, options: { wa
     console.warn("viewport: a tool server is answering tool calls instead of running the tools (withToolServer)");
   }
   return _scope.run({ ...(_scope.get() ?? { sinks: [] }), toolServer: server }, fn);
+}
+
+/**
+ * A tool server's answer, checked: exactly `{ result }` or `{ error: { type, message } }` with string `type` and
+ * `message`. Anything else is `core.tool_server_invalid`, so a typo in a replay fixture never passes as an empty
+ * success.
+ */
+function checkServed(answer: unknown, name: string): ToolServed {
+  const keys = isPlainObject(answer) ? Object.keys(answer) : [];
+  if (keys.length === 1 && keys[0] === "result") return answer as ToolServed;
+  const error = keys.length === 1 && keys[0] === "error" ? (answer as { error: unknown }).error : undefined;
+  if (isPlainObject(error) && typeof error.type === "string" && typeof error.message === "string")
+    return { error: { type: error.type, message: error.message } };
+  throw new ViewportError(
+    "core.tool_server_invalid",
+    `the tool server answered ${name} with ${formatValue(answer)}; answer { result } or { error: { type, message } }, or nothing to run the tool`,
+  );
 }
 
 async function serveOrRun(tool: Tool, args: unknown, context: ToolContext | undefined): Promise<unknown> {
@@ -233,10 +251,11 @@ async function serveOrRun(tool: Tool, args: unknown, context: ToolContext | unde
       ...(context?.callId !== undefined ? { call_id: context.callId } : {}),
       ...(s?.tenant !== undefined ? { tenant: s.tenant } : {}),
     });
-    if (served !== undefined) {
+    if (served !== undefined && served !== null) {
+      const answer = checkServed(served, tool.name);
       if (s?.served !== undefined) s.served.served = true;
-      if ("error" in served) throw new ViewportError(served.error.type, served.error.message);
-      return served.result;
+      if ("error" in answer) throw new ViewportError(answer.error.type, answer.error.message);
+      return answer.result;
     }
   }
   return tool.execute(args, context);
@@ -411,7 +430,8 @@ async function record(
     }
   }
   // Secret arguments (`writeOnly: true` in the schema) run with their real value but are recorded as markers.
-  event.args = maskSecrets(raw.input_schema, input, deriveRedactKey(redactionKey(), s?.tenant));
+  // A rejected call may not have the schema's shape, so anything the schema does not cover is masked too.
+  event.args = maskSecrets(raw.input_schema, input, deriveRedactKey(redactionKey(), s?.tenant), { rejected: invalid !== undefined });
   _scope.deliver(sinks, event, "start");
   if (invalid) throw failed(invalid.error);
   const inner = {

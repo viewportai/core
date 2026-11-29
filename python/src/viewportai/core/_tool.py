@@ -11,6 +11,7 @@ still leaves a recorded ``tool_call`` with an error, and events the gate emits g
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import functools
 import inspect
@@ -44,7 +45,7 @@ from pydantic.json_schema import GenerateJsonSchema, JsonSchemaMode, JsonSchemaV
 from ._canonical import jcs
 from ._errors import SpecError, SpecIssue, ViewportError
 from ._generated import ToolCallEvent, ToolDescriptor
-from ._json import format_number, reveal_secrets, to_json_value
+from ._json import format_number, format_value, reveal_secrets, to_json_value
 from ._jsonschema import compile_json_schema
 from ._path import PathSegment, format_path
 from ._secrets import derive_redact_key, mask_secrets, redaction_key
@@ -58,6 +59,7 @@ if TYPE_CHECKING:
 __all__ = [
     "SPAN_ATTRIBUTES",
     "FunctionTool",
+    "SyncFunctionTool",
     "Tool",
     "ToolCall",
     "ToolContext",
@@ -388,7 +390,8 @@ async def _record(tool: Tool[Any], args: object, context: ToolContext | None) ->
         data["call_id"] = context.call_id
     # Secret arguments (``writeOnly: true`` in the schema) run with their real value but are recorded as markers.
     redact = derive_redact_key(redaction_key(), scope.tenant)
-    data["args"] = mask_secrets(tool.input_schema, to_json_value(args), redact)
+    # Not validated yet, so the args may not have the schema's shape: anything the schema does not cover is masked.
+    data["args"] = mask_secrets(tool.input_schema, to_json_value(args), redact, rejected=True)
     event = ToolCallEvent.model_validate(data)
     deliver(sinks, event, start=True)
     served = [False]
@@ -459,12 +462,32 @@ async def _serve(name: str, args: object, context: ToolContext | None) -> object
         out = await out
     if out is None:
         return _NOT_SERVED
-    answer = cast("Mapping[str, Any]", out)
+    answer = _check_served(out, name)
     if scope.served is not None:
         scope.served[0] = True
     if "error" in answer:
-        raise ViewportError(str(answer["error"]["type"]), str(answer["error"]["message"]))
-    return answer.get("result")
+        raise ViewportError(answer["error"]["type"], answer["error"]["message"])
+    return answer["result"]
+
+
+def _check_served(answer: object, name: str) -> dict[str, Any]:
+    """A tool server's answer, checked: exactly ``{"result": ...}`` or ``{"error": {"type", "message"}}`` with string
+    ``type`` and ``message``. Anything else is ``core.tool_server_invalid``, so a typo in a replay fixture never passes
+    as an empty success."""
+    keys = list(cast("Mapping[str, object]", answer)) if isinstance(answer, dict) else []
+    if keys == ["result"]:
+        return {"result": cast("dict[str, object]", answer)["result"]}
+    error: object = cast("dict[str, object]", answer)["error"] if keys == ["error"] else None
+    if isinstance(error, dict):
+        e = cast("dict[str, object]", error)
+        if isinstance(e.get("type"), str) and isinstance(e.get("message"), str):
+            return {"error": {"type": e["type"], "message": e["message"]}}
+    shown = format_value(to_json_value(answer))  # pyright: ignore[reportUnknownArgumentType]  # any answer at all
+    message = (
+        f"the tool server answered {name} with {shown}; answer {{ result }} or "
+        "{ error: { type, message } }, or nothing to run the tool"
+    )
+    raise ViewportError("core.tool_server_invalid", message)
 
 
 def _served(event: ToolCallEvent, served: list[bool], update: dict[str, Any]) -> dict[str, Any]:
@@ -736,15 +759,51 @@ class FunctionTool(Tool[R_co], Generic[P, R_co]):
 
     def __call__(self, *args: P.args, **kwargs: P.kwargs) -> Coroutine[Any, Any, R_co]:
         """Call the tool like the function. Arguments are validated and the call is recorded."""
-        bound = self._signature.bind(*args, **kwargs)
+        return self.execute(*self._bind(args, kwargs))
+
+    def _bind(
+        self, args: tuple[object, ...], kwargs: dict[str, object]
+    ) -> tuple[dict[str, object], ToolContext | None]:
+        try:
+            bound: dict[str, object] = dict(self._signature.bind(*args, **kwargs).arguments)
+        except TypeError:
+            # A wrong or missing keyword is recorded like any invalid call (as TypeScript records it): validation
+            # refuses it with core.tool_args_invalid. Arguments that cannot be lined up at all still raise TypeError.
+            names = list(self._signature.parameters)
+            if len(args) > len(names) or any(k in names[: len(args)] for k in kwargs):
+                raise
+            bound = {**dict(zip(names, args, strict=False)), **kwargs}
         context: ToolContext | None = None
         data: dict[str, object] = {}
-        for key, value in bound.arguments.items():
+        for key, value in bound.items():
             if key in self._context_params:
                 context = cast("ToolContext | None", value)
             else:
                 data[key] = value
-        return self.execute(data, context)
+        return data, context
+
+
+class SyncFunctionTool(FunctionTool[P, R_co]):
+    """A ``Tool`` made by ``@tool`` from a plain ``def``. With no event loop running, calling it runs the function and
+    returns its value (validated and recorded); inside a running loop it raises ``core.tool_sync_in_loop``, because
+    middleware such as an approval wait belongs to that loop: use ``await tool.execute({...})`` there::
+
+        echo("hi")                                   # "hi", recorded (sync code)
+        await echo.execute({"text": "hi"}, ctx)      # async code, and what adapters call
+    """
+
+    def __call__(self, *args: P.args, **kwargs: P.kwargs) -> R_co:  # type: ignore[override]  # pyright: ignore[reportIncompatibleMethodOverride]
+        """Call the tool like the function from sync code: validated, recorded, and its value returned."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            data, context = self._bind(args, kwargs)
+            return asyncio.run(self.execute(data, context))
+        message = (
+            f"{self.name} is a sync tool called inside a running event loop; "
+            f"use `await {self.name}.execute({{...}})` there"
+        )
+        raise ViewportError("core.tool_sync_in_loop", message)
 
 
 def _function_tool(
@@ -795,7 +854,7 @@ def _function_tool(
         return await out if inspect.isawaitable(out) else out
 
     doc = inspect.getdoc(fn)
-    out = _blank_function_tool()
+    out = _blank_function_tool(FunctionTool if inspect.iscoroutinefunction(fn) else SyncFunctionTool)
     out._init(
         name=tool_name,
         description=description if description is not None else doc,
@@ -813,23 +872,23 @@ def _function_tool(
     return out
 
 
-def _blank_function_tool() -> FunctionTool[..., Any]:
-    return object.__new__(FunctionTool)  # pyright: ignore[reportUnknownVariableType]  # an unparameterized class
+def _blank_function_tool(cls: type[FunctionTool[..., Any]]) -> FunctionTool[..., Any]:
+    return object.__new__(cls)
 
 
 class ToolDecorator(Protocol):
     """What ``@tool(...)`` with options returns."""
 
     @overload
-    def __call__(self, fn: Callable[P, Awaitable[R]], /) -> FunctionTool[P, R]: ...
+    def __call__(self, fn: Callable[P, Awaitable[R]], /) -> FunctionTool[P, R]: ...  # type: ignore[overload-overlap]  # pyright: ignore[reportOverlappingOverload]
     @overload
-    def __call__(self, fn: Callable[P, R], /) -> FunctionTool[P, R]: ...
+    def __call__(self, fn: Callable[P, R], /) -> SyncFunctionTool[P, R]: ...
 
 
 @overload
-def tool(fn: Callable[P, Awaitable[R]], /) -> FunctionTool[P, R]: ...
+def tool(fn: Callable[P, Awaitable[R]], /) -> FunctionTool[P, R]: ...  # type: ignore[overload-overlap]  # pyright: ignore[reportOverlappingOverload]
 @overload
-def tool(fn: Callable[P, R], /) -> FunctionTool[P, R]: ...
+def tool(fn: Callable[P, R], /) -> SyncFunctionTool[P, R]: ...
 @overload
 def tool(
     *,
@@ -858,7 +917,8 @@ def tool(
     ``input_schema`` comes from the signature (pydantic; use ``Annotated[str, Field(description=...)]`` for argument
     docs), the description from the docstring, and arguments are validated (``core.tool_args_invalid``). A parameter
     annotated ``ToolContext`` receives the call's context and is left out of the schema. ``@tool(name=...,
-    description=...)`` overrides either. The result is still callable with the function's own signature.
+    description=...)`` overrides either. The result is still callable with the function's own signature: an
+    ``async def`` tool returns an awaitable, a plain ``def`` tool runs and returns its value (``SyncFunctionTool``).
     """
 
     def decorate(f: Callable[..., Any]) -> FunctionTool[Any, Any]:
@@ -894,6 +954,8 @@ def compose(*middlewares: ToolMiddleware) -> ToolMiddleware:
 
 
 @overload
+def wrap_tool(tool: SyncFunctionTool[P, R], *middlewares: ToolMiddleware) -> SyncFunctionTool[P, R]: ...
+@overload
 def wrap_tool(tool: FunctionTool[P, R], *middlewares: ToolMiddleware) -> FunctionTool[P, R]: ...
 @overload
 def wrap_tool(tool: Tool[R], *middlewares: ToolMiddleware) -> Tool[R]: ...
@@ -905,7 +967,7 @@ def wrap_tool(tool: Tool[R], *middlewares: ToolMiddleware) -> Tool[R]:
     wrapped = compose(*middlewares)(raw)._with_recording(True)
     if isinstance(tool, FunctionTool):
         source = cast("FunctionTool[..., Any]", tool)
-        out = _blank_function_tool()
+        out = _blank_function_tool(type(source))
         out._init(
             name=wrapped.name,
             description=wrapped.description,

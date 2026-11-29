@@ -306,8 +306,11 @@ def _reveal(value: object, dumped: object) -> object:
 def to_json_value(value: object) -> object:
     """Plain JSON data for anything core reads: pydantic models (dumped by alias; core's wire models leave out
     fields that were never set, so ``null`` is never confused with missing; other models keep every field), any
-    ``Mapping`` (to ``dict``) and tuples (to ``list``), recursively.
+    ``Mapping`` (to ``dict``) and tuples (to ``list``), recursively, and pydantic secrets (``SecretStr``,
+    ``SecretBytes``, ``Secret[T]``) to their real value, as ``reveal_secrets`` does inside models.
     Everything else is returned as is. The result shares no containers with the input that it had to convert."""
+    if hasattr(type(value), "get_secret_value") and callable(getattr(value, "get_secret_value", None)):
+        return _reveal(value, None)
     if isinstance(value, BaseModel):
         # Core's wire models leave out what was never set (null is not missing). Any other model is plain user
         # data: every field counts, defaults included, so a default can never hide from a policy condition.

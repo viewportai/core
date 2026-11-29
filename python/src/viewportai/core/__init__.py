@@ -129,6 +129,7 @@ from ._time import (
 from ._tool import (
     SPAN_ATTRIBUTES,
     FunctionTool,
+    SyncFunctionTool,
     Tool,
     ToolCall,
     ToolContext,
@@ -204,6 +205,7 @@ __all__ = [
     "SpecError",
     "SpecIssue",
     "SuspendEvent",
+    "SyncFunctionTool",
     "Tool",
     "ToolCall",
     "ToolCallEvent",

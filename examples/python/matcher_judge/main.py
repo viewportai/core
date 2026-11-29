@@ -14,7 +14,7 @@ async def main() -> None:
     result = await amatch(
         {"reply": {"judge": {"rubric": "polite", "threshold": 0.8}}}, {"reply": "Please hold."}, judge=polite
     )
-    print(result.passed)  # True
+    print(str(result.passed).lower())  # true
 
 
 asyncio.run(main())

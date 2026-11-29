@@ -525,3 +525,40 @@ describe("outsider review round 1", () => {
     expect(compileMatcher({ glob: "/a/**/b" }).match("/a/b").status).toBe("pass");
   });
 });
+
+describe("sync tool bodies (M2 twin)", () => {
+  it("a sync execute runs, returns its value through execute, and is recorded", async () => {
+    const ran: string[] = [];
+    const echo = defineTool({
+      name: "echo",
+      input_schema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
+      execute: ({ text }) => {
+        ran.push(text);
+        return text.toUpperCase();
+      },
+    });
+    const { trajectory } = await trace(async () => expect(await echo.execute({ text: "hi" })).toBe("HI"));
+    expect(ran).toEqual(["hi"]);
+    expect(toolCalls(trajectory).map((c) => c.result)).toEqual(["HI"]);
+  });
+});
+
+describe("outsider review round 2", () => {
+  it("a rejected call masks unknown keys and JSON-string payloads", async () => {
+    const charge = defineTool({
+      name: "charge",
+      input_schema: {
+        type: "object",
+        properties: { amount: { type: "number" }, card_token: { type: "string", writeOnly: true } },
+        required: ["amount", "card_token"],
+        additionalProperties: false,
+      } as Record<string, unknown>,
+      execute: async () => "ok",
+    });
+    const { events } = await trace(async () => {
+      await charge.execute({ amount: 1, cardToken: "SECRET_A" }).catch(() => undefined);
+      await charge.execute(JSON.stringify({ amount: 1, card_token: "SECRET_B" })).catch(() => undefined);
+    });
+    expect(JSON.stringify(events)).not.toContain("SECRET");
+  });
+});

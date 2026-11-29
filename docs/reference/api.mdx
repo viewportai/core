@@ -1,6 +1,6 @@
 ---
 title: API reference
-description: Every public name in Python and TypeScript, side by side. Same concepts, same names, native in each language.
+description: Every public name in Python and TypeScript, side by side. Same behavior and verdicts, names idiomatic to each language.
 ---
 
 Python names are snake_case and keyword-only for options; TypeScript names are camelCase with an options object.
@@ -22,7 +22,7 @@ Wire keys (event fields, schema fields, matcher operators) are snake_case in bot
 | Ids and time | `new_id(prefix)`, `UlidIds(clock=, random=)`, `IdGenerator`, `Clock` (`now()`, `async sleep(ms)`, cancelled with its task), `SYSTEM_CLOCK`, `iso_timestamp`, `round_ms` | `newId`, `UlidIds`, `IdGenerator`, `Clock` (`now()`, `sleep(ms, signal?)`), `systemClock`, `isoTimestamp` |
 | JSON | `stable_json(value, indent=)`, `canonical_json`, `canonical_digest(value, prev)`, `jcs`, `jcs_digest`, `deep_equal`, `format_number`, `format_value`, `parse_json`, `to_json_value` | `stableJson(value, { indent })`, `canonicalJson`, `canonicalDigest`, `jcs`, `jcsDigest`, `deepEqual`, `formatNumber`, `formatValue`, `parseJson` |
 | Text | `fold_case`, `code_point_length`, `did_you_mean`, `edit_distance` | `foldCase`, `codePointLength`, `didYouMean`, `editDistance` |
-| Tools | `Tool(...)`, `@tool`, `FunctionTool`, `ToolContext(call_id, sink, attributes)`, `ToolMiddleware`, `wrap_tool`, `compose`, `@tool_middleware`, `ToolCall`, `ToolNext` | `defineTool`, `Tool`, `ToolContext { callId, signal, sink, attributes }`, `ToolMiddleware`, `wrapTool`, `compose`, `toolMiddleware`, `ToolCall`, `ToolNext` |
+| Tools | `Tool(...)`, `@tool` (an `async def` gives an awaitable `FunctionTool`; a plain `def` gives a `SyncFunctionTool` that returns its value when called with no event loop running and raises `core.tool_sync_in_loop` inside one), `ToolContext(call_id, sink, attributes)`, `ToolMiddleware`, `wrap_tool`, `compose`, `@tool_middleware`, `ToolCall`, `ToolNext` | `defineTool`, `Tool`, `ToolContext { callId, signal, sink, attributes }`, `ToolMiddleware`, `wrapTool`, `compose`, `toolMiddleware`, `ToolCall`, `ToolNext` |
 | Sink | `emit(event, sink=)`, `with_sink(sink)` (context manager), `span(event, sink=)` (sync or async context manager), `SpanHandle`, `Sink`, `SinkLike`, `has_sink`, `current_clock`, `current_ids`, `current_span_id` | `emit`, `withSink(sink, fn)`, `span(event, fn)`, `SpanHandle`, `Sink`, `SinkLike`, `hasSink`, `currentClock`, `currentIds`, `currentSpanId` |
 | Recording | `trace(input=, attributes=, clock=, ids=)` -> `Trace(events, output, trajectory)`, `TrajectoryRecorder`, `to_error_info`, `TRAJECTORY_SCHEMA_URL` | `trace(fn, options)` -> `{ result, events, trajectory }`, `TrajectoryRecorder`, `toErrorInfo`, `TRAJECTORY_SCHEMA_URL` |
 
@@ -36,4 +36,4 @@ Wire keys (event fields, schema fields, matcher operators) are snake_case in bot
 | `viewportai.core.testing` | `@viewportai/core/testing` | `FakeClock` (`advance`, `set`, `sleep`, `pending`), `SequentialIds`, `FAKE_EPOCH`, `collect`, `trajectory` builder, `normalize`, `fake_tool` / `fakeTool` |
 | (pytest: plain `assert`) | `@viewportai/core/vitest` | `matchers` with `toMatchSpec` |
 
-Schema validation lives in a subpath in both languages so the main TypeScript bundle stays under 50 KB minified.
+Schema validation lives in a subpath in both languages so the main TypeScript bundle stays small (its budget, checked by `make size`, is 60 KB minified).

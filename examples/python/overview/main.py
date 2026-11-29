@@ -7,5 +7,5 @@ result = match(
     {"tool_name": "issue_refund", "args": {"amount": {"lte": 100}}},
     {"tool_name": "issue_refund", "args": {"order_id": "A-1001", "amount": 42.5}},
 )
-print(result.passed)  # True
+print(str(result.passed).lower())  # true
 # endregion first-match

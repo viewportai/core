@@ -10,11 +10,12 @@ const { build } = createRequire(join(ts, "package.json"))("esbuild");
 // non-finite and depth guards (about 2 KB; the alternatives were shortening messages pinned by cross-language vectors
 // or moving canonical JSON out of the main entry, which Evals, HITL and Context import), keyed markers for secret
 // arguments and a redaction key that decodes in every form people paste (about 4 KB), the tool server (1 KB), and
-// fail-closed secret masking plus path globs (about 1.5 KB, security fixes from the first outsider review).
+// fail-closed secret masking plus path globs (about 1.5 KB, security fixes from the first outsider review), and
+// masking of rejected calls plus strict tool-server answers (about 1 KB, the second review).
 // Gzipped the entry is about 22 KB. The matcher is 16 KB of it and is the place to look in a size pass.
-const LIMIT = 59 * 1024;
+const LIMIT = 60 * 1024;
 // Budgets per typical import set (KB, minified), measured 2026-11-25 with headroom; see `sets` below.
-const SET_BUDGETS = { defineTool: 28, trace: 9, matcher: 39, invariants: 46, store: 24, yaml: 24 };
+const SET_BUDGETS = { defineTool: 29, trace: 9, matcher: 39, invariants: 46, store: 24, yaml: 24 };
 const entries = [
   "index.js",
   "testing/index.js",

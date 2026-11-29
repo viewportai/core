@@ -18,7 +18,8 @@ _KEYS: Any = json.loads((_ROOT / "keys.json").read_text())
 
 @pytest.mark.parametrize("case", _MASK["cases"], ids=[c["name"] for c in _MASK["cases"]])
 def test_mask_vectors(case: dict[str, Any]) -> None:
-    assert mask_secrets(case["schema"], case["value"], _MASK["key"].encode()) == case["expect"]
+    got = mask_secrets(case["schema"], case["value"], _MASK["key"].encode(), rejected=case.get("rejected") is True)
+    assert got == case["expect"]
 
 
 def test_no_secret_returns_the_value_itself() -> None:

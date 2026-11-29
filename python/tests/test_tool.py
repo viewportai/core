@@ -112,7 +112,11 @@ class TestDecorator:
             "limit": {"type": "integer", "default": 3},
         }
         assert await find.execute({"order_id": "A"}, ToolContext(call_id="c1")) == "A:3:c1"
-        assert assert_type(await find("B", ToolContext(), limit=1), str) == "B:1:None"
+        # Inside a running loop a plain def tool refuses a direct call: its middleware belongs to this loop.
+        with pytest.raises(ViewportError) as err:
+            find("B", ToolContext(), limit=1)
+        assert err.value.code == "core.tool_sync_in_loop"
+        assert "await lookup.execute(" in err.value.message
 
     async def test_positional_only_and_optional_context(self) -> None:
         @tool
@@ -130,9 +134,17 @@ class TestDecorator:
             @tool
             def bad(*xs: int) -> None: ...
 
-    async def test_wrong_signature_call_is_a_type_error(self) -> None:
+    async def test_a_missing_or_unknown_argument_is_recorded_as_invalid(self) -> None:
+        async with trace() as t:
+            with pytest.raises(SpecError):
+                await issue_refund("A-1")  # type: ignore[call-arg]  # pyright: ignore[reportCallIssue]
+            with pytest.raises(SpecError):
+                await issue_refund("A-1", 1.0, note="x")  # type: ignore[call-arg]  # pyright: ignore[reportCallIssue]
+        assert [c.error.type for c in t.trajectory.tool_calls() if c.error] == ["core.tool_args_invalid"] * 2
+
+    async def test_arguments_that_cannot_be_lined_up_are_a_type_error(self) -> None:
         with pytest.raises(TypeError):
-            await issue_refund("A-1")  # type: ignore[call-arg]  # pyright: ignore[reportCallIssue]
+            await issue_refund("A-1", 1.0, 2, 3)  # type: ignore[call-arg]  # pyright: ignore[reportCallIssue]
 
 
 class TestToolClass:
