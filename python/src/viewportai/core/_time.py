@@ -71,14 +71,19 @@ class _SystemClock:
     catches up. A monotonic counter alone drifts behind wall time across system sleep (macOS does not advance
     ``perf_counter`` while asleep), so it only measures the time between readings, and waits."""
 
-    __slots__ = ("_last", "_monotonic", "_wall")
+    __slots__ = ("_last", "_lock", "_monotonic", "_wall")
 
     def __init__(self, wall: Callable[[], float] = _wall_ms, monotonic: Callable[[], float] = _monotonic_ms) -> None:
         self._wall = wall
         self._monotonic = monotonic
         self._last: tuple[float, float] | None = None
+        self._lock = threading.Lock()  # never backwards across threads too
 
     def now(self) -> float:
+        with self._lock:
+            return self._now()
+
+    def _now(self) -> float:
         wall, mono = self._wall(), self._monotonic()
         if self._last is None:
             out = wall

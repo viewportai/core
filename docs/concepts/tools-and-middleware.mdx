@@ -25,27 +25,29 @@ Notes:
 - In TypeScript, `input_schema` may be a JSON Schema written inline (arguments are typed from it) or a Standard
   Schema such as zod (arguments are validated, and transformed, by it).
 - Arguments are validated once, before any middleware runs, on a copy the caller can no longer change (frozen in
-  TypeScript), so a gate that awaits a human approval approves exactly what the tool then runs with and what the
-  trajectory records. The copy accepts JSON only: NaN, Infinity, class instances, Maps and Dates are
-  `core.tool_args_invalid` (a Python `@tool` called directly with non-JSON values such as a `datetime` validates a
-  deep copy instead). Args a middleware substitutes through `next(args)` are validated again before the tool body
-  runs, unless they are canonically equal (JCS) to the args this call already validated (a gate re-reading its stored
-  grant), so a transforming validator runs once per call; the trajectory records the args the call arrived with. Python's trajectory keeps its own copy, so a tool
-  that mutates its args does not rewrite the record.
+  TypeScript, Standard Schema output included; read-only dicts and lists in Python, and a pydantic model instance is
+  validated again from a copy of its fields), so a gate that awaits a human approval approves exactly what the tool then
+  runs with and what the trajectory records. The copy accepts JSON only: NaN, Infinity, class instances, Maps and Dates
+  are `core.tool_args_invalid` (a Python `@tool` called directly with non-JSON values such as a `datetime` validates a
+  deep copy instead). Args a middleware substitutes through `next(args)` are validated again before the tool body runs,
+  unless they are canonically equal (JCS) to the args this call already validated (a gate re-reading its stored grant),
+  so a transforming validator runs once per call; the trajectory records the args the call arrived with. Python's
+  trajectory keeps its own copy, so a tool that mutates its args does not rewrite the record.
 - A JSON Schema `input_schema` (either language) is checked by core's own interpreter, the one behind the
   `json_schema` operator. Your own schema is compiled when the tool is defined, and one core cannot run (an unknown
-  keyword, a bad `$ref`) raises `core.tool_schema_invalid` right there. A foreign tool's schema that core cannot
-  run (an MCP tool using `unevaluatedProperties`) still wraps: its args get the JSON check and the copy, and its own
-  server validates the rest.
+  keyword, a bad `$ref`) raises `core.tool_schema_invalid` right there. In TypeScript, a foreign tool's schema that
+  core cannot run (an MCP tool using `unevaluatedProperties`) still wraps through `wrapTool`: its args get the JSON
+  check and the copy, are masked as unvalidated, and its own server validates the rest. Python has no such fallback
+  yet: `Tool(...)` raises `core.tool_schema_invalid` for that schema.
 - A tool that turns bad arguments into a readable result itself (Context's `load_skill` answers `not_found` with a
   hint) opts out with `validate: false` (TS `defineTool`) / `validate=False` (Python `Tool(...)`, JSON Schema only).
   Its arguments are still copied and recorded, and later `wrapTool` calls keep the opt-out.
 - A secret argument is declared with `writeOnly: true` in the input schema (pydantic's `SecretStr` and `SecretBytes`
-  emit it). Middleware, gate digests and the tool get the real value; every recorded `tool_call` event holds
-  `[redacted hmac:<first 12 hex of HMAC-SHA256(tenant key, value)>]` instead, the same marker HITL shows approvers.
-  Set the master key with `VIEWPORT_REDACT_KEY`, for example the output of `openssl rand -hex 32` as it is (64 hex
-  digits are read as hex, canonical base64 of 32 bytes or more as base64, `hex:` and `base64:` prefixes are explicit,
-  anything else is text of at least 32 bytes; default a random key per process): each tenant's key is HMAC-SHA256(master, `viewport.redact:` +
+  emit it). Middleware, gate digests and the tool get the real value; every recorded `tool_call` event holds `[redacted
+  hmac:<first 12 hex of HMAC-SHA256(tenant key, value)>]` instead, the same marker HITL shows approvers. Set the master
+  key with `VIEWPORT_REDACT_KEY`, for example the output of `openssl rand -hex 32` as it is (64 hex digits are read as
+  hex, canonical base64 of 32 bytes or more as base64, `hex:` and `base64:` prefixes are explicit, anything else is text
+  of at least 32 bytes; default a random key per process): each tenant's key is HMAC-SHA256(master, `viewport.redact:` +
   (`t:` + tenant, or `none`)). `decodeRedactKey`, `deriveRedactKey` and `redactionMarker` (`decode_redact_key`,
   `derive_redact_key`, `redaction_marker` in Python) are what HITL uses too.
 - `withToolServer(server, fn)` (Python `with tool_server(server):`) answers tool calls instead of running the tools,

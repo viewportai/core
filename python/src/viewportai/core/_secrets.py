@@ -245,10 +245,11 @@ def mask_secrets(schema: object, value: object, key: bytes | str, *, rejected: b
     marker. ``key`` is the tenant's key (``derive_redact_key``). Returns ``value`` itself when nothing is secret.
 
     Any ``Mapping`` is walked as an object and any ``Sequence`` other than text as an array; a value of any other
-    non-JSON type under a secret-bearing schema becomes one marker. ``rejected=True`` is for arguments that failed
-    validation, where the value may not have the schema's shape at all: then every value no subschema covers (an
-    unknown key such as ``cardToken`` beside ``card_token``, an item past the tuple) and every value of the wrong type
-    for its schema (a JSON string where an object belongs) is masked too."""
+    non-JSON type under a secret-bearing schema becomes one marker. With any ``writeOnly`` in the schema, every value
+    no subschema covers (an undeclared key such as ``cardToken`` beside ``card_token``, an item past the tuple) is
+    masked on every call. ``rejected=True`` is for arguments that failed validation, where the value may not have the
+    schema's shape at all: then every value of the wrong type for its schema (a JSON string where an object belongs)
+    is masked too."""
     if not isinstance(schema, Mapping) or '"writeOnly":true' not in json.dumps(schema, separators=(",", ":")):
         return value
     root = cast("Mapping[str, Any]", schema)
@@ -299,7 +300,9 @@ def mask_secrets(schema: object, value: object, key: bytes | str, *, rejected: b
     def walk(nodes: Sequence[object], v: object, depth: int) -> Step:
         v = _container(v)
         if not nodes:
-            return marker(v) if rejected else v
+            # No subschema covers this value (an undeclared key, an item past the tuple): with secrets in the schema
+            # it may be one under another name, so it is masked on every call.
+            return marker(v)
         try:
             if depth > _MAX_DEPTH:
                 raise _Unsure
@@ -359,3 +362,74 @@ def mask_secrets(schema: object, value: object, key: bytes | str, *, rejected: b
     if _count(root, False) > _count(root, True):
         return marker(value)
     return run(walk([root], value, 0))
+
+
+def _is_secret_object(v: object) -> bool:
+    return hasattr(type(v), "get_secret_value") and callable(getattr(v, "get_secret_value", None))
+
+
+def secret_positions(value: object) -> list[tuple[str | int, ...]]:
+    """Internal to core: the paths of every pydantic secret object (``SecretStr``, ``SecretBytes``, ``Secret[T]``)
+    inside plain dicts, lists and tuples, so a secret passed where the schema declares none (``dict[str, Any]``) is
+    still recorded as a marker. At most 256 levels deep."""
+    found: list[tuple[str | int, ...]] = []
+
+    def walk(v: object, at: tuple[str | int, ...]) -> None:
+        if _is_secret_object(v):
+            found.append(at)
+        elif len(at) <= _MAX_DEPTH and isinstance(v, Mapping):
+            for k, x in cast("Mapping[object, object]", v).items():
+                walk(x, (*at, str(k)))
+        elif len(at) <= _MAX_DEPTH and isinstance(v, (list, tuple)):
+            for i, x in enumerate(cast("Sequence[object]", v)):
+                walk(x, (*at, i))
+
+    walk(value, ())
+    return found
+
+
+def mark_positions(
+    masked: object, original: object, positions: list[tuple[str | int, ...]], key: bytes | str
+) -> object:
+    """Internal to core: ``masked`` (a fresh structure, changed in place) with each position that held a secret object
+    in ``original`` replaced by its marker, where that position still exists."""
+    for at in positions:
+        if not at:
+            return _secret_marker(_at(original, at), key)
+        parent: object = masked
+        for seg in at[:-1]:
+            parent = _child(parent, seg)
+        last = at[-1]
+        if isinstance(parent, dict) and last in parent:
+            cast("dict[object, object]", parent)[last] = _secret_marker(_at(original, at), key)
+        elif isinstance(parent, list) and isinstance(last, int) and 0 <= last < len(cast("list[object]", parent)):
+            cast("list[object]", parent)[last] = _secret_marker(_at(original, at), key)
+    return masked
+
+
+def _child(v: object, seg: str | int) -> object:
+    if isinstance(v, dict):
+        return cast("dict[object, object]", v).get(seg)
+    if isinstance(v, list) and isinstance(seg, int) and 0 <= seg < len(cast("list[object]", v)):
+        return cast("list[object]", v)[seg]
+    return None
+
+
+def _at(value: object, at: tuple[str | int, ...]) -> object:
+    v: object = value
+    for seg in at:
+        if isinstance(v, Mapping):
+            v = {str(k): x for k, x in cast("Mapping[object, object]", v).items()}.get(str(seg))
+        elif isinstance(v, (list, tuple)) and isinstance(seg, int):
+            items: Sequence[object] = cast("Sequence[object]", v)
+            v = items[seg]
+    return v  # pyright: ignore[reportUnknownVariableType]  # narrowed by the isinstance checks above
+
+
+def _secret_marker(secret: object, key: bytes | str) -> str:
+    try:
+        raw: object = getattr(secret, "get_secret_value")()  # noqa: B009 - a duck-typed pydantic secret
+        text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
+        return redaction_marker(text, key)
+    except Exception:
+        return redaction_marker(_NON_JSON, key)

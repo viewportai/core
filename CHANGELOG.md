@@ -35,25 +35,29 @@ The first version of both packages. Not on npm or PyPI yet; install from source.
   refines readings and runs waits, so timestamps stay right across system sleep.
 - Tools and middlewares with built-in recording, the ambient event sink, spans and `trace()`. A Python `@tool` on a
   plain `def` returns its value when called on the main thread with no event loop running, and raises
-  `core.tool_sync_in_loop` inside a running loop or from a worker thread (use `await tool.execute(...)` on the loop
-  that owns the middleware). Arguments are validated once, on a copy, before any middleware runs, and are read-only
-  from then on in both languages (frozen in TypeScript, read-only dicts and lists in Python), so what a gate approved
-  is what the tool runs. A tool that calls itself records every call. A Python call with a missing or unknown keyword
-  is recorded and refused as `core.tool_args_invalid`, as in TypeScript.
+  `core.tool_sync_in_loop` inside a running loop or from a worker thread (use `await tool.execute(...)` on the loop that
+  owns the middleware); inside another tool's body it runs in place, so sync tools can call sync tools and themselves. A
+  pydantic model instance passed as arguments is validated again from a copy of its fields. Arguments are validated
+  once, on a copy, before any middleware runs, and are read-only from then on in both languages (frozen in TypeScript,
+  read-only dicts and lists in Python), so what a gate approved is what the tool runs. A tool that calls itself records
+  every call. A Python call with a missing or unknown keyword is recorded and refused as `core.tool_args_invalid`, as in
+  TypeScript.
 - Secret tool arguments: a value marked `writeOnly` (every pydantic secret type, `Secret[T]` included) reaches
   middleware and the tool with its real value, while every recorded `tool_call` event holds `[redacted hmac:<12 hex>]`.
-  Masking fails closed: `writeOnly` beside a `$ref`, every applicator (pattern properties, `if` / `then` / `else`,
-  `dependentSchemas`, `contains`, `not`), any local `$ref` (`#`, deep and escaped pointers) count, and a schema that
-  cannot be fully analyzed, or a value nested past 256 levels, masks the part it cannot see, or the whole argument. On a
-  rejected call, every value no subschema covers (an unknown key such as `cardToken`) and every value of the wrong type
-  for its schema (a JSON string where an object belongs) is masked too. Python's `mask_secrets` walks any Mapping and
-  any non-text Sequence, and masks any other non-JSON value. Masking reads the validator's own schema (a middleware
-  replacing `input_schema` cannot switch it off; pydantic arguments are masked under every alias), treats calls that
-  were never fully validated (`validate: false`, a foreign schema core cannot run) as rejected, and gives a value with
-  no JSON form (NaN, a bigint) a marker instead of throwing. One master key for every package, `VIEWPORT_REDACT_KEY`
-  (`openssl rand -hex 32` as pasted works; random per process by default), and one per-tenant derivation:
-  `decodeRedactKey`, `deriveRedactKey`, `redactionMarker`, `maskSecrets`, `redactionKey`, error code
-  `core.redact_key_invalid`.
+  With any `writeOnly` in the schema, a value no subschema covers (an undeclared key such as `cardToken` beside
+  `card_token`) is masked on every call, and in Python a secret object passed where the schema declares none (`dict[str,
+  Any]`) is masked at its position. Masking fails closed: `writeOnly` beside a `$ref`, every applicator (pattern
+  properties, `if` / `then` / `else`, `dependentSchemas`, `contains`, `not`), any local `$ref` (`#`, deep and escaped
+  pointers) count, and a schema that cannot be fully analyzed, or a value nested past 256 levels, masks the part it
+  cannot see, or the whole argument. On a rejected call, every value no subschema covers (an unknown key such as
+  `cardToken`) and every value of the wrong type for its schema (a JSON string where an object belongs) is masked too.
+  Python's `mask_secrets` walks any Mapping and any non-text Sequence, and masks any other non-JSON value. Masking reads
+  the validator's own schema (a middleware replacing `input_schema` cannot switch it off; pydantic arguments are masked
+  under every alias), treats calls that were never fully validated (`validate: false`, a foreign schema core cannot run)
+  as rejected, and gives a value with no JSON form (NaN, a bigint) a marker instead of throwing. One master key for
+  every package, `VIEWPORT_REDACT_KEY` (`openssl rand -hex 32` as pasted works; random per process by default), and one
+  per-tenant derivation: `decodeRedactKey`, `deriveRedactKey`, `redactionMarker`, `maskSecrets`, `redactionKey`, error
+  code `core.redact_key_invalid`.
 - Tool servers: `withToolServer` / `tool_server` answer tool calls inside the recording span and every middleware
   (Evals replay). Served calls carry `viewport.tool.served`, errors are recorded verbatim, and the first use outside
   a test runner warns once. A server answers exactly `{ result }` or `{ error: { type, message } }`, or `undefined` /
@@ -73,6 +77,11 @@ Object key order (JavaScript lists integer-like keys first), RE2 compile error w
 syntax errors and treat U+2028 and U+0085 in plain scalars, and values nested past about 1,000 levels (`unknown` in
 Python, sometimes decided in TypeScript). Status, codes, paths and positions agree. See DESIGN.md, "Decision log".
 
+Tool servers: when a middleware substitutes arguments through `next(args)`, Python's tool server receives them as
+passed (a plain, mutable dict, not normalized), while TypeScript's receives the parsed, frozen copy. Foreign
+schemas: TypeScript's `wrapTool` accepts a schema core cannot compile and masks its calls as unvalidated; Python's
+`Tool(...)` refuses it.
+
 Integer arguments: a TypeScript tool whose input schema says `type: integer` accepts `1.0` (JSON has one number
 type), while a Python `@tool` with an `int` parameter refuses it (pydantic's strict integers). The same payload can
 be valid in one language and invalid in the other; send integers without a fraction.
@@ -91,14 +100,20 @@ be valid in one language and invalid in the other; send integers without a fract
   call made while a sink is active raises `TypeError` and records nothing. Use plain dicts in schemas.
 - Arguments a middleware substitutes through `next(args)` are validated and run, but the trajectory keeps the
   arguments the call was made with.
-- A `computed_field` on a pydantic argument model that derives from a secret is not marked `writeOnly`, so its
-  value is recorded. Do not derive computed fields from secrets in argument models.
+- A `computed_field` or a `@model_serializer` on a pydantic argument model that derives or reshapes a secret is not
+  marked `writeOnly`, so the derived value is recorded. Do not derive or reshape secrets in argument models.
+- Python callers can pass dict keys that are not strings; they reach the recorded `args`, and `stable_json` on such
+  a trajectory raises. Use string keys.
+- A retry middleware that calls the recorded tool again from inside the call runs the inner gates on the
+  arguments it passes, unvalidated, and the second attempt is not recorded as its own event. Retry outside the
+  recorded tool, or around `execute`.
 
 ### Planned for 0.2
 
 - Draft-07 tuples in foreign tools: when a schema has both `prefixItems` and an array `items`, mask every position
   either reading would mark (today a draft-07 reading of `items` as the tuple is not masked).
-- Python YAML speed: a 2 MB flow sequence parses in about 4.6 s in Python against 0.5 s in TypeScript. Linear, not
-  an attack, but a per-document CPU cost for untrusted input.
+- Python YAML speed: parsing is linear but slow in Python. The worst case measured is a 2 MB block sequence of
+  maps: 11 to 15 s in Python against 1.6 s in TypeScript (a flow sequence: about 10 s against 1.1 s), on a loaded
+  machine. Cap the size of untrusted documents below the 2 MB limit where that CPU cost matters.
 - An opt-in Windows mode for path globs. Today a backslash is literal text, so `/tmp/**` passes `/tmp/..\..\etc`;
   tools that run on Windows must normalize separators before matching.

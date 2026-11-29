@@ -166,9 +166,10 @@ function countWriteOnly(node: unknown, known: boolean, depth = 0): number {
  * that could not be analyzed, or the whole value, becomes one marker. `key` is the tenant's key
  * (`deriveRedactKey`). Returns `value` itself when nothing is secret.
  *
- * `rejected: true` is for arguments that failed validation, where the value may not have the schema's shape at all:
- * then every value no subschema covers (an unknown key such as `cardToken` beside `card_token`, an item past the
- * tuple) and every value of the wrong type for its schema (a JSON string where an object belongs) is masked too.
+ * With any `writeOnly` in the schema, every value no subschema covers (an undeclared key such as `cardToken` beside
+ * `card_token`, an item past the tuple) is masked on every call. `rejected: true` is for arguments that failed
+ * validation, where the value may not have the schema's shape at all: then every value of the wrong type for its
+ * schema (a JSON string where an object belongs) is masked too.
  */
 export function maskSecrets(schema: unknown, value: unknown, key: Uint8Array | string, options: { rejected?: boolean } = {}): unknown {
   const rejected = options.rejected === true;
@@ -209,7 +210,9 @@ export function maskSecrets(schema: unknown, value: unknown, key: Uint8Array | s
   };
   const walk = (nodes: unknown[], v: unknown, depth: number): unknown => {
     if (v === undefined) return v;
-    if (nodes.length === 0) return rejected ? marker(v) : v;
+    // No subschema covers this value (an undeclared key, an item past the tuple): with secrets in the schema it may
+    // be one under another name, so it is masked on every call.
+    if (nodes.length === 0) return marker(v);
     let all: Schema[];
     try {
       if (depth > MAX_DEPTH) throw new Unsure();

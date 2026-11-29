@@ -50,7 +50,7 @@ from ._generated import ToolCallEvent, ToolDescriptor
 from ._json import format_number, format_value, reveal_secrets, to_json_value
 from ._jsonschema import compile_json_schema
 from ._path import PathSegment, format_path
-from ._secrets import derive_redact_key, mask_secrets, redaction_key
+from ._secrets import derive_redact_key, mark_positions, mask_secrets, redaction_key, secret_positions
 from ._sink import InScope, SinkLike, current_scope, deliver, deliver_final, resolve_sink
 from ._time import DEFAULT_IDS, SYSTEM_CLOCK, iso_timestamp, round_ms
 from ._trajectory import to_error_info
@@ -397,8 +397,17 @@ async def _record(tool: Tool[Any], args: object, context: ToolContext | None) ->
     # Masking reads the validator's own schemas, so a middleware replacing input_schema never switches it off. Not
     # validated yet, the args may not have the schema's shape: anything the schema does not cover is masked.
     checker = tool._validate if isinstance(tool._validate, _Validate) else None
-    data["args"] = mask_secrets(
-        checker.schema if checker else tool.input_schema, to_json_value(args), redact, rejected=True
+    # A secret object passed where the schema declares none (``dict[str, Any]``) is still recorded as a marker.
+    hidden = secret_positions(args)
+    try:
+        raw = to_json_value(args)
+    except Exception:
+        raw, hidden = _UNREADABLE, []
+    data["args"] = mark_positions(
+        mask_secrets(checker.schema if checker else tool.input_schema, raw, redact, rejected=True),
+        args,
+        hidden,
+        redact,
     )
     event = ToolCallEvent.model_validate(data)
     deliver(sinks, event, start=True)
@@ -407,13 +416,14 @@ async def _record(tool: Tool[Any], args: object, context: ToolContext | None) ->
     try:
         # Arguments are validated before any middleware runs, so a gate sees exactly what the tool will get. The
         # trajectory keeps its own copy, so nothing the tool does to its arguments rewrites the audit trail.
+        args_in = args
         args = _validated(tool, args)
         masked = (
             mask_secrets(checker.out_schema, args, redact, rejected=not checker.checked)
             if checker
             else mask_secrets(tool.input_schema, args, redact, rejected=True)
         )
-        event = event.model_copy(update={"args": copy.deepcopy(masked)})
+        event = event.model_copy(update={"args": mark_positions(copy.deepcopy(masked), args_in, hidden, redact)})
         with InScope(replace(scope, sinks=sinks, parent_id=event.id, recording=tool._identity, served=served)):
             result = await tool._run(args, context)
     except BaseException as err:
@@ -436,6 +446,7 @@ ToolServer: TypeAlias = Callable[[dict[str, Any]], object]
 ``{"error": {"type", "message"}}`` (recorded verbatim) or ``None`` to run the tool; may be async."""
 
 _NOT_SERVED: Final = object()
+_UNREADABLE: Final = "[unreadable arguments]"
 _warned_server = False
 
 
@@ -559,16 +570,38 @@ class _own_body:
     """The tool's own body runs outside this call's recording and validation, so a tool that calls itself records
     every call."""
 
-    __slots__ = ("_mark", "_scope")
+    __slots__ = ("_body", "_mark", "_scope")
 
     def __enter__(self) -> None:
         self._mark = _CALL.set(None)
+        self._body = _IN_BODY.set(True)
         self._scope = InScope(replace(current_scope(), recording=None))
         self._scope.__enter__()
 
     def __exit__(self, *exc: object) -> None:
         self._scope.__exit__(*exc)
+        _IN_BODY.reset(self._body)
         _CALL.reset(self._mark)
+
+
+_IN_BODY: ContextVar[bool] = ContextVar("viewportai_tool_body", default=False)
+"""True while a tool's own body runs, so a plain-def tool it calls runs synchronously in place."""
+
+
+def _drive(name: str, step: Coroutine[Any, Any, Any]) -> Any:  # noqa: ANN401 - the tool's result
+    """Run a nested sync tool call to completion in place, inside the calling tool's body. The pipeline of a sync tool
+    with sync middleware never suspends; one that does (a middleware awaiting an approval) cannot finish from sync
+    code, so it is refused instead of blocking."""
+    try:
+        step.send(None)
+    except StopIteration as done:
+        return done.value
+    step.close()
+    message = (
+        f"{name} was called from inside another tool's body, and its middleware waits on the event loop; "
+        f"make the calling tool async and use `await {name}.execute({{...}})`"
+    )
+    raise ViewportError("core.tool_sync_in_loop", message)
 
 
 def _runner(name: str, execute: Callable[..., Any], parse: Callable[[object], object] | None) -> _Runner:
@@ -688,10 +721,34 @@ def _has_non_finite(v: object, depth: int = 0) -> bool:
     return False
 
 
+def _instance_args(name: str, model: type[BaseModel], instance: BaseModel) -> BaseModel:
+    """A model instance passed as arguments, validated again from a deep copy of its fields: the caller keeps the
+    instance and could change it while a gate awaits an approval, and ``model_construct`` skips every constraint."""
+    try:
+        fields = copy.deepcopy(instance.model_dump(mode="python", by_alias=False, round_trip=True))
+    except Exception as err:
+        raise SpecError(
+            [SpecIssue(path="", code="tool_args_invalid", message=f"arguments cannot be read: {type(err).__name__}")],
+            code="core.tool_args_invalid",
+            subject=f"{name} arguments",
+        ) from err
+    try:
+        return model.model_validate(fields, strict=True, by_name=True, by_alias=False)
+    except ValidationError as err:
+        raise _args_error(name, err) from err
+    except TypeError as err:  # pydantic older than 2.11 cannot validate by field name: pass a dict instead
+        message = "pass the arguments as a dict, not a model instance (this pydantic cannot re-validate one)"
+        raise SpecError(
+            [SpecIssue(path="", code="tool_args_invalid", message=message)],
+            code="core.tool_args_invalid",
+            subject=f"{name} arguments",
+        ) from err
+
+
 def _model_parser(name: str, model: type[BaseModel]) -> Callable[[object], object]:
     def parse(args: object) -> object:
         if isinstance(args, model):
-            return args
+            return _instance_args(name, model, args)  # never taken by reference: validated again from a copy
         try:
             # Strict JSON semantics: "false" is not a boolean and "42" is not a number, exactly as a JSON Schema
             # validator sees them, so what a policy matched is what the tool runs with. Values that are not JSON
@@ -894,6 +951,9 @@ class SyncFunctionTool(FunctionTool[P, R_co]):
 
     def __call__(self, *args: P.args, **kwargs: P.kwargs) -> R_co:  # type: ignore[override]  # pyright: ignore[reportIncompatibleMethodOverride]
         """Call the tool like the function from sync code: validated, recorded, and its value returned."""
+        if _IN_BODY.get():  # a tool body calling this tool (itself, too): run it here, synchronously
+            data, context = self._bind(args, kwargs)
+            return cast("R_co", _drive(self.name, self.execute(data, context)))
         try:
             asyncio.get_running_loop()
             where = "inside a running event loop"

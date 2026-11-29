@@ -147,6 +147,17 @@ function jsonArgs(name: string, v: unknown): unknown {
 }
 
 /**
+ * A deep copy with every plain object and array frozen. A validator's output may hold values JSON cannot (a Date
+ * from a transform); those are kept by reference, everything around them is copied and frozen.
+ */
+function frozenCopy(v: unknown, depth = 0): unknown {
+  if (depth > 256 || typeof v !== "object" || v === null) return v;
+  if (Array.isArray(v)) return Object.freeze(v.map((x) => frozenCopy(x, depth + 1)));
+  if (!isPlainObject(v)) return v;
+  return Object.freeze(Object.fromEntries(Object.entries(v).map(([k, x]) => [k, frozenCopy(x, depth + 1)])));
+}
+
+/**
  * Validate arguments with core's JSON Schema interpreter: the same answers and messages as Python. `own` is the
  * caller's schema (`defineTool`): one core cannot run throws now. A foreign tool's schema core cannot run (an MCP
  * tool using `unevaluatedProperties`) still gets the JSON check and the copy; its own server validates the rest.
@@ -326,8 +337,10 @@ export function defineTool<const S extends JsonSchemaObject | StandardJsonSchema
                   name,
                   r.issues.map((i) => ({ path: formatPath((i.path ?? []).map(segment)), code: "tool_args_invalid", message: i.message })),
                 );
-              if (typeof r.value === "object" && r.value !== null) VALIDATED.add(r.value);
-              return r.value;
+              // A frozen copy: no middleware, tool server or tool body can change what was approved and recorded.
+              const out = frozenCopy(r.value);
+              if (typeof out === "object" && out !== null) VALIDATED.add(out);
+              return out;
             },
             schema,
             true,

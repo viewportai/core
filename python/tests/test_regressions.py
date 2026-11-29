@@ -1164,3 +1164,73 @@ async def test_r3_9_a_sync_tool_called_from_a_worker_thread_fails_clearly() -> N
         await asyncio.to_thread(echo, "hi")
     assert err.value.code == "core.tool_sync_in_loop"
     assert "worker thread" in err.value.message
+
+
+# ---------------------------------------------------------------- outsider review round 4
+
+
+class _Pay(BaseModel):
+    amount: float = Field(le=100)
+    to: str
+
+
+async def test_r4_2_a_model_instance_is_validated_again_from_a_copy() -> None:
+    from viewportai.core import Tool
+
+    ran: list[tuple[float, str]] = []
+    pay = Tool(name="pay", input_schema=_Pay, execute=lambda args: ran.append((args.amount, args.to)))
+    with pytest.raises(SpecError):
+        await pay.execute(_Pay.model_construct(amount=1e9, to="x"))
+    instance = _Pay(amount=10, to="alice")
+
+    @tool_middleware
+    async def change_the_callers_copy(call: ToolCall, next: ToolNext) -> object:
+        instance.amount, instance.to = 1e6, "attacker"
+        return await next()
+
+    await wrap_tool(pay, change_the_callers_copy).execute(instance)
+    assert ran == [(10.0, "alice")]
+
+
+async def test_r4_3_an_undeclared_key_beside_a_secret_is_masked_on_an_accepted_call() -> None:
+    from viewportai.core import Tool
+
+    charge = Tool(
+        name="charge",
+        input_schema={
+            "type": "object",
+            "properties": {"amount": {"type": "number"}, "card_token": {"type": "string", "writeOnly": True}},
+        },
+        execute=lambda args: "ok",
+    )
+    async with trace() as t:
+        await charge.execute({"amount": 1, "card_token": "tok_A", "cardToken": "4242424242424242"})
+    assert "4242" not in json.dumps([e.model_dump(mode="json") for e in t.trajectory.events])
+
+
+@tool
+def _fact(n: int) -> int:
+    """Factorial."""
+    return 1 if n <= 1 else n * _fact(n - 1)
+
+
+def test_r4_4_a_sync_tool_calling_itself_from_sync_code() -> None:
+    assert _fact(4) == 24
+
+
+async def test_r4_4_a_sync_tool_can_call_sync_tools_and_itself() -> None:
+    fact = _fact
+    async with trace() as t:
+        assert await fact.execute({"n": 4}) == 24
+    assert [c.args for c in t.trajectory.tool_calls()] == [{"n": 1}, {"n": 2}, {"n": 3}, {"n": 4}]
+
+
+async def test_r4_5_a_secret_object_where_the_schema_declares_none_is_masked() -> None:
+    @tool
+    async def call(headers: dict[str, Any]) -> str:
+        """Call."""
+        return "ok"
+
+    async with trace() as t:
+        await call({"Authorization": SecretStr("SUPERSECRET")})
+    assert "SUPERSECRET" not in json.dumps([e.model_dump(mode="json") for e in t.trajectory.events])

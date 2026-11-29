@@ -36,3 +36,7 @@ Out of scope by design: what your own judges, sinks and middlewares do with the 
 Known behavior: the durable store writes a segment's `input` and `output` (what the operator passes to
 `durableTrace` / `durable_trace`) as given, so a pydantic secret there is stored with its real value, while event
 results hold `**********`. Redact those values with the store's `redact` hook before they are written.
+
+Known behavior: validation errors name rejected keys verbatim (`SUPERSECRET: unknown key`), also when a schema marks
+key names secret through `propertyNames`. Do not put secrets in key names. YAML parsing is linear in size but slow
+in Python (a 2 MB document can take over 10 s); bound the size of untrusted YAML where CPU time matters.

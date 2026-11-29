@@ -228,3 +228,35 @@ def test_system_clock_keeps_wall_time_across_a_system_sleep() -> None:
     wall[0] -= 60_000  # a wall step back never moves the reading back
     mono[0] += 7
     assert clock.now() == 3_601_008
+
+
+def test_system_clock_never_goes_backwards_across_threads() -> None:
+    import threading
+
+    from viewportai.core._time import _SystemClock  # pyright: ignore[reportPrivateUsage]
+
+    paused = threading.Event()
+    resume = threading.Event()
+    walls = iter([1_000.0, 1_001.0])
+
+    def wall() -> float:
+        value = next(walls)
+        if value == 1_000.0:  # the first reader stops halfway through now()
+            paused.set()
+            resume.wait(2)
+        return value
+
+    clock = _SystemClock(wall, lambda: 0.0)
+    out: dict[str, float] = {}
+    first = threading.Thread(target=lambda: out.__setitem__("first", clock.now()))
+    first.start()
+    paused.wait(2)
+    second = threading.Thread(target=lambda: out.__setitem__("second", clock.now()))
+    second.start()
+    second.join(0.2)
+    waited = second.is_alive()  # readings are serialized: the second waits while the first is inside now()
+    resume.set()
+    first.join(2)
+    second.join(2)
+    assert waited
+    assert out["second"] >= out["first"]
