@@ -145,11 +145,19 @@ What each line shows:
 
 ## Install
 
-Packages are not on npm/PyPI yet; install from source. Building from source needs Node 22.18 or later with
-corepack (the build tooling requires it, and older Node ships a corepack that cannot verify current pnpm releases; the
-built package itself runs on Node 22.3+), Python 3.11+ and [uv](https://docs.astral.sh/uv/), which downloads a suitable
-Python if yours is older. On Node 25 and later, corepack is no longer bundled: run `npm install -g corepack` (or
-`npm install -g pnpm`; `make` uses whichever it finds) first.
+```sh
+npm install @viewportai/core        # or: pnpm add @viewportai/core
+pip install viewport-core           # or: uv add viewport-core
+```
+
+The TypeScript package needs Node 22.3 or later. The Python package needs Python 3.11 or later.
+
+### From source
+
+To run the examples below or work on core itself, clone the repo. Building from source needs Node 22.18 or later with
+corepack (the build tooling requires it, and older Node ships a corepack that cannot verify current pnpm releases),
+Python 3.11+ and [uv](https://docs.astral.sh/uv/). On Node 25 and later, corepack is no longer bundled: run
+`npm install -g corepack` (or `npm install -g pnpm`; `make` uses whichever it finds) first.
 
 ```sh
 git clone https://github.com/viewportai/core.git
@@ -158,11 +166,9 @@ cd core && make setup dist
 
 pnpm may print "Ignored build scripts: esbuild"; that is expected and needs no action.
 
-Registry packages are not published yet; until they are, this from-source build is the only supported install.
-
 ## Getting started in 5 minutes
 
-From `core/` (where the install block leaves you), with no API keys:
+From a source clone (`core/`, where the block above leaves you), with no API keys:
 
 ```sh
 node --experimental-strip-types examples/ts/runtime-tour/main.ts

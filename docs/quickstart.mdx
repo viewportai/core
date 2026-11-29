@@ -3,17 +3,23 @@ title: Quickstart
 description: Record a tool call into a trajectory and assert on it, in Python and TypeScript.
 ---
 
-The packages are not on npm or PyPI yet, so install from source. You need Node 22.18 or later with corepack (on
+Install the package for your language:
+
+```sh
+npm install @viewportai/core        # Node 22.3 or later
+pip install viewport-core           # Python 3.11 or later
+```
+
+To run the examples below from a clone, install from source. You need Node 22.18 or later with corepack (on
 Node 25 and later, install corepack first with `npm install -g corepack`, or pnpm with `npm install -g pnpm`), Python
-3.11 or later, and
-[uv](https://docs.astral.sh/uv/):
+3.11 or later, and [uv](https://docs.astral.sh/uv/):
 
 ```sh
 git clone https://github.com/viewportai/core.git
 cd core && make setup dist
 ```
 
-Then run the examples below from `core/` with `node --experimental-strip-types examples/ts/quickstart/main.ts` and
+Then run the examples from `core/` with `node --experimental-strip-types examples/ts/quickstart/main.ts` and
 `uv run --project python python examples/python/quickstart/main.py`.
 
 Define a tool, call it inside `trace()`, and match the recorded call:
