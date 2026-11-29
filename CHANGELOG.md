@@ -33,6 +33,12 @@ The first version of both packages. Not on npm or PyPI yet; install from source.
 - Ids (`<prefix>_<ulid>`), injectable clocks, `stableJson`, canonical JSON and RFC 8785 JCS digests.
   The system clock reads wall time (`Date.now()`, `time.time()`) and never goes backwards; the monotonic clock only
   refines readings and runs waits, so timestamps stay right across system sleep.
+- What you approve is what runs (DESIGN.md section 5): arguments are validated into one frozen JSON view that gates
+  approve, the trajectory records and the tool body re-parses on every attempt. Validation must be idempotent on the
+  view (`core.tool_args_unstable` otherwise); argument models with excluded fields, serializers or computed fields
+  are refused when the tool is defined. `call.revalidate(args)` gives a fresh view; `next(args)` validates the
+  substitute, passes it inward and records it as what ran, with `viewport.args.requested_digest` and
+  `viewport.args.substituted_by`. Validator messages at secret positions are withheld.
 - Tools and middlewares with built-in recording, the ambient event sink, spans and `trace()`. A Python `@tool` on a
   plain `def` returns its value when called on the main thread with no event loop running, and raises
   `core.tool_sync_in_loop` inside a running loop or from a worker thread (use `await tool.execute(...)` on the loop that
@@ -77,10 +83,8 @@ Object key order (JavaScript lists integer-like keys first), RE2 compile error w
 syntax errors and treat U+2028 and U+0085 in plain scalars, and values nested past about 1,000 levels (`unknown` in
 Python, sometimes decided in TypeScript). Status, codes, paths and positions agree. See DESIGN.md, "Decision log".
 
-Tool servers: when a middleware substitutes arguments through `next(args)`, Python's tool server receives them as
-passed (a plain, mutable dict, not normalized), while TypeScript's receives the parsed, frozen copy. Foreign
-schemas: TypeScript's `wrapTool` accepts a schema core cannot compile and masks its calls as unvalidated; Python's
-`Tool(...)` refuses it.
+Foreign schemas: TypeScript's `wrapTool` accepts a schema core cannot compile and masks its calls as unvalidated;
+Python's `Tool(...)` refuses it.
 
 Integer arguments: a TypeScript tool whose input schema says `type: integer` accepts `1.0` (JSON has one number
 type), while a Python `@tool` with an `int` parameter refuses it (pydantic's strict integers). The same payload can
@@ -98,10 +102,12 @@ be valid in one language and invalid in the other; send integers without a fract
   mutating that object afterwards changes the recorded event. Do not reuse argument objects after a failed call.
 - A Python tool whose input schema contains a non-dict Mapping (such as `MappingProxyType`) compiles, but every
   call made while a sink is active raises `TypeError` and records nothing. Use plain dicts in schemas.
-- Arguments a middleware substitutes through `next(args)` are validated and run, but the trajectory keeps the
-  arguments the call was made with.
-- A `computed_field` or a `@model_serializer` on a pydantic argument model that derives or reshapes a secret is not
-  marked `writeOnly`, so the derived value is recorded. Do not derive or reshape secrets in argument models.
+- Python's read-only argument dicts and lists refuse every normal change, but operator code can still bypass them
+  (`dict.__setitem__(d, ...)`, calling `__init__` again). Treat them as read-only; the tool body never sees them, it
+  runs on a fresh parse of the view.
+- A middleware that calls `inner.execute(args)` directly instead of `next(args)` gets those arguments validated, but
+  gates between it and the body see them as passed, and the trajectory does not record them as substituted. Use
+  `next(args)`, or `call.revalidate(args)` and then `next(view)`.
 - Python callers can pass dict keys that are not strings; they reach the recorded `args`, and `stable_json` on such
   a trajectory raises. Use string keys.
 - A retry middleware that calls the recorded tool again from inside the call runs the inner gates on the

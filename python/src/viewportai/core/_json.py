@@ -4,6 +4,7 @@ value formatting for messages, a stable serializer. Conformance vectors pin ever
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 from collections.abc import Mapping, Sequence
@@ -300,7 +301,19 @@ def _reveal(value: object, dumped: object) -> object:
     if isinstance(value, Mapping) and isinstance(dumped, dict):
         by_key = {str(k): v for k, v in cast("Mapping[object, object]", value).items()}
         return {k: _reveal(by_key.get(k), d) for k, d in cast("dict[str, object]", dumped).items()}
-    return dumped
+    if dataclasses.is_dataclass(value) and not isinstance(value, type) and isinstance(dumped, dict):  # pyright: ignore[reportUnknownArgumentType]
+        fields_dumped: dict[str, object] = cast("dict[str, object]", dumped)
+        out = dict(fields_dumped)
+        for f in dataclasses.fields(value):
+            if f.name in out:
+                out[f.name] = _reveal(getattr(value, f.name, None), out[f.name])
+        return out
+    if isinstance(value, (set, frozenset)) and isinstance(dumped, list):
+        members = list(cast("set[object]", value))  # pydantic dumps a set in its iteration order
+        parts = cast("list[object]", dumped)
+        if len(members) == len(parts):
+            return [_reveal(v, d) for v, d in zip(members, parts, strict=True)]
+    return dumped  # pyright: ignore[reportUnknownVariableType]  # narrowed by the isinstance checks above
 
 
 def to_json_value(value: object) -> object:

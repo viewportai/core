@@ -29,10 +29,11 @@ Notes:
   validated again from a copy of its fields), so a gate that awaits a human approval approves exactly what the tool then
   runs with and what the trajectory records. The copy accepts JSON only: NaN, Infinity, class instances, Maps and Dates
   are `core.tool_args_invalid` (a Python `@tool` called directly with non-JSON values such as a `datetime` validates a
-  deep copy instead). Args a middleware substitutes through `next(args)` are validated again before the tool body runs,
-  unless they are canonically equal (JCS) to the args this call already validated (a gate re-reading its stored grant),
-  so a transforming validator runs once per call; the trajectory records the args the call arrived with. Python's
-  trajectory keeps its own copy, so a tool that mutates its args does not rewrite the record.
+  deep copy instead). What you approve is what runs: the validated arguments are one frozen JSON view that gates
+  approve and the trajectory records, and the tool body runs on a fresh parse of it on every attempt, so validation
+  must be idempotent on the view (`core.tool_args_unstable` otherwise). Args a middleware substitutes through
+  `next(args)` are validated into a view, passed inward, and recorded as what ran; `call.revalidate(args)` gives a view
+  to compare with an approved grant before calling `next(view)`.
 - A JSON Schema `input_schema` (either language) is checked by core's own interpreter, the one behind the
   `json_schema` operator. Your own schema is compiled when the tool is defined, and one core cannot run (an unknown
   keyword, a bad `$ref`) raises `core.tool_schema_invalid` right there. In TypeScript, a foreign tool's schema that

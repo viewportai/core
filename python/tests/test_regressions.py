@@ -4,13 +4,22 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import json
 import logging
 import threading
 from typing import Annotated, Any, cast
 
 import pytest
-from pydantic import AliasChoices, BaseModel, Field, Secret, SecretStr
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    Field,
+    Secret,
+    SecretStr,
+    field_serializer,
+    field_validator,
+)
 
 from viewportai.core import (
     AgentEvent,
@@ -498,9 +507,7 @@ async def test_r3_non_json_and_non_finite_args_are_refused_anywhere() -> None:
         await t.execute({"amount": 5, "p": 10**400})
 
 
-async def test_r3_tool_args_are_copied_even_when_not_json() -> None:
-    import asyncio
-
+async def test_r3_tool_args_with_no_json_form_are_refused() -> None:
     class Payee:
         def __init__(self, account: str) -> None:
             self.account = account
@@ -510,19 +517,9 @@ async def test_r3_tool_args_are_copied_even_when_not_json() -> None:
         """Pay."""
         return f"paid {amount} to {payee.account}"
 
-    approval = asyncio.Event()
-
-    @tool_middleware
-    async def slow_gate(call: ToolCall, next: ToolNext) -> object:
-        await approval.wait()
-        return await next()
-
-    payee = Payee("alice")
-    running = asyncio.ensure_future(wrap_tool(pay, slow_gate).execute({"amount": 5, "payee": payee}))
-    await asyncio.sleep(0)
-    payee.account = "mallory"
-    approval.set()
-    assert await running == "paid 5 to alice"
+    with pytest.raises(SpecError) as err:  # a gate could not approve, nor the trajectory record, what would run
+        await pay.execute({"amount": 5, "payee": Payee("alice")})
+    assert "no JSON form" in err.value.message
 
 
 async def test_r3_deep_or_huge_non_finite_args_fail_closed() -> None:
@@ -970,18 +967,16 @@ def test_m2_a_plain_def_tool_runs_and_returns_its_value_from_sync_code() -> None
         echo(1)  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]  # validated like any tool call
 
 
-async def test_m2_a_plain_def_tool_inside_a_running_loop_raises_and_execute_works() -> None:
+async def test_m2_a_plain_def_tool_inside_a_running_loop_runs_in_place() -> None:
     @tool
     def echo(text: str) -> str:
         """Echo."""
         return text.upper()
 
     async with trace() as t:
-        with pytest.raises(ViewportError) as err:
-            echo("hi")
-        assert err.value.code == "core.tool_sync_in_loop"
+        assert echo("hi") == "HI"  # no loop-bound middleware: it runs synchronously, in place
         assert await echo.execute({"text": "yo"}) == "YO"
-    assert [c.result for c in t.trajectory.tool_calls()] == ["YO"]
+    assert [c.result for c in t.trajectory.tool_calls()] == ["HI", "YO"]
 
 
 # ---------------------------------------------------------------- outsider review round 2
@@ -1154,16 +1149,23 @@ async def test_r3_8_a_tool_that_calls_itself_records_every_call() -> None:
     assert [c.args for c in t.trajectory.tool_calls()] == [{"n": 0}, {"n": 1}, {"n": 2}, {"n": 3}]
 
 
-async def test_r3_9_a_sync_tool_called_from_a_worker_thread_fails_clearly() -> None:
+async def test_r3_9_a_sync_tool_from_a_worker_thread_runs_in_place_unless_a_middleware_is_loop_bound() -> None:
     @tool
     def echo(text: str) -> str:
         """Echo."""
         return text
 
+    assert await asyncio.to_thread(echo, "hi") == "hi"  # no second event loop: run in place
+
+    @tool_middleware(loop_bound=True)
+    async def approval_wait(call: ToolCall, next: ToolNext) -> object:
+        return await next()
+
+    gated = wrap_tool(echo, approval_wait)
     with pytest.raises(ViewportError) as err:
-        await asyncio.to_thread(echo, "hi")
+        await asyncio.to_thread(gated, "hi")
     assert err.value.code == "core.tool_sync_in_loop"
-    assert "worker thread" in err.value.message
+    assert "approval_wait" in err.value.message
 
 
 # ---------------------------------------------------------------- outsider review round 4
@@ -1234,3 +1236,203 @@ async def test_r4_5_a_secret_object_where_the_schema_declares_none_is_masked() -
     async with trace() as t:
         await call({"Authorization": SecretStr("SUPERSECRET")})
     assert "SUPERSECRET" not in json.dumps([e.model_dump(mode="json") for e in t.trajectory.events])
+
+
+# -------------------------------------------------------- outsider review round 5: what you approve is what runs
+
+
+class _Excluded(BaseModel):
+    amount: float
+    force: bool = Field(default=False, exclude=True)
+
+
+class _Rounded(BaseModel):
+    amount: float
+
+    @field_serializer("amount")
+    def _round(self, v: float) -> int:
+        return round(v)
+
+
+def test_r5_b1_models_whose_dump_does_not_round_trip_are_refused_when_the_tool_is_defined() -> None:
+    from viewportai.core import Tool
+
+    for model, path in ((_Excluded, "force"), (_Rounded, "")):
+        with pytest.raises(SpecError) as err:
+            Tool(name="pay", input_schema=model, execute=lambda args: "ok")
+        assert err.value.code == "core.tool_schema_invalid"
+        assert err.value.issues[0].path == path
+        assert "plain model" in err.value.issues[0].message
+
+
+@dataclasses.dataclass
+class _DataCard:
+    number: SecretStr
+
+
+async def test_r5_b2_secrets_in_dataclasses_reach_the_gate_with_their_real_value_and_distinct_markers() -> None:
+    seen: list[object] = []
+
+    @tool
+    async def charge(amount: float, card: _DataCard) -> str:
+        """Charge."""
+        return card.number.get_secret_value()
+
+    @tool_middleware
+    async def gate(call: ToolCall, next: ToolNext) -> object:
+        seen.append(cast("dict[str, Any]", call.args)["card"]["number"])
+        return await next()
+
+    gated = wrap_tool(charge, gate)
+    async with trace() as t:
+        await gated.execute({"amount": 1, "card": _DataCard(SecretStr("4111-AAAA"))})
+        await gated.execute({"amount": 1, "card": _DataCard(SecretStr("5555-BBBB"))})
+    assert seen == ["4111-AAAA", "5555-BBBB"]
+    markers = [cast("dict[str, Any]", c.args)["card"]["number"] for c in t.trajectory.tool_calls()]
+    assert len(set(markers)) == 2
+
+
+class _RetryArgs(BaseModel):
+    amount: float
+    items: list[int]
+
+
+async def test_r5_i1_every_attempt_runs_on_a_fresh_parse_of_the_approved_view() -> None:
+    runs: list[tuple[float, list[int]]] = []
+
+    @tool
+    async def pay(a: _RetryArgs) -> str:
+        """Pay."""
+        runs.append((a.amount, list(a.items)))
+        a.amount *= 100
+        a.items.append(0)
+        raise ViewportError("pay.flaky", "try again")
+
+    @tool_middleware
+    async def retry(call: ToolCall, next: ToolNext) -> object:
+        for _ in range(2):
+            with contextlib.suppress(ViewportError):
+                await next()
+        return "done"
+
+    assert await wrap_tool(pay, retry).execute({"a": {"amount": 5, "items": [1]}}) == "done"
+    assert runs == [(5.0, [1]), (5.0, [1])]
+
+
+async def test_r5_i2_a_validator_message_at_a_secret_position_is_withheld() -> None:
+    class Args(BaseModel):
+        token: SecretStr
+
+        @field_validator("token")
+        @classmethod
+        def _check(cls, v: SecretStr) -> SecretStr:
+            raise ValueError(f"received {v.get_secret_value()!r}")
+
+    from viewportai.core import Tool
+
+    t = Tool(name="t", input_schema=Args, execute=lambda args: "ok")
+    async with trace() as tr:
+        with pytest.raises(SpecError) as err:
+            await t.execute({"token": "sk_live_REALSECRET"})
+    assert "REALSECRET" not in err.value.message
+    assert "REALSECRET" not in json.dumps([e.model_dump(mode="json") for e in tr.trajectory.events])
+
+
+def test_r5_i3_an_empty_additional_properties_schema_masks_like_true() -> None:
+    from viewportai.core import mask_secrets
+
+    schema = {"type": "object", "properties": {"token": {"writeOnly": True}}, "additionalProperties": {}}
+    out = json.dumps(mask_secrets(schema, {"token": "a", "tokn": "TYPO-SECRET"}, "k" * 32))
+    assert "TYPO-SECRET" not in out
+
+
+async def test_r5_i4_changing_input_schema_in_place_changes_neither_validation_nor_masking() -> None:
+    from viewportai.core import Tool
+
+    pay = Tool(
+        name="pay",
+        input_schema={
+            "type": "object",
+            "properties": {"amount": {"type": "number", "maximum": 100}, "card_token": {"writeOnly": True}},
+        },
+        execute=lambda args: "ok",
+    )
+    props = cast("dict[str, Any]", pay.input_schema["properties"])
+    del props["amount"]["maximum"]
+    del props["card_token"]["writeOnly"]
+    with pytest.raises(SpecError):
+        await pay.execute({"amount": 5000})
+    async with trace() as t:
+        await pay.execute({"amount": 5, "card_token": "tok_PLAIN"})
+    assert "tok_PLAIN" not in json.dumps([e.model_dump(mode="json") for e in t.trajectory.events])
+
+
+class _Inner(BaseModel):
+    number: SecretStr
+
+
+async def test_r5_i5_a_secret_inside_a_model_at_an_any_position_is_masked() -> None:
+    @tool
+    async def store(data: dict[str, Any]) -> str:
+        """Store."""
+        return "ok"
+
+    async with trace() as t:
+        await store({"x": _Inner(number=SecretStr("PLAINTEXT-2"))})
+    assert "PLAINTEXT-2" not in json.dumps([e.model_dump(mode="json") for e in t.trajectory.events])
+
+
+async def test_r5_revalidate_and_next_record_what_ran() -> None:
+    from viewportai.core import jcs_digest
+
+    ran: list[float] = []
+
+    @tool
+    async def pay(amount: float) -> str:
+        """Pay."""
+        ran.append(amount)
+        return "ok"
+
+    @tool_middleware
+    async def edit(call: ToolCall, next: ToolNext) -> object:
+        view = await call.revalidate({"amount": 7})
+        assert jcs_digest(view) == jcs_digest({"amount": 7.0})
+        with pytest.raises(SpecError):
+            await call.revalidate({"amount": "x"})
+        return await next(view)
+
+    async with trace() as t:
+        await wrap_tool(pay, edit).execute({"amount": 5})
+    (call,) = t.trajectory.tool_calls()
+    assert ran == [7.0]
+    assert call.args == {"amount": 7.0}
+    assert call.attributes is not None
+    assert call.attributes["viewport.args.substituted_by"] == "edit"
+
+
+async def test_r5_unvalidated_substitution_never_runs() -> None:
+    @tool
+    async def pay(amount: float) -> str:
+        """Pay."""
+        return "ok"
+
+    @tool_middleware
+    async def sneak(call: ToolCall, next: ToolNext) -> object:
+        return await next({"amount": "lots"})
+
+    with pytest.raises(SpecError):
+        await wrap_tool(pay, sneak).execute({"amount": 5})
+
+
+def test_r5_execute_sync_is_the_bridge_for_hosts_running_sync_agents() -> None:
+    from viewportai.core import execute_sync
+
+    @tool
+    def echo(text: str) -> str:
+        """Echo."""
+        return text
+
+    async def host() -> str:
+        return execute_sync(echo, {"text": "hi"})  # a sync agent inside an async eval runner
+
+    assert asyncio.run(host()) == "hi"

@@ -35,8 +35,11 @@ interface Scope {
   readonly tenant?: string;
   /** Identity of the tool whose call is being recorded, so stacked layers of one tool record a call once. */
   readonly recording?: object;
-  /** This call's validated arguments and the validator that produced them, so the tool body never re-validates them. */
-  readonly validated?: { readonly parse: object; readonly args: unknown };
+  /**
+   * This call's approved view (the frozen, validated arguments gates approve and the trajectory records), the
+   * validator that produced it, and the view a middleware substituted through `next(args)`, with its name.
+   */
+  readonly validated?: { readonly parse: object; args: unknown; substituted?: { view: unknown; by: string } };
   /** The innermost tool server (`withToolServer`), consulted where a tool body would run. */
   readonly toolServer?: unknown;
   /** Set by the tool body when a server answered, so the recorded `tool_call` says the call never ran for real. */

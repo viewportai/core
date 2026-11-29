@@ -38,5 +38,9 @@ Known behavior: the durable store writes a segment's `input` and `output` (what 
 results hold `**********`. Redact those values with the store's `redact` hook before they are written.
 
 Known behavior: validation errors name rejected keys verbatim (`SUPERSECRET: unknown key`), also when a schema marks
-key names secret through `propertyNames`. Do not put secrets in key names. YAML parsing is linear in size but slow
-in Python (a 2 MB document can take over 10 s); bound the size of untrusted YAML where CPU time matters.
+key names secret through `propertyNames`. Do not put secrets in key names. In the `json_schema` matcher operator,
+`format` and `contentSchema` are annotations only (`format: email` passes `"nope"`), and a nested `$id` is ignored
+(`$ref` resolves from the root). In `jsonpath`, `[*]` requires every selected node to match: a deny rule
+`{"$.items[*].price": {gt: 100}}` does not fire once one item is cheap; write it with `any_of` over indexes, or match
+the list with `contains`. YAML parsing is linear in size but slow in Python (a 2 MB document can take over 10 s);
+bound the size of untrusted YAML where CPU time matters.

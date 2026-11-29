@@ -655,3 +655,95 @@ describe("outsider review round 4", () => {
     expect(JSON.stringify(events)).not.toContain("4242");
   });
 });
+
+describe("outsider review round 5: what you approve is what runs", () => {
+  const amountSchema = {
+    type: "object",
+    properties: { amount: { type: "number", maximum: 100 }, card_token: { type: "string", writeOnly: true } },
+  } as Record<string, unknown>;
+
+  it("every attempt runs on a fresh parse of the approved view", async () => {
+    const runs: number[] = [];
+    const pay = defineTool({
+      name: "pay",
+      input_schema: amountSchema,
+      execute: async (a: unknown) => {
+        runs.push((a as { amount: number }).amount);
+        throw new ViewportError("pay.flaky", "again");
+      },
+    });
+    const retry = toolMiddleware(async (_call, next) => {
+      for (let i = 0; i < 2; i++) await next().catch(() => undefined);
+      return "done";
+    });
+    expect(await wrapTool(pay, retry).execute({ amount: 5 })).toBe("done");
+    expect(runs).toEqual([5, 5]);
+  });
+
+  it("revalidate gives the frozen view, next(view) records what ran, and unvalidated substitution never runs", async () => {
+    const ran: unknown[] = [];
+    const pay = defineTool({ name: "pay", input_schema: amountSchema, execute: async (a) => ran.push(a) });
+    const edit = toolMiddleware(async function edit(call, next) {
+      const view = await call.revalidate({ amount: 7 });
+      expect(Object.isFrozen(view)).toBe(true);
+      await expect(call.revalidate({ amount: 500 })).rejects.toMatchObject({ code: "core.tool_args_invalid" });
+      return next(view);
+    });
+    const { trajectory } = await trace(() => wrapTool(pay, edit).execute({ amount: 5 }));
+    const recorded = toolCalls(trajectory)[0];
+    expect(ran).toEqual([{ amount: 7 }]);
+    expect(recorded?.args).toEqual({ amount: 7 });
+    expect(recorded?.attributes?.["viewport.args.substituted_by"]).toBe("edit");
+    expect(String(recorded?.attributes?.["viewport.args.requested_digest"])).toMatch(/^sha256:/);
+    const sneak = toolMiddleware((_call, next) => next({ amount: 5000 }));
+    await expect(wrapTool(pay, sneak).execute({ amount: 5 })).rejects.toMatchObject({ code: "core.tool_args_invalid" });
+    expect(ran).toHaveLength(1);
+  });
+
+  it("I2: a validator message at a secret position is withheld", async () => {
+    const echoing = {
+      "~standard": {
+        version: 1,
+        vendor: "test",
+        validate: (v: unknown) => ({
+          issues: [{ message: `received ${JSON.stringify((v as { token: string }).token)}`, path: ["token"] }],
+        }),
+        jsonSchema: { input: () => ({ type: "object", properties: { token: { type: "string", writeOnly: true } } }) },
+      },
+    };
+    const t: Tool = defineTool({ name: "t", input_schema: echoing as never, execute: async () => "ok" });
+    let message = "";
+    const { events } = await trace(async () => {
+      await t.execute({ token: "sk_live_REALSECRET" }).catch((e: Error) => {
+        message = e.message;
+      });
+    });
+    expect(message).not.toContain("REALSECRET");
+    expect(JSON.stringify(events)).not.toContain("REALSECRET");
+  });
+
+  it("I4: changing input_schema in place changes neither validation nor masking", async () => {
+    const pay = defineTool({ name: "pay", input_schema: structuredClone(amountSchema), execute: async () => "ok" });
+    const props = (pay.input_schema as { properties: Record<string, Record<string, unknown>> }).properties;
+    delete props.amount?.maximum;
+    delete props.card_token?.writeOnly;
+    await expect(pay.execute({ amount: 5000 })).rejects.toMatchObject({ code: "core.tool_args_invalid" });
+    const { events } = await trace(() => pay.execute({ amount: 5, card_token: "tok_PLAIN" }));
+    expect(JSON.stringify(events)).not.toContain("tok_PLAIN");
+  });
+});
+
+describe("microtask order (context's parallel-calls vector)", () => {
+  it("parallel calls of a JSON Schema tool start in call order, like a tool with no validation", async () => {
+    const started: string[] = [];
+    const schema = { type: "object", properties: { id: { type: "string" } } } as Record<string, unknown>;
+    const plain = { name: "plain", input_schema: schema, execute: async (a: unknown) => started.push(`p${(a as { id: string }).id}`) };
+    const validated = defineTool({
+      name: "v",
+      input_schema: schema,
+      execute: async (a: unknown) => started.push(`v${(a as { id: string }).id}`),
+    });
+    await trace(() => Promise.all([validated.execute({ id: "1" }), plain.execute({ id: "1" }), validated.execute({ id: "2" })]));
+    expect(started).toEqual(["v1", "p1", "v2"]);
+  });
+});

@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
-from collections.abc import Callable
 from typing import Annotated, Any, ClassVar, assert_type, cast
 
 import pytest
@@ -112,11 +110,8 @@ class TestDecorator:
             "limit": {"type": "integer", "default": 3},
         }
         assert await find.execute({"order_id": "A"}, ToolContext(call_id="c1")) == "A:3:c1"
-        # Inside a running loop a plain def tool refuses a direct call: its middleware belongs to this loop.
-        with pytest.raises(ViewportError) as err:
-            find("B", ToolContext(), limit=1)
-        assert err.value.code == "core.tool_sync_in_loop"
-        assert "await lookup.execute(" in err.value.message
+        # Inside a running loop a plain def tool with no loop-bound middleware runs in place.
+        assert assert_type(find("B", ToolContext(), limit=1), str) == "B:1:None"
 
     async def test_positional_only_and_optional_context(self) -> None:
         @tool
@@ -338,7 +333,11 @@ class TestMiddleware:
             assert await t.execute({"order_id": "A-1", "amount": 1}) == {"refund_id": "R-77"}
         assert order == ["a", "b"]
         (call,) = tr.trajectory.tool_calls()
-        assert call.args == {"order_id": "A-1", "amount": 1}
+        # The substituted args are what ran, so they are what the trajectory records.
+        assert call.args == {"order_id": "A-77", "amount": 1}
+        assert call.attributes is not None
+        assert call.attributes["viewport.args.substituted_by"] == "rewrite"
+        assert call.attributes["viewport.args.requested_digest"].startswith("sha256:")
 
     async def test_wrapping_twice_records_once(self) -> None:
         @tool_middleware
@@ -445,27 +444,15 @@ class Shout(BaseModel):
 
 
 class TestValidatesOnce:
-    """A transforming validator runs once per call: the call's validated args, or a canonically equal copy (a gate
-    re-reading its grant), pass straight through; different args are validated as input (HITL TS report)."""
+    """What a gate approves is what runs: a validator that changes its own output when run again (here, appending "!")
+    is refused, because the tool body re-parses the approved view on every attempt."""
 
-    async def test_once(self) -> None:
+    async def test_a_non_idempotent_validator_is_refused(self) -> None:
         @tool
         async def shout(s: Shout) -> str:
             return s.n
 
-        def replay(pick: Callable[[Any], Any]) -> Tool[Any]:
-            @tool_middleware
-            async def again(call: ToolCall, next: ToolNext) -> object:
-                return await next(pick(call.args))
-
-            return wrap_tool(again(shout))
-
-        Shout.runs = 0
-        assert await replay(lambda a: a).execute({"s": {"n": "a"}}) == "a!"
-        assert await replay(lambda a: json.loads(json.dumps(a))).execute({"s": {"n": "a"}}) == "a!"
-        assert Shout.runs == 2
-        assert await replay(lambda a: {"s": {"n": "b"}}).execute({"s": {"n": "a"}}) == "b!"
-        assert Shout.runs == 4
-        async with trace():
-            assert await replay(lambda a: json.loads(json.dumps(a))).execute({"s": {"n": "a"}}) == "a!"
-        assert Shout.runs == 5
+        with pytest.raises(SpecError) as err:
+            await shout.execute({"s": {"n": "a"}})
+        assert err.value.code == "core.tool_args_unstable"
+        assert err.value.issues[0].path == "s"

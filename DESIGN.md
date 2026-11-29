@@ -167,7 +167,37 @@ languages: they use `formatValue` (JSON with sorted keys, ECMAScript number prin
   deep equality). Formats are annotations only. Only local `$ref` is resolved. Unsupported keywords
   (`unevaluated*`, `$dynamicRef`, `$recursiveRef`) are load errors.
 
-## 5. Ambient sink and recording
+## 5. What you approve is what runs
+
+One rule governs tool arguments in both languages, so there is never a second copy of the arguments that a gate,
+the trajectory or the tool body could see differently:
+
+1. A call's arguments are validated into one **view**: frozen, canonical JSON (a pydantic model's dump with its
+   secrets revealed; a JSON Schema tool's validated copy; a Standard Schema validator's JSON output).
+2. Gates (middlewares) see the view, a tool server is asked with it, and the trajectory records it, masked.
+3. The tool body runs only on a **fresh parse of the view**, on every attempt, so a body that mutates its arguments
+   cannot change what a retry runs with.
+4. Validation must be idempotent on the view: parsing it again must give the same view, else the call is refused
+   with `core.tool_args_unstable`. Argument models whose dump cannot round-trip (an excluded field, a field or model
+   serializer, a computed field) are refused when the tool is defined (`core.tool_schema_invalid`), and a pydantic
+   secret core cannot reveal would reach the gate as `**********` (two cards would look alike), so it is refused.
+5. `call.revalidate(args)` turns other arguments into a view the same way, and `next(view)` (or any `next(args)`)
+   validates the substitute, passes it inward as the call's view, and records it as the arguments that ran, with
+   `viewport.args.requested_digest` (the JCS digest of the requested arguments as recorded) and
+   `viewport.args.substituted_by` (the middleware's name). Unvalidated arguments never run.
+6. Masking reads the validator's own private copy of the schema. A validator message at a masked position is
+   withheld, so a validator that echoes its input never puts a secret into an error.
+
+Microtask order: a JSON Schema tool validates synchronously, with no promise between the call and its body, so
+parallel calls start their bodies in call order, in the same tick, like a tool with no validation. A Standard Schema
+validator may be async, so its body starts at least one microtask later; hosts must not rely on state a tool body
+changes before its first `await`.
+
+In Python, a plain-def tool runs synchronously in place under a running loop unless a middleware on it is declared
+`tool_middleware(loop_bound=True)` (an approval wait); `execute_sync(tool, args)` is the bridge for hosts that drive
+sync agents from async code.
+
+## 5b. Ambient sink and recording
 
 - One context-local scope: `{ sinks, parentId }`. Python: a `ContextVar`. Node: `AsyncLocalStorage` stored on
   `globalThis[Symbol.for("viewportai.sink")]` so duplicate copies of core share it, obtained through

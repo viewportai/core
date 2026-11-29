@@ -130,6 +130,9 @@ What each line shows:
   22 operators: [matcher concept page](docs/concepts/matcher.mdx).
 - **Recording.** A tool built with `defineTool` / `@tool` validates its arguments against its input schema and
   records a `tool_call` event into whatever `trace()` scope is active, across packages, with zero config.
+- **What you approve is what runs.** Arguments are validated into one frozen JSON view. Gates approve that view,
+  the trajectory records it, and the tool body runs on a fresh parse of it on every attempt. Arguments a middleware
+  substitutes through `next(args)` are validated the same way and recorded as what ran.
 - **Clock and ids.** `FakeClock` and `SequentialIds` make the recorded ids and timestamps stable, so trajectories
   can be compared in tests.
 - **The redaction key.** An argument marked `writeOnly` (pydantic `SecretStr` emits it) reaches middleware and the

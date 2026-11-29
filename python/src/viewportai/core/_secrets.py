@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import dataclasses
 import hashlib
 import hmac
 import json
@@ -23,6 +24,8 @@ import re
 import secrets as _random
 from collections.abc import Mapping, Sequence
 from typing import Any, Final, cast
+
+from pydantic import BaseModel
 
 from ._canonical import jcs
 from ._errors import ViewportError
@@ -154,6 +157,21 @@ def _items(x: object) -> list[object]:
 
 def _map(x: object) -> Mapping[str, object]:
     return cast("Mapping[str, object]", x) if isinstance(x, Mapping) else {}
+
+
+_ANNOTATION_WORDS: Final = frozenset(
+    ["title", "description", "default", "examples", "$comment", "deprecated", "readOnly", "$schema", "$id", "$anchor"]
+)
+
+
+def _assertive(x: object) -> object:
+    """A catch-all subschema (``additionalProperties``, ``items``, ``unevaluated*``) that asserts nothing, such as
+    ``{}``, means the same as ``true``: it does not cover a value, so with secrets in the schema the value is masked."""
+    if isinstance(x, Mapping):
+        schema: Mapping[str, object] = cast("Mapping[str, object]", x)
+        if any(k not in _ANNOTATION_WORDS for k in schema):
+            return schema
+    return None
 
 
 def _schemas(xs: list[object]) -> list[object]:
@@ -338,8 +356,8 @@ def mask_secrets(schema: object, value: object, key: bytes | str, *, rejected: b
                             named = True
                             subs.append(sub)
                     if not named:
-                        subs.append(s.get("additionalProperties"))
-                    subs.append(s.get("unevaluatedProperties"))
+                        subs.append(_assertive(s.get("additionalProperties")))
+                    subs.append(_assertive(s.get("unevaluatedProperties")))
                 copy[key_] = marker(item) if unsure else (yield walk(_schemas(subs), item, depth + 1))
             return copy
         if isinstance(v, list):
@@ -352,9 +370,10 @@ def mask_secrets(schema: object, value: object, key: bytes | str, *, rejected: b
                     if i < len(prefix):
                         subs.append(prefix[i])
                     else:
-                        subs.append(s.get("additionalItems") if isinstance(s.get("items"), list) else s.get("items"))
+                        rest = s.get("additionalItems") if isinstance(s.get("items"), list) else s.get("items")
+                        subs.append(_assertive(rest))
                     subs.append(s.get("contains"))
-                    subs.append(s.get("unevaluatedItems"))
+                    subs.append(_assertive(s.get("unevaluatedItems")))
                 out.append((yield walk(_schemas(subs), item, depth + 1)))
             return out
         return v
@@ -368,19 +387,27 @@ def _is_secret_object(v: object) -> bool:
     return hasattr(type(v), "get_secret_value") and callable(getattr(v, "get_secret_value", None))
 
 
-def secret_positions(value: object) -> list[tuple[str | int, ...]]:
+def secret_positions(value: object) -> list[tuple[tuple[str | int, ...], object]]:
     """Internal to core: the paths of every pydantic secret object (``SecretStr``, ``SecretBytes``, ``Secret[T]``)
     inside plain dicts, lists and tuples, so a secret passed where the schema declares none (``dict[str, Any]``) is
     still recorded as a marker. At most 256 levels deep."""
-    found: list[tuple[str | int, ...]] = []
+    found: list[tuple[tuple[str | int, ...], object]] = []
 
     def walk(v: object, at: tuple[str | int, ...]) -> None:
         if _is_secret_object(v):
-            found.append(at)
-        elif len(at) <= _MAX_DEPTH and isinstance(v, Mapping):
+            found.append((at, v))
+        elif len(at) > _MAX_DEPTH:
+            return
+        elif isinstance(v, BaseModel):  # by the keys its dump uses
+            for name, info in type(v).model_fields.items():
+                walk(getattr(v, name, None), (*at, info.serialization_alias or info.alias or name))
+        elif dataclasses.is_dataclass(v) and not isinstance(v, type):
+            for f in dataclasses.fields(v):
+                walk(getattr(v, f.name, None), (*at, f.name))
+        elif isinstance(v, Mapping):
             for k, x in cast("Mapping[object, object]", v).items():
                 walk(x, (*at, str(k)))
-        elif len(at) <= _MAX_DEPTH and isinstance(v, (list, tuple)):
+        elif isinstance(v, (list, tuple)):
             for i, x in enumerate(cast("Sequence[object]", v)):
                 walk(x, (*at, i))
 
@@ -388,22 +415,20 @@ def secret_positions(value: object) -> list[tuple[str | int, ...]]:
     return found
 
 
-def mark_positions(
-    masked: object, original: object, positions: list[tuple[str | int, ...]], key: bytes | str
-) -> object:
+def mark_positions(masked: object, positions: list[tuple[tuple[str | int, ...], object]], key: bytes | str) -> object:
     """Internal to core: ``masked`` (a fresh structure, changed in place) with each position that held a secret object
-    in ``original`` replaced by its marker, where that position still exists."""
-    for at in positions:
+    replaced by that secret's marker, where the position still exists."""
+    for at, secret in positions:
         if not at:
-            return _secret_marker(_at(original, at), key)
+            return _secret_marker(secret, key)
         parent: object = masked
         for seg in at[:-1]:
             parent = _child(parent, seg)
         last = at[-1]
         if isinstance(parent, dict) and last in parent:
-            cast("dict[object, object]", parent)[last] = _secret_marker(_at(original, at), key)
+            cast("dict[object, object]", parent)[last] = _secret_marker(secret, key)
         elif isinstance(parent, list) and isinstance(last, int) and 0 <= last < len(cast("list[object]", parent)):
-            cast("list[object]", parent)[last] = _secret_marker(_at(original, at), key)
+            cast("list[object]", parent)[last] = _secret_marker(secret, key)
     return masked
 
 
@@ -413,17 +438,6 @@ def _child(v: object, seg: str | int) -> object:
     if isinstance(v, list) and isinstance(seg, int) and 0 <= seg < len(cast("list[object]", v)):
         return cast("list[object]", v)[seg]
     return None
-
-
-def _at(value: object, at: tuple[str | int, ...]) -> object:
-    v: object = value
-    for seg in at:
-        if isinstance(v, Mapping):
-            v = {str(k): x for k, x in cast("Mapping[object, object]", v).items()}.get(str(seg))
-        elif isinstance(v, (list, tuple)) and isinstance(seg, int):
-            items: Sequence[object] = cast("Sequence[object]", v)
-            v = items[seg]
-    return v  # pyright: ignore[reportUnknownVariableType]  # narrowed by the isinstance checks above
 
 
 def _secret_marker(secret: object, key: bytes | str) -> str:

@@ -126,6 +126,13 @@ const MAPS = "properties patternProperties dependentSchemas $defs definitions".s
 // Applied to the same value (no input consumed).
 const IN_PLACE = "allOf anyOf oneOf not if then else".split(" ");
 class Unsure extends Error {}
+/** Keywords that assert nothing about a value. */
+const ANNOTATION_WORDS = new Set("title description default examples $comment deprecated readOnly $schema $id $anchor".split(" "));
+/**
+ * A catch-all subschema (`additionalProperties`, `items`, `unevaluated*`) that asserts nothing, such as `{}`, means
+ * the same as `true`: it does not cover a value, so with secrets in the schema the value is masked.
+ */
+const assertive = (x: unknown): unknown => (isObject(x) && Object.keys(x).some((k) => !ANNOTATION_WORDS.has(k)) ? x : undefined);
 /** What a value with no JSON form is masked as. */
 const NON_JSON = "[non-JSON value]";
 const OBJECT_WORDS =
@@ -241,8 +248,8 @@ export function maskSecrets(schema: unknown, value: unknown, key: Uint8Array | s
               subs.push(sub);
             }
           }
-          if (!named) subs.push(s.additionalProperties);
-          subs.push(s.unevaluatedProperties);
+          if (!named) subs.push(assertive(s.additionalProperties));
+          subs.push(assertive(s.unevaluatedProperties));
         }
         Object.defineProperty(copy, name, {
           value: unsure ? marker(item) : walk(subs.filter(isObject), item, depth + 1),
@@ -259,8 +266,8 @@ export function maskSecrets(schema: unknown, value: unknown, key: Uint8Array | s
         for (const s of all) {
           const prefix = Array.isArray(s.prefixItems) ? s.prefixItems : Array.isArray(s.items) ? s.items : [];
           if (i < prefix.length) subs.push(prefix[i]);
-          else subs.push(Array.isArray(s.items) ? s.additionalItems : s.items);
-          subs.push(s.contains, s.unevaluatedItems);
+          else subs.push(assertive(Array.isArray(s.items) ? s.additionalItems : s.items));
+          subs.push(s.contains, assertive(s.unevaluatedItems));
         }
         return walk(subs.filter(isObject), item, depth + 1);
       });

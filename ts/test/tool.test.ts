@@ -231,16 +231,12 @@ describe("argument validation and middlewares", () => {
     await expect(wrapTool(tool, smuggle).execute({ order_id: "a" })).rejects.toThrow(SpecError);
   });
 
-  it("validates once without a sink, even with a plain middleware between two recorded layers", async () => {
-    let validations = 0;
-    const counted = standard<Args>({}, (v) => {
-      validations++;
-      return { value: { order_id: `${(v as Args).order_id}!` } };
-    });
+  it("refuses a transform that is not idempotent: what a gate approves must be what the body re-parses", async () => {
+    const counted = standard<Args>({}, (v) => ({ value: { order_id: `${(v as Args).order_id}!` } }));
     const tool = defineTool({ name: "t", input_schema: counted, execute: (args) => args });
-    const layered = wrapTool(tracing([], "plain")(tool));
-    await expect(layered.execute({ order_id: "x" })).resolves.toEqual({ order_id: "x!" });
-    expect(validations).toBe(1);
+    await expect(wrapTool(tracing([], "plain")(tool)).execute({ order_id: "x" })).rejects.toMatchObject({
+      code: "core.tool_args_unstable",
+    });
   });
 });
 
@@ -491,30 +487,18 @@ describe("sinks that throw", () => {
   });
 });
 
-describe("a transforming validator runs once per call", () => {
-  it("passes the call's validated args, or a canonically equal copy, straight through; new args are validated", async () => {
-    let runs = 0;
-    const schema = standard<{ n: string }>({ type: "object", properties: { n: { type: "string" } } }, (v) => {
-      runs++;
-      return { value: { n: `${(v as { n: string }).n}!` } };
-    });
+describe("what you approve is what runs", () => {
+  it("an idempotent transform runs; the body gets a fresh parse of the approved view", async () => {
+    const schema = standard<{ n: string }>({ type: "object", properties: { n: { type: "string" } } }, (v) => ({
+      value: { n: (v as { n: string }).n.trim() },
+    }));
     const seen: unknown[] = [];
     const shout = defineTool({ name: "shout", input_schema: schema, execute: (a: { n: string }) => a.n });
-    const replay = (pick: (args: { n: string }) => unknown) =>
-      wrapTool(
-        shout,
-        toolMiddleware(async (call, next) => {
-          seen.push(call.args);
-          return next(pick(call.args as { n: string }));
-        }),
-      );
-    // The very object, then a JSON copy of it (a gate re-reading its stored grant): one validation each.
-    expect(await replay((a) => a).execute({ n: "a" })).toBe("a!");
-    expect(await replay((a) => JSON.parse(JSON.stringify(a))).execute({ n: "a" })).toBe("a!");
-    expect(runs).toBe(2);
-    // Different args are input: validated (and transformed) once.
-    expect(await replay(() => ({ n: "b" })).execute({ n: "a" })).toBe("b!");
-    expect(runs).toBe(4);
-    expect(seen).toEqual([{ n: "a!" }, { n: "a!" }, { n: "a!" }]);
+    const gate = toolMiddleware(async (call, next) => {
+      seen.push(call.args);
+      return next();
+    });
+    expect(await wrapTool(shout, gate).execute({ n: "  a " })).toBe("a");
+    expect(seen).toEqual([{ n: "a" }]);
   });
 });

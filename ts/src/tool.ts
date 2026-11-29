@@ -7,7 +7,7 @@
  * leaves a recorded `tool_call` with an error, and events the gate emits get the call as their parent.
  */
 
-import { jcs } from "./canonical.js";
+import { jcs, jcsDigest } from "./canonical.js";
 import { SpecError, type SpecIssue, ViewportError } from "./errors.js";
 import type { ErrorInfo, ToolCallEvent, ToolDescriptor } from "./generated/types.js";
 import { formatValue, isPlainObject, typeName } from "./json.js";
@@ -115,10 +115,6 @@ export interface DefineToolOptions<S, R> extends Omit<ToolDescriptor, "input_sch
 const argsError = (name: string, issues: SpecIssue[]) =>
   new SpecError(issues, { code: "core.tool_args_invalid", subject: `${name} arguments` });
 
-/** Argument objects that already passed a tool's validation, so the tool body does not check them twice. */
-const VALIDATED = new WeakSet<object>();
-const validated = (a: unknown) => typeof a === "object" && a !== null && VALIDATED.has(a);
-
 /**
  * A frozen deep copy of JSON data. Anything JSON cannot hold (NaN, Infinity, class instances, Maps, Dates,
  * functions) is an issue, not kept by reference: a gate must check exactly what the tool gets, and a caller must
@@ -142,19 +138,65 @@ function jsonArgs(name: string, v: unknown): unknown {
   };
   const out = copy(v, []);
   if (issues.length > 0) throw argsError(name, issues);
-  if (typeof out === "object" && out !== null) VALIDATED.add(out);
+  return out;
+}
+
+/** A deep, frozen clone of a schema: what a validator and masking read, out of reach of in-place edits. */
+function sealed(schema: Record<string, unknown>): Record<string, unknown> {
+  const freeze = (v: unknown): unknown => {
+    if (typeof v === "object" && v !== null) for (const x of Object.values(v)) freeze(x);
+    return Object.freeze(v);
+  };
+  return freeze(structuredClone(schema)) as Record<string, unknown>;
+}
+
+const WITHHELD = "invalid value (message withheld: the value sits at a secret position)";
+
+/** Steps of an issue path (`a.b[0]["c d"]`). */
+function issueSteps(path: string): PathSegment[] {
+  const out: PathSegment[] = [];
+  for (const m of path.matchAll(/\[(\d+)\]|\[("(?:[^"\\]|\\.)*")\]|\.?([^.[]+)/g))
+    out.push(m[1] !== undefined ? Number(m[1]) : m[2] !== undefined ? (JSON.parse(m[2]) as string) : (m[3] as string));
   return out;
 }
 
 /**
- * A deep copy with every plain object and array frozen. A validator's output may hold values JSON cannot (a Date
- * from a transform); those are kept by reference, everything around them is copied and frozen.
+ * `issues` with the message of every issue at a masked position replaced, so a validator that echoes its input
+ * never puts a secret into an error or the trajectory.
  */
-function frozenCopy(v: unknown, depth = 0): unknown {
-  if (depth > 256 || typeof v !== "object" || v === null) return v;
-  if (Array.isArray(v)) return Object.freeze(v.map((x) => frozenCopy(x, depth + 1)));
-  if (!isPlainObject(v)) return v;
-  return Object.freeze(Object.fromEntries(Object.entries(v).map(([k, x]) => [k, frozenCopy(x, depth + 1)])));
+function withhold(issues: SpecIssue[], schema: Record<string, unknown>, args: unknown): SpecIssue[] {
+  let masked: unknown;
+  try {
+    masked = maskSecrets(schema, args, "viewport-withhold-check-key-0000", { rejected: true });
+  } catch {
+    return issues.map((i) => ({ ...i, message: WITHHELD }));
+  }
+  const isMarker = (v: unknown) => typeof v === "string" && v.startsWith("[redacted hmac:");
+  return issues.map((issue) => {
+    let node = masked;
+    if (isMarker(node)) return { ...issue, message: WITHHELD };
+    for (const step of issueSteps(issue.path)) {
+      node = typeof node === "object" && node !== null ? (node as Record<string | number, unknown>)[step] : undefined;
+      if (isMarker(node)) return { ...issue, message: WITHHELD };
+    }
+    return issue;
+  });
+}
+
+/** Validation changed the view: name the top-level keys that differ. */
+function unstable(name: string, view: unknown, again: unknown): SpecError {
+  const a = isPlainObject(view) ? view : {};
+  const b = isPlainObject(again) ? again : {};
+  const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort().filter((k) => !sameArgs(a[k], b[k]));
+  return new SpecError(
+    (keys.length > 0 ? keys : [""]).map((path) => ({
+      path,
+      code: "tool_args_unstable",
+      message:
+        "validating the approved value again gives a different value (a transform that is not idempotent); use a validator whose output validates back to itself",
+    })),
+    { code: "core.tool_args_unstable", subject: `${name} arguments` },
+  );
 }
 
 /**
@@ -162,23 +204,29 @@ function frozenCopy(v: unknown, depth = 0): unknown {
  * caller's schema (`defineTool`): one core cannot run throws now. A foreign tool's schema core cannot run (an MCP
  * tool using `unevaluatedProperties`) still gets the JSON check and the copy; its own server validates the rest.
  */
-function jsonSchemaParser(name: string, schema: Record<string, unknown>, own = true): ParseArgs {
+function jsonSchemaParser(name: string, input: Record<string, unknown>, own = true): ParseArgs {
+  // A private, frozen clone: changing the tool's input_schema in place cannot switch validation or masking off.
+  const schema = sealed(input);
   const compiled = compileJsonSchema(schema);
   if (Array.isArray(compiled)) {
-    if (!own) return parser(async (args) => jsonArgs(name, args), schema, false);
+    if (!own) return syncParser((args) => jsonArgs(name, args), schema, false);
     throw new SpecError(
       compiled.map((p) => ({ path: p.path, code: "schema_invalid", message: p.message })),
       { code: "core.tool_schema_invalid", subject: `${name} input_schema` },
     );
   }
-  return parser(
-    async (args) => {
+  return syncParser(
+    (args) => {
       const copy = jsonArgs(name, args);
       const errors = compiled.validate(copy);
       if (errors.length > 0)
         throw argsError(
           name,
-          errors.map((e) => ({ path: e.path, code: "tool_args_invalid", message: e.message })),
+          withhold(
+            errors.map((e) => ({ path: e.path, code: "tool_args_invalid", message: e.message })),
+            schema,
+            copy,
+          ),
         );
       return copy;
     },
@@ -188,17 +236,20 @@ function jsonSchemaParser(name: string, schema: Record<string, unknown>, own = t
 }
 
 /**
- * The tool body re-checks args a middleware substituted through `next(args)`. Validated ones pass straight through:
- * the very object, or a copy canonically equal to the args this call validated (a gate re-reading its grant), so a
- * transforming validator never runs twice on one call. Different args are validated as input.
+ * What you approve is what runs: the tool body runs only on a fresh parse of the frozen view this call approved, on
+ * every attempt, so a body that mutates its arguments never changes what a retry runs with. Args that are not the
+ * approved view (substituted without `next`) are validated into a view first; unvalidated args never run. A tool
+ * server is asked with the view itself.
  */
 const guarded = (tool: Tool, parse: ParseArgs): Tool => ({
   ...tool,
   execute: async (args: unknown, context?: ToolContext) => {
-    if (validated(args)) return serveOrRun(tool, args, context);
     const call = _scope.get()?.validated;
-    if (call !== undefined && call.parse === parse && sameArgs(args, call.args)) return serveOrRun(tool, call.args, context);
-    return serveOrRun(tool, await parse(args), context);
+    const approved = call !== undefined && call.parse === parse && (args === call.args || sameArgs(args, call.args));
+    // A synchronous validator (JSON Schema) runs without a promise, so the body starts after as many microtasks as a
+    // tool with no validation: hosts that interleave several calls see the same order.
+    const view = approved ? call.args : parse.sync ? parse.sync(args) : await parse(args);
+    return serveOrRun(tool, view, () => (parse.sync ? parse.sync(view) : parse(view)), context);
   },
 });
 
@@ -215,7 +266,11 @@ export type ToolServed = { result: unknown } | { error: ErrorInfo };
 export type ToolServer = (call: ToolServerCall) => ToolServed | undefined | null | Promise<ToolServed | undefined | null>;
 
 /** Pinned span attribute keys, identical in Python (`SPAN_ATTRIBUTES`). */
-export const SPAN_ATTRIBUTES = { tool_served: "viewport.tool.served" } as const;
+export const SPAN_ATTRIBUTES = {
+  tool_served: "viewport.tool.served",
+  args_requested_digest: "viewport.args.requested_digest",
+  args_substituted_by: "viewport.args.substituted_by",
+} as const;
 
 let warnedServer = false;
 const underTest = () => {
@@ -256,7 +311,7 @@ function checkServed(answer: unknown, name: string): ToolServed {
   );
 }
 
-async function serveOrRun(tool: Tool, args: unknown, context: ToolContext | undefined): Promise<unknown> {
+async function serveOrRun(tool: Tool, args: unknown, fresh: () => unknown, context: ToolContext | undefined): Promise<unknown> {
   const s = _scope.get();
   const server = s?.toolServer as ToolServer | undefined;
   if (server !== undefined) {
@@ -273,8 +328,11 @@ async function serveOrRun(tool: Tool, args: unknown, context: ToolContext | unde
       return answer.result;
     }
   }
-  // The tool's own body runs outside this call's recording, so a tool that calls itself records every call.
-  return _scope.run({ ...(s ?? { sinks: [] }), recording: undefined, validated: undefined }, () => tool.execute(args, context));
+  // The tool's own body runs on a fresh parse of the view, outside this call's recording, so a tool that calls itself
+  // records every call.
+  const made = fresh();
+  const body = made instanceof Promise ? await made : made;
+  return _scope.run({ ...(s ?? { sinks: [] }), recording: undefined, validated: undefined }, () => tool.execute(body, context));
 }
 
 function sameArgs(a: unknown, b: unknown): boolean {
@@ -303,9 +361,16 @@ const PARSE = Symbol.for("viewportai.tool.parse");
  * middleware replacing `input_schema` never switches masking off); `checked: false` means the arguments are not
  * fully checked (`validate: false`, a foreign schema core cannot run), so they are masked as if rejected.
  */
-type ParseArgs = ((args: unknown) => Promise<unknown>) & { schema?: Record<string, unknown>; checked?: boolean };
+type ParseArgs = ((args: unknown) => Promise<unknown>) & {
+  schema?: Record<string, unknown>;
+  checked?: boolean;
+  /** The same validation without a promise, when it is synchronous (JSON Schema tools): no extra microtasks. */
+  sync?: (args: unknown) => unknown;
+};
 const parser = (fn: (args: unknown) => Promise<unknown>, schema: Record<string, unknown>, checked: boolean): ParseArgs =>
   Object.assign(fn, { schema, checked });
+const syncParser = (fn: (args: unknown) => unknown, schema: Record<string, unknown>, checked: boolean): ParseArgs =>
+  Object.assign(async (args: unknown) => fn(args), { schema, checked, sync: fn });
 type Recorded = Tool & { readonly [RAW]?: Tool; readonly [ORIGIN]?: object; readonly [PARSE]?: ParseArgs };
 
 const isStandard = (s: unknown): s is StandardJsonSchema =>
@@ -325,30 +390,39 @@ export function defineTool<const S extends JsonSchemaObject | StandardJsonSchema
   if (isStandard(input_schema)) {
     const std = input_schema["~standard"];
     schema = std.jsonSchema.input({ target: "draft-2020-12" });
+    const own = sealed(schema);
     const validator = std.validate;
-    // The validator sees core's frozen copy, never the caller's object, and its output is what the tool runs with.
+    // The validator sees core's frozen copy, never the caller's object. Its output must be JSON (the view gates
+    // approve and the trajectory records) and validate back to itself, since the tool body re-parses the view.
+    const run = async (input: unknown) => {
+      const r = await (validator as NonNullable<typeof validator>)(input);
+      if (r.issues)
+        throw argsError(
+          name,
+          withhold(
+            r.issues.map((i) => ({ path: formatPath((i.path ?? []).map(segment)), code: "tool_args_invalid", message: i.message })),
+            own,
+            input,
+          ),
+        );
+      return jsonArgs(name, r.value);
+    };
     parseArgs =
       validator && validate
         ? parser(
             async (args) => {
-              const r = await validator(jsonArgs(name, args));
-              if (r.issues)
-                throw argsError(
-                  name,
-                  r.issues.map((i) => ({ path: formatPath((i.path ?? []).map(segment)), code: "tool_args_invalid", message: i.message })),
-                );
-              // A frozen copy: no middleware, tool server or tool body can change what was approved and recorded.
-              const out = frozenCopy(r.value);
-              if (typeof out === "object" && out !== null) VALIDATED.add(out);
-              return out;
+              const view = await run(jsonArgs(name, args));
+              const again = await run(view);
+              if (!sameArgs(again, view)) throw unstable(name, view, again);
+              return view;
             },
-            schema,
+            own,
             true,
           )
-        : parser(async (args) => jsonArgs(name, args), schema, false);
+        : syncParser((args) => jsonArgs(name, args), own, false);
   } else {
-    schema = { ...input_schema };
-    parseArgs = validate ? jsonSchemaParser(name, schema) : parser(async (args) => jsonArgs(name, args), schema, false);
+    schema = structuredClone(input_schema) as Record<string, unknown>;
+    parseArgs = validate ? jsonSchemaParser(name, schema) : syncParser((args) => jsonArgs(name, args), sealed(schema), false);
   }
   // Arguments reach `execute` already validated: the recording layer runs `parseArgs` before any middleware.
   const raw: Tool = guarded(
@@ -387,8 +461,15 @@ export function wrapTool<A, R>(tool: Tool<A, R>, ...middlewares: ToolMiddleware[
 /** The call a `toolMiddleware` sees. */
 export interface ToolCall<A = unknown> {
   tool: Tool;
+  /** The frozen view this call validated (or a substituted view): what gates approve and the trajectory records. */
   args: A;
   context: ToolContext;
+  /**
+   * `args` validated into a fresh frozen view, exactly as this call's own arguments were: what to compare (by JCS
+   * digest) with an approved grant before running it. Rejects with `core.tool_args_invalid` when invalid and
+   * `core.tool_args_unstable` when validating the view again would change it. Pass the view to `next`.
+   */
+  revalidate(args: unknown): Promise<unknown>;
 }
 
 /** Continue to the next middleware or the tool, optionally with new args or context. */
@@ -396,13 +477,39 @@ export type ToolNext = (args?: unknown, context?: ToolContext) => Promise<unknow
 
 /** Write a middleware as an interceptor: `toolMiddleware(async (call, next) => next())`. */
 export function toolMiddleware(fn: (call: ToolCall, next: ToolNext) => Promise<unknown>): ToolMiddleware {
+  const by = fn.name || "middleware";
   return (tool) => ({
     ...tool,
     execute: (args: unknown, context?: ToolContext) => {
       const ctx = context ?? {};
-      return fn({ tool, args, context: ctx }, (a = args, c = ctx) => tool.execute(a, c));
+      const revalidate = async (a: unknown) => {
+        const parse = _scope.get()?.validated?.parse as ParseArgs | undefined;
+        return parse ? parse(a) : jsonArgs(tool.name, a);
+      };
+      return fn({ tool, args, context: ctx, revalidate }, (a = args, c = ctx) =>
+        a === args ? tool.execute(a, c) : substitute(tool, a, c, by),
+      );
     },
   });
+}
+
+/**
+ * `next(args)` with different args: validated into a fresh frozen view (never run unvalidated), recorded as the args
+ * that ran (with a digest of the requested ones and the substituting middleware), and passed inward as the call's
+ * view, so inner gates and the body see it and every attempt re-parses it.
+ */
+async function substitute(tool: Tool, args: unknown, context: ToolContext, by: string): Promise<unknown> {
+  const call = _scope.get()?.validated;
+  if (call === undefined) return tool.execute(args, context);
+  const view = await (call.parse as ParseArgs)(args);
+  call.substituted = { view, by };
+  const before = call.args;
+  call.args = view;
+  try {
+    return await tool.execute(view, context);
+  } finally {
+    call.args = before;
+  }
 }
 
 function recorded(raw: Tool, origin: object, parse: ParseArgs | undefined): Tool {
@@ -434,8 +541,8 @@ async function record(
   const sinks = context?.sink ? [_scope.toSink(context.sink)] : (s?.sinks ?? []);
   if (sinks.length === 0) {
     if (!parse) return raw.execute(args, context);
-    const parsed = await parse(args);
-    return _scope.run({ ...s, sinks: [], recording: origin, validated: { parse, args: parsed } }, () => raw.execute(parsed, context));
+    const view = parse.sync ? parse.sync(args) : await parse(args);
+    return _scope.run({ ...s, sinks: [], recording: origin, validated: { parse, args: view } }, () => raw.execute(view, context));
   }
   const clock = s?.clock ?? systemClock;
   const ids = s?.ids ?? _scope.shared().ids;
@@ -445,8 +552,27 @@ async function record(
   if (s?.tenant !== undefined) event.tenant = s.tenant;
   if (context?.callId !== undefined) event.call_id = context.callId;
   const served = { served: false };
-  const mark = (e: ToolCallEvent): ToolCallEvent =>
-    served.served ? { ...e, attributes: { ...(e.attributes ?? {}), [SPAN_ATTRIBUTES.tool_served]: true } } : e;
+  const key = deriveRedactKey(redactionKey(), s?.tenant);
+  const schema = parse?.schema ?? raw.input_schema;
+  const holder: { parse: object; args: unknown; substituted?: { view: unknown; by: string } } | undefined = parse
+    ? { parse, args: undefined }
+    : undefined;
+  // Arguments a middleware substituted through next(args) are what ran: record them, plus a digest of what was
+  // requested and the middleware that substituted.
+  const mark = (e: ToolCallEvent): ToolCallEvent => {
+    let out = served.served ? { ...e, attributes: { ...(e.attributes ?? {}), [SPAN_ATTRIBUTES.tool_served]: true } } : e;
+    if (holder?.substituted !== undefined)
+      out = {
+        ...out,
+        args: maskSecrets(schema, holder.substituted.view, key, { rejected: parse?.checked !== true }),
+        attributes: {
+          ...(out.attributes ?? {}),
+          [SPAN_ATTRIBUTES.args_requested_digest]: digestOf(e.args),
+          [SPAN_ATTRIBUTES.args_substituted_by]: holder.substituted.by,
+        },
+      };
+    return out;
+  };
   const failed = (err: unknown) => {
     _scope.deliverFinal(sinks, mark({ ...event, error: toErrorInfo(err), latency_ms: roundMs(clock.now() - t0) }));
     return err;
@@ -455,7 +581,7 @@ async function record(
   let invalid: { error: unknown } | undefined;
   if (parse) {
     try {
-      input = await parse(args);
+      input = parse.sync ? parse.sync(args) : await parse(args);
     } catch (error) {
       invalid = { error };
     }
@@ -463,9 +589,7 @@ async function record(
   // Secret arguments (`writeOnly: true` in the schema) run with their real value but are recorded as markers.
   // Masking reads the validator's own schema. A rejected call, or one never fully checked, may not have the
   // schema's shape, so anything the schema does not cover is masked too.
-  event.args = maskSecrets(parse?.schema ?? raw.input_schema, input, deriveRedactKey(redactionKey(), s?.tenant), {
-    rejected: invalid !== undefined || parse?.checked !== true,
-  });
+  event.args = maskSecrets(schema, input, key, { rejected: invalid !== undefined || parse?.checked !== true });
   _scope.deliver(sinks, event, "start");
   if (invalid) throw failed(invalid.error);
   const inner = {
@@ -474,7 +598,7 @@ async function record(
     parentId: event.id as string,
     recording: origin,
     served,
-    ...(parse ? { validated: { parse, args: input } } : {}),
+    ...(holder ? { validated: Object.assign(holder, { args: input }) } : {}),
   };
   let result: unknown;
   try {
@@ -484,6 +608,14 @@ async function record(
   }
   _scope.deliverFinal(sinks, mark({ ...event, result, latency_ms: roundMs(clock.now() - t0) }));
   return result;
+}
+
+function digestOf(v: unknown): string {
+  try {
+    return jcsDigest(v);
+  } catch {
+    return jcsDigest(String(v));
+  }
 }
 
 /** @internal */

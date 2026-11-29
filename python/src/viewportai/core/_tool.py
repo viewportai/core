@@ -37,14 +37,15 @@ from typing import (
     TypeAlias,
     TypeVar,
     cast,
+    get_args,
     get_type_hints,
     overload,
 )
 
-from pydantic import BaseModel, ConfigDict, ValidationError, create_model
+from pydantic import BaseModel, ConfigDict, PlainSerializer, ValidationError, WrapSerializer, create_model
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaMode, JsonSchemaValue
 
-from ._canonical import jcs
+from ._canonical import jcs, jcs_digest
 from ._errors import SpecError, SpecIssue, ViewportError
 from ._generated import ToolCallEvent, ToolDescriptor
 from ._json import format_number, format_value, reveal_secrets, to_json_value
@@ -70,6 +71,7 @@ __all__ = [
     "ToolNext",
     "ToolServer",
     "compose",
+    "execute_sync",
     "tool",
     "tool_middleware",
     "tool_server",
@@ -123,6 +125,9 @@ class Tool(Generic[R_co]):
 
     ``execute`` may be sync or async and may take ``(args)`` or ``(args, context)``. Most code uses ``@tool``.
     """
+
+    _loop_bound: tuple[str, ...] = ()
+    """Names of middlewares on this tool that wait on the event loop (``tool_middleware(loop_bound=True)``)."""
 
     name: str
     """Unique tool name."""
@@ -210,11 +215,14 @@ class Tool(Generic[R_co]):
         if isinstance(input_schema, type) and issubclass(input_schema, BaseModel):  # pyright: ignore[reportUnnecessaryIsInstance]  # untyped callers
             schema = _model_schema(input_schema, keep_title=True)
             parse: Callable[[object], object] = _model_parser(name, input_schema)
-            checker = _Validate(parse, schema, _model_schema(input_schema, keep_title=True, mode="serialization"), True)
+            _refuse_unstable_model(name, input_schema)
+            checker = _Validate(
+                name, parse, schema, _model_schema(input_schema, keep_title=True, mode="serialization"), True
+            )
         elif isinstance(input_schema, Mapping):  # pyright: ignore[reportUnnecessaryIsInstance]  # untyped callers
             schema = dict(input_schema)
             parse = _json_schema_parser(name, schema) if validate else _copy_args
-            checker = _Validate(parse, schema, schema, validate)
+            checker = _Validate(name, parse, schema, schema, validate)
         else:
             raise TypeError(
                 f"input_schema must be a JSON Schema mapping or a pydantic model class, got {input_schema!r}"
@@ -375,9 +383,9 @@ async def _record(tool: Tool[Any], args: object, context: ToolContext | None) ->
         # An outer layer of this same tool validated this call; the body reuses it, or validates substituted args.
         return await tool._run(args, context)
     if not sinks:
-        mark = _CALL.set(None)
+        checked = _validated(tool, args)
+        mark = _CALL.set(_CallState(_checker(tool), checked))
         try:
-            checked = _validated(tool, args)
             with InScope(replace(scope, recording=tool._identity)):
                 return await tool._run(checked, context)
         finally:
@@ -396,7 +404,7 @@ async def _record(tool: Tool[Any], args: object, context: ToolContext | None) ->
     redact = derive_redact_key(redaction_key(), scope.tenant)
     # Masking reads the validator's own schemas, so a middleware replacing input_schema never switches it off. Not
     # validated yet, the args may not have the schema's shape: anything the schema does not cover is masked.
-    checker = tool._validate if isinstance(tool._validate, _Validate) else None
+    checker = _checker(tool)
     # A secret object passed where the schema declares none (``dict[str, Any]``) is still recorded as a marker.
     hidden = secret_positions(args)
     try:
@@ -404,41 +412,70 @@ async def _record(tool: Tool[Any], args: object, context: ToolContext | None) ->
     except Exception:
         raw, hidden = _UNREADABLE, []
     data["args"] = mark_positions(
-        mask_secrets(checker.schema if checker else tool.input_schema, raw, redact, rejected=True),
-        args,
-        hidden,
-        redact,
+        mask_secrets(checker.schema if checker else tool.input_schema, raw, redact, rejected=True), hidden, redact
     )
     event = ToolCallEvent.model_validate(data)
     deliver(sinks, event, start=True)
     served = [False]
-    mark = _CALL.set(None)
-    try:
-        # Arguments are validated before any middleware runs, so a gate sees exactly what the tool will get. The
-        # trajectory keeps its own copy, so nothing the tool does to its arguments rewrites the audit trail.
-        args_in = args
-        args = _validated(tool, args)
+    state = _CallState(checker, None)
+    mark = _CALL.set(state)
+
+    def recorded_args(view: object, original: object) -> object:
         masked = (
-            mask_secrets(checker.out_schema, args, redact, rejected=not checker.checked)
+            mask_secrets(checker.out_schema, view, redact, rejected=not checker.checked)
             if checker
-            else mask_secrets(tool.input_schema, args, redact, rejected=True)
+            else mask_secrets(tool.input_schema, view, redact, rejected=True)
         )
-        event = event.model_copy(update={"args": mark_positions(copy.deepcopy(masked), args_in, hidden, redact)})
+        return mark_positions(copy.deepcopy(masked), secret_positions(original), redact)
+
+    def final(update: dict[str, Any]) -> ToolCallEvent:
+        # Arguments a middleware substituted through next(args) are what ran: record them, plus a digest of what
+        # was requested and the middleware that substituted.
+        if state.substituted is not None:
+            view, by = state.substituted
+            update["args"] = recorded_args(view, view)
+            update["attributes"] = {
+                **(event.attributes or {}),
+                SPAN_ATTRIBUTES["args_requested_digest"]: _digest(event.args),
+                SPAN_ATTRIBUTES["args_substituted_by"]: by,
+            }
+        return event.model_copy(update=_served(event, served, update))
+
+    try:
+        # Arguments are validated into one frozen view before any middleware runs: gates approve it, the trajectory
+        # records it, and the tool body runs on a fresh parse of it on every attempt.
+        view = _validated(tool, args)
+        state.view = view
+        event = event.model_copy(update={"args": recorded_args(view, args)})
         with InScope(replace(scope, sinks=sinks, parent_id=event.id, recording=tool._identity, served=served)):
-            result = await tool._run(args, context)
+            result = await tool._run(view, context)
     except BaseException as err:
-        failure = {"error": to_error_info(err), "latency_ms": _since(clock, t0)}
-        deliver_final(sinks, event.model_copy(update=_served(event, served, failure)))
+        deliver_final(sinks, final({"error": to_error_info(err), "latency_ms": _since(clock, t0)}))
         raise
     finally:
         _CALL.reset(mark)
-    deliver_final(
-        sinks, event.model_copy(update=_served(event, served, {"result": result, "latency_ms": _since(clock, t0)}))
-    )
+    deliver_final(sinks, final({"result": result, "latency_ms": _since(clock, t0)}))
     return result
 
 
-SPAN_ATTRIBUTES: Final = MappingProxyType({"tool_served": "viewport.tool.served"})
+def _checker(tool: Tool[Any]) -> _Validate | None:
+    return tool._validate if isinstance(tool._validate, _Validate) else None
+
+
+def _digest(value: object) -> str:
+    try:
+        return jcs_digest(value)
+    except Exception:
+        return jcs_digest(repr(value))
+
+
+SPAN_ATTRIBUTES: Final = MappingProxyType(
+    {
+        "tool_served": "viewport.tool.served",
+        "args_requested_digest": "viewport.args.requested_digest",
+        "args_substituted_by": "viewport.args.substituted_by",
+    }
+)
 """Pinned span attribute keys, identical in TypeScript (``SPAN_ATTRIBUTES``)."""
 
 ToolServer: TypeAlias = Callable[[dict[str, Any]], object]
@@ -545,17 +582,27 @@ def _takes_context(fn: Callable[..., Any]) -> bool:
     return len(positional) >= 2 and positional[1].default is inspect.Parameter.empty
 
 
-_CALL: ContextVar[tuple[object, object, object] | None] = ContextVar("viewportai_tool_call", default=None)
-"""This call's (validator, validated JSON args, parsed value), set while a recorded call runs its tool."""
+@dataclass(slots=True)
+class _CallState:
+    """One recorded call: its validator, the frozen view gates approved (and the body re-parses on every attempt),
+    and the view a middleware substituted through ``next(args)``, with that middleware's name."""
+
+    validate: _Validate | None
+    view: object
+    substituted: tuple[object, str] | None = None
+
+
+_CALL: ContextVar[_CallState | None] = ContextVar("viewportai_tool_call", default=None)
 
 
 def _parsed(parse: Callable[[object], object], args: object) -> object:
-    """``parse(args)``, unless ``args`` are this call's validated args (the very object, or a copy canonically equal
-    to it, such as a gate re-reading its grant): then the value already parsed, so a transforming validator never runs
-    twice on one call. Different args are validated as input."""
-    call = _CALL.get()
-    if call is not None and call[0] is parse and (args is call[1] or _same_args(args, call[1])):
-        return call[2]
+    """What the tool body runs on: always a fresh parse of the frozen view this call approved, on every attempt, so a
+    body that mutates its arguments never changes what a retry runs with. Args that are not the approved view
+    (substituted without ``next``) are validated into a view first; unvalidated args never run."""
+    state = _CALL.get()
+    if state is not None and state.validate is not None and state.validate.parse is parse:
+        view = state.view if (args is state.view or _same_args(args, state.view)) else state.validate(args)
+        return parse(view)
     return parse(args)
 
 
@@ -598,8 +645,8 @@ def _drive(name: str, step: Coroutine[Any, Any, Any]) -> Any:  # noqa: ANN401 - 
         return done.value
     step.close()
     message = (
-        f"{name} was called from inside another tool's body, and its middleware waits on the event loop; "
-        f"make the calling tool async and use `await {name}.execute({{...}})`"
+        f"{name} was run synchronously, but a middleware on it waited on the event loop; mark that middleware "
+        f"`tool_middleware(loop_bound=True)`, or make the caller async and use `await {name}.execute({{...}})`"
     )
     raise ViewportError("core.tool_sync_in_loop", message)
 
@@ -681,7 +728,9 @@ def _copy_args(args: object) -> object:
 
 def _json_schema_parser(name: str, schema: Mapping[str, Any]) -> Callable[[object], object]:
     """Validate arguments with core's JSON Schema interpreter: the same answers and messages as TypeScript. The
-    schema is compiled now, so an invalid one fails when the tool is defined, not on its first call."""
+    schema is compiled now, so an invalid one fails when the tool is defined, not on its first call. The validator
+    keeps a private copy: changing the tool's ``input_schema`` in place cannot switch validation off."""
+    schema = copy.deepcopy(dict(schema))
     compiled = compile_json_schema(schema)
     if isinstance(compiled, list):
         raise SpecError(
@@ -719,6 +768,51 @@ def _has_non_finite(v: object, depth: int = 0) -> bool:
     if isinstance(v, (list, tuple)):
         return any(_has_non_finite(x, depth + 1) for x in cast("Sequence[object]", v))
     return False
+
+
+def _types_in(annotation: object, depth: int = 0) -> list[object]:
+    """Every type named inside an annotation (``list[Card]``, ``Annotated[Card | None, ...]``)."""
+    if depth > 16:
+        return []
+    out: list[object] = [annotation]
+    for arg in get_args(annotation):
+        out.extend(_types_in(arg, depth + 1))
+    return out
+
+
+def _refuse_unstable_model(name: str, model: type[BaseModel]) -> None:
+    """Refuse, when the tool is defined, an argument model whose dump does not validate back to itself: an excluded
+    field, a field or model serializer, a computed field. A gate approves the dump; the tool runs on a parse of it, so
+    anything the dump hides or reshapes would run without a gate or the trajectory ever seeing it."""
+    issues: list[SpecIssue] = []
+    seen: set[type[BaseModel]] = set()
+    hint = "; use a plain model (no exclude, serializers or computed fields) so what a gate approves is what runs"
+
+    def check(m: type[BaseModel], at: str) -> None:
+        if m in seen:
+            return
+        seen.add(m)
+        decorators = m.__pydantic_decorators__
+        if decorators.field_serializers or decorators.model_serializers:
+            issues.append(
+                SpecIssue(path=at, code="schema_invalid", message=f"{m.__name__} has a custom serializer{hint}")
+            )
+        for field_name in decorators.computed_fields:
+            path = f"{at}.{field_name}" if at else field_name
+            issues.append(SpecIssue(path=path, code="schema_invalid", message=f"a computed field{hint}"))
+        for field_name, info in m.model_fields.items():
+            path = f"{at}.{field_name}" if at else field_name
+            if info.exclude:
+                issues.append(SpecIssue(path=path, code="schema_invalid", message=f"excluded from the dump{hint}"))
+            if any(isinstance(meta, (PlainSerializer, WrapSerializer)) for meta in info.metadata):
+                issues.append(SpecIssue(path=path, code="schema_invalid", message=f"a custom serializer{hint}"))
+            for t in _types_in(info.annotation):
+                if isinstance(t, type) and issubclass(t, BaseModel):
+                    check(t, path)
+
+    check(model, "")
+    if issues:
+        raise SpecError(issues, code="core.tool_schema_invalid", subject=f"{name} input_schema")
 
 
 def _instance_args(name: str, model: type[BaseModel], instance: BaseModel) -> BaseModel:
@@ -781,38 +875,157 @@ def _model_parser(name: str, model: type[BaseModel]) -> Callable[[object], objec
 
 
 class _Validate:
-    """Validates and normalizes a call's arguments to JSON before any middleware runs, and knows the schemas secret
-    masking reads: ``schema`` for raw arguments (the keys a caller sends) and ``out_schema`` for the normalized ones
-    (a pydantic model dumps by serialization alias, so its serialization-mode schema), both bound to the validator so
-    a middleware replacing ``input_schema`` never switches masking off. ``checked=False`` (``validate=False``) masks
-    the call as if it were rejected. The normalized arguments are read-only: what a gate approved is what runs."""
+    """Validates a call's arguments into one frozen, canonical JSON view before any middleware runs: gates approve
+    it, the trajectory records it, and the tool body runs on a fresh parse of it (``what you approve is what runs``).
+    Validation must be idempotent on the view: parsing the view again must give the same view, else the call is
+    refused (``core.tool_args_unstable``), so nothing the gate saw can differ from what runs. It also knows the schemas
+    masking reads: ``schema`` for raw arguments (the keys a caller sends) and ``out_schema`` for the view (a pydantic
+    model dumps by serialization alias), private copies a change to ``input_schema`` cannot reach. ``checked=False``
+    (``validate=False``) masks the call as if it were rejected."""
 
-    __slots__ = ("checked", "out_schema", "parse", "schema")
+    __slots__ = ("checked", "name", "out_schema", "parse", "schema")
 
     def __init__(
         self,
+        name: str,
         parse: Callable[[object], object],
         schema: Mapping[str, Any],
         out_schema: Mapping[str, Any],
         checked: bool,
     ) -> None:
+        self.name = name
         self.parse = parse
-        self.schema = schema
-        self.out_schema = out_schema
+        self.schema = copy.deepcopy(dict(schema))
+        self.out_schema = copy.deepcopy(dict(out_schema))
         self.checked = checked
 
     def __call__(self, args: object) -> object:
-        parsed = self.parse(args)
-        out = parsed
+        try:
+            parsed = self.parse(args)
+        except SpecError as err:
+            raise _withhold(err, self.schema, args, f"{self.name} arguments") from err.__cause__
+        view = _view_of(self.name, parsed)
         if isinstance(parsed, BaseModel):
-            try:
-                # Secrets keep their real value: what a gate digests and the tool runs with is what the caller sent.
-                out = reveal_secrets(parsed, parsed.model_dump(mode="json", by_alias=True))
-            except (TypeError, ValueError):  # a field with no JSON form: keep the validated Python values
-                out = parsed.model_dump(mode="python", by_alias=True)
-        out = _freeze(out)
-        _CALL.set((self.parse, out, parsed))  # read by the tool body; the recording layer resets it after the call
-        return out
+            _refuse_placeholders(self.name, view)
+            again = _view_of(self.name, self.parse(view))
+            if _canon(again) != _canon(view):
+                raise _unstable(self.name, view, again)
+        return view
+
+
+def _view_of(name: str, parsed: object) -> object:
+    out = parsed
+    if isinstance(parsed, BaseModel):
+        try:
+            # Secrets keep their real value: what a gate digests and the tool runs with is what the caller sent.
+            out = reveal_secrets(parsed, parsed.model_dump(mode="json", by_alias=True))
+        except (TypeError, ValueError) as err:  # a value with no JSON form cannot be approved or recorded
+            message = f"a value has no JSON form ({type(err).__name__}); gates approve and the trajectory records JSON"
+            raise SpecError(
+                [SpecIssue(path="", code="tool_args_invalid", message=message)],
+                code="core.tool_args_invalid",
+                subject=f"{name} arguments",
+            ) from err
+    return _freeze(out)
+
+
+def _canon(v: object) -> str:
+    try:
+        return jcs(v)
+    except Exception:
+        return repr(v)
+
+
+_PLACEHOLDER: Final = "**********"
+
+
+def _refuse_placeholders(name: str, view: object) -> None:
+    """A pydantic secret core could not reveal (inside a type it cannot walk) would reach the gate as ``**********``:
+    two different cards would look the same and one approval could redeem for the other. Refused."""
+    found: list[str] = []
+
+    def walk(v: object, at: list[PathSegment]) -> None:
+        if v == _PLACEHOLDER:
+            found.append(format_path(at))
+        elif isinstance(v, Mapping):
+            for k, x in cast("Mapping[str, object]", v).items():
+                walk(x, [*at, k])
+        elif isinstance(v, (list, tuple)):
+            for i, x in enumerate(cast("Sequence[object]", v)):
+                walk(x, [*at, i])
+
+    walk(view, [])
+    if found:
+        raise SpecError(
+            [
+                SpecIssue(
+                    path=p,
+                    code="tool_args_invalid",
+                    message="a secret here could not be read (core reveals secrets in models, dataclasses, lists, "
+                    "tuples, sets and dicts); use a pydantic model or SecretStr field",
+                )
+                for p in found
+            ],
+            code="core.tool_args_invalid",
+            subject=f"{name} arguments",
+        )
+
+
+def _unstable(name: str, view: object, again: object) -> SpecError:
+    """Validation changed the view: name the top-level keys that differ."""
+    keys: list[str] = []
+    if isinstance(view, Mapping) and isinstance(again, Mapping):
+        a, b = cast("Mapping[str, object]", view), cast("Mapping[str, object]", again)
+        keys = [k for k in sorted({*a, *b}) if _canon(a.get(k)) != _canon(b.get(k))]
+    issues = [
+        SpecIssue(
+            path=k,
+            code="tool_args_unstable",
+            message="validating the approved value again gives a different value (a serializer, an excluded field "
+            "or a non-idempotent validator); use a plain model whose dump validates back to itself",
+        )
+        for k in keys or [""]
+    ]
+    return SpecError(issues, code="core.tool_args_unstable", subject=f"{name} arguments")
+
+
+_WITHHELD: Final = "invalid value (message withheld: the value sits at a secret position)"
+
+
+def _withhold(err: SpecError, schema: Mapping[str, Any], args: object, subject: str) -> SpecError:
+    """``err`` with the message of every issue at a masked position replaced, so a validator that echoes its input
+    never puts a secret into an error or the trajectory."""
+    try:
+        masked = mask_secrets(schema, to_json_value(args), "viewport-withhold-check-key-0000", rejected=True)
+    except Exception:
+        masked = _PLACEHOLDER
+    issues: list[SpecIssue] = []
+    changed = False
+    for issue in err.issues:
+        if _at_marker(masked, issue.path):
+            issues.append(replace(issue, message=_WITHHELD))
+            changed = True
+        else:
+            issues.append(issue)
+    if not changed:
+        return err
+    return SpecError(issues, code=err.code, subject=subject)
+
+
+def _at_marker(masked: object, path: str) -> bool:
+    if masked is _PLACEHOLDER or (isinstance(masked, str) and masked.startswith("[redacted hmac:")):
+        return True
+    node: object = masked
+    for seg in [s for s in path.replace("[", ".").replace("]", "").split(".") if s]:
+        if isinstance(node, str) and node.startswith("[redacted hmac:"):
+            return True
+        if isinstance(node, dict):
+            node = cast("dict[str, object]", node).get(seg.strip('"'))
+        elif isinstance(node, list) and seg.isdigit() and int(seg) < len(cast("list[object]", node)):
+            node = cast("list[object]", node)[int(seg)]
+        else:
+            return False
+    return isinstance(node, str) and node.startswith("[redacted hmac:")
 
 
 class _FrozenDict(dict[str, Any]):
@@ -950,23 +1163,37 @@ class SyncFunctionTool(FunctionTool[P, R_co]):
     """
 
     def __call__(self, *args: P.args, **kwargs: P.kwargs) -> R_co:  # type: ignore[override]  # pyright: ignore[reportIncompatibleMethodOverride]
-        """Call the tool like the function from sync code: validated, recorded, and its value returned."""
-        if _IN_BODY.get():  # a tool body calling this tool (itself, too): run it here, synchronously
-            data, context = self._bind(args, kwargs)
-            return cast("R_co", _drive(self.name, self.execute(data, context)))
+        """Call the tool like the function: validated, recorded, and its value returned. With no event loop running
+        on the main thread it runs on a fresh loop. Anywhere else (inside a running loop, inside another tool's body,
+        on a worker thread) it runs in place, synchronously, unless a middleware on it waits on the event loop
+        (``tool_middleware(loop_bound=True)``): then it raises ``core.tool_sync_in_loop`` naming that middleware."""
+        data, context = self._bind(args, kwargs)
         try:
             asyncio.get_running_loop()
-            where = "inside a running event loop"
+            in_loop = True
         except RuntimeError:
-            if threading.current_thread() is threading.main_thread():
-                data, context = self._bind(args, kwargs)
-                return asyncio.run(self.execute(data, context))
-            where = "from a worker thread, whose event loop may own its middleware"
-        message = (
-            f"{self.name} is a sync tool called {where}; use `await {self.name}.execute({{...}})` on that loop "
-            "(from a thread: asyncio.run_coroutine_threadsafe)"
-        )
+            in_loop = False
+        if not in_loop and not _IN_BODY.get() and threading.current_thread() is threading.main_thread():
+            return asyncio.run(self.execute(data, context))
+        if self._loop_bound:
+            names = ", ".join(self._loop_bound)
+            message = (
+                f"{self.name} is a sync tool called from sync code while an event loop may be needed, and its "
+                f"middleware {names} waits on that loop; use `await {self.name}.execute({{...}})` on the loop"
+            )
+            raise ViewportError("core.tool_sync_in_loop", message)
+        return cast("R_co", _drive(self.name, self.execute(data, context)))
+
+
+def execute_sync(tool: Tool[R], args: object, context: ToolContext | None = None) -> R:
+    """Run a tool to completion from sync code, in place, even under a running event loop: the bridge for hosts that
+    drive sync agents from async code (an eval runner). Validated and recorded like any call. Raises
+    ``core.tool_sync_in_loop`` if a middleware waits on the event loop (an approval wait), which sync code cannot do."""
+    if tool._loop_bound:
+        names = ", ".join(tool._loop_bound)
+        message = f"{tool.name} has middleware {names} that waits on the event loop; await tool.execute(...) instead"
         raise ViewportError("core.tool_sync_in_loop", message)
+    return cast("R", _drive(tool.name, tool.execute(args, context)))
 
 
 def _function_tool(
@@ -1000,6 +1227,7 @@ def _function_tool(
         **fields,
     )
     args_model: type[BaseModel] = model
+    _refuse_unstable_model(tool_name, args_model)
     parse = _model_parser(tool_name, args_model)
     names = tuple(fields)
 
@@ -1030,7 +1258,7 @@ def _function_tool(
         run=run,
         recorded=True,
         validate=_Validate(
-            parse, input_schema, _model_schema(args_model, keep_title=False, mode="serialization"), True
+            tool_name, parse, input_schema, _model_schema(args_model, keep_title=False, mode="serialization"), True
         ),
     )
     functools.update_wrapper(out, fn)
@@ -1117,6 +1345,9 @@ def compose(*middlewares: ToolMiddleware) -> ToolMiddleware:
             t = mw(t)
         return t
 
+    bound = _loop_bound_of(middlewares)
+    if bound:
+        apply._viewport_loop_bound = bound  # type: ignore[attr-defined]  # pyright: ignore[reportFunctionMemberAccess]
     return apply
 
 
@@ -1150,7 +1381,9 @@ def wrap_tool(tool: Tool[R], *middlewares: ToolMiddleware) -> Tool[R]:
         functools.update_wrapper(out, source.__wrapped__)
         out._signature = source._signature
         out._context_params = source._context_params
+        out._loop_bound = (*tool._loop_bound, *_loop_bound_of(middlewares))
         return cast("Tool[R]", out)
+    wrapped._loop_bound = (*tool._loop_bound, *_loop_bound_of(middlewares))
     return cast("Tool[R]", wrapped)
 
 
@@ -1160,7 +1393,17 @@ class ToolCall:
 
     tool: Tool[Any]
     args: object
+    """The frozen view this call validated (or a substituted view): what gates approve and the trajectory records."""
     context: ToolContext
+
+    async def revalidate(self, args: object) -> object:
+        """``args`` validated into a fresh frozen view, exactly as this call's own arguments were: what to compare
+        (by JCS digest) with an approved grant before running it. Raises ``core.tool_args_invalid`` when invalid and
+        ``core.tool_args_unstable`` when validating the view again would change it. Pass the view to ``next``."""
+        state = _CALL.get()
+        if state is not None and state.validate is not None:
+            return state.validate(args)
+        return _freeze(_json_args(self.tool.name, args))
 
 
 class ToolNext(Protocol):
@@ -1171,7 +1414,32 @@ class ToolNext(Protocol):
         ...
 
 
-def tool_middleware(fn: Callable[[ToolCall, ToolNext], Awaitable[object]]) -> ToolMiddleware:
+async def _substitute(inner: Tool[Any], new_args: object, ctx: ToolContext, by: str) -> object:
+    """``next(args)`` with different args: validated into a fresh frozen view (never run unvalidated), recorded as the
+    args that ran (with a digest of the requested ones and the substituting middleware), and passed inward as the
+    call's view, so inner gates and the body see it and every attempt re-parses it."""
+    state = _CALL.get()
+    if state is None or state.validate is None:
+        return await inner.execute(new_args, ctx)
+    view = state.validate(new_args)
+    state.substituted = (view, by)
+    before = state.view
+    state.view = view
+    try:
+        return await inner.execute(view, ctx)
+    finally:
+        state.view = before
+
+
+@overload
+def tool_middleware(fn: Callable[[ToolCall, ToolNext], Awaitable[object]], /) -> ToolMiddleware: ...
+@overload
+def tool_middleware(
+    *, loop_bound: bool = False
+) -> Callable[[Callable[[ToolCall, ToolNext], Awaitable[object]]], ToolMiddleware]: ...
+def tool_middleware(
+    fn: Callable[[ToolCall, ToolNext], Awaitable[object]] | None = None, /, *, loop_bound: bool = False
+) -> ToolMiddleware | Callable[[Callable[[ToolCall, ToolNext], Awaitable[object]]], ToolMiddleware]:
     """Write a middleware as an interceptor::
 
     @tool_middleware
@@ -1179,17 +1447,41 @@ def tool_middleware(fn: Callable[[ToolCall, ToolNext], Awaitable[object]]) -> To
         if call.args.get("amount", 0) > 100:
             raise ViewportError("hitl.denied", "needs approval")
         return await next()
-    """
+
+    ``@tool_middleware(loop_bound=True)`` declares a middleware that waits on the event loop (an approval wait): a
+    plain-def tool wrapped with one cannot be called synchronously under a running loop, and says so by name."""
+    if fn is None:
+
+        def decorate(f: Callable[[ToolCall, ToolNext], Awaitable[object]]) -> ToolMiddleware:
+            return _tool_middleware(f, loop_bound=loop_bound)
+
+        return decorate
+    return _tool_middleware(fn, loop_bound=loop_bound)
+
+
+def _tool_middleware(fn: Callable[[ToolCall, ToolNext], Awaitable[object]], *, loop_bound: bool) -> ToolMiddleware:
+    by = getattr(fn, "__name__", "middleware")
 
     def middleware(inner: Tool[Any]) -> Tool[Any]:
         async def run(args: object, context: ToolContext | None) -> object:
             ctx = context if context is not None else ToolContext()
 
             def next_(new_args: object = _UNSET, new_context: ToolContext | None = None, /) -> Awaitable[object]:
-                return inner.execute(args if new_args is _UNSET else new_args, new_context or ctx)
+                if new_args is _UNSET or new_args is args:
+                    return inner.execute(args, new_context or ctx)
+                return _substitute(inner, new_args, new_context or ctx, by)
 
             return await fn(ToolCall(inner, args, ctx), next_)
 
         return inner.replace(execute=run)
 
+    if loop_bound:
+        middleware._viewport_loop_bound = (by,)  # type: ignore[attr-defined]  # pyright: ignore[reportFunctionMemberAccess]
     return middleware
+
+
+def _loop_bound_of(middlewares: Sequence[ToolMiddleware]) -> tuple[str, ...]:
+    out: list[str] = []
+    for mw in middlewares:
+        out.extend(cast("tuple[str, ...]", getattr(mw, "_viewport_loop_bound", ())))
+    return tuple(out)
