@@ -26,6 +26,20 @@ export type SinkLike = Sink | ((event: Event) => void);
 
 const toSink = (s: SinkLike): Sink => (typeof s === "function" ? { emit: s } : s);
 
+/** One recorded call's mutable state, shared by its middlewares and its body (see tool.ts). */
+export interface CallState {
+  readonly parse: object;
+  args: unknown;
+  by?: string;
+  ran?: { view: unknown; by?: string };
+  body?: { result: unknown };
+  /** JSONPath selectors over the arguments a middleware marked secret for this call (`call.mask`). */
+  masks?: unknown[][];
+  start?: () => void;
+  /** Set once the start event was delivered: `call.mask` after that is too late. */
+  started?: boolean;
+}
+
 interface Scope {
   readonly sinks: readonly Sink[];
   readonly parentId?: string;
@@ -39,7 +53,7 @@ interface Scope {
    * This call's approved view (the frozen, validated arguments gates approve and the trajectory records), the
    * validator that produced it, and the view a middleware substituted through `next(args)`, with its name.
    */
-  readonly validated?: { readonly parse: object; args: unknown; substituted?: { view: unknown; by: string } };
+  readonly validated?: CallState;
   /** The innermost tool server (`withToolServer`), consulted where a tool body would run. */
   readonly toolServer?: unknown;
   /** Set by the tool body when a server answered, so the recorded `tool_call` says the call never ran for real. */

@@ -7,7 +7,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from enum import Enum
 from typing import Final, NoReturn, TypeAlias, cast
 
@@ -288,7 +288,9 @@ def _reveal(value: object, dumped: object) -> object:
     if callable(reveal) and hasattr(type(value), "get_secret_value"):
         secret: object = reveal()
         if isinstance(secret, bytes):
-            return secret.decode("utf-8", errors="replace")
+            # Strict: secret bytes that are not UTF-8 raise (a tool refuses them as having no JSON form), never a
+            # lossy decode under which two different keys would look the same.
+            return secret.decode("utf-8")
         return to_json_value(secret)
     if isinstance(value, BaseModel):
         return reveal_secrets(value, dumped)
@@ -312,7 +314,8 @@ def _reveal(value: object, dumped: object) -> object:
         members = list(cast("set[object]", value))  # pydantic dumps a set in its iteration order
         parts = cast("list[object]", dumped)
         if len(members) == len(parts):
-            return [_reveal(v, d) for v, d in zip(members, parts, strict=True)]
+            revealed = [_reveal(v, d) for v, d in zip(members, parts, strict=True)]
+            return sorted(revealed, key=_member_key)  # canonical order, not the hash seed's
     return dumped  # pyright: ignore[reportUnknownVariableType]  # narrowed by the isinstance checks above
 
 
@@ -334,7 +337,24 @@ def to_json_value(value: object) -> object:
     if isinstance(value, Mapping):
         m = cast("Mapping[object, object]", value)
         return {k: to_json_value(v) for k, v in m.items()}
+    if isinstance(value, (set, frozenset)):  # in canonical order (by each member's JCS text), never the hash seed's
+        return set_order([to_json_value(x) for x in cast("Iterable[object]", value)])
     if isinstance(value, (list, tuple)):
         items = cast("Sequence[object]", value)
         return [to_json_value(x) for x in items]
     return value
+
+
+def _member_key(v: object) -> str:
+    from ._canonical import jcs  # noqa: PLC0415 - _canonical imports this module
+
+    try:
+        return jcs(v)
+    except Exception:
+        return repr(v)
+
+
+def set_order(items: list[object]) -> list[object]:
+    """Internal to core: set members (already JSON) in canonical order, by each member's JCS text, so a set dumps and
+    digests the same in every process."""
+    return sorted(items, key=_member_key)

@@ -1,0 +1,198 @@
+{
+  "description": "call.mask(jsonpaths) from a middleware before next(): `expect` is the recorded final tool_call args and `expect_start` the start event's, with VIEWPORT_REDACT_KEY = the bytes 00..1f as 64 hex digits and no tenant. `substitute` is passed to next(); `late` calls mask after next(); `code` is the error the call fails with.",
+  "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "cases": [
+    {
+      "name": "the root path masks the whole arguments as one marker",
+      "args": {
+        "a": 1,
+        "b": "x"
+      },
+      "mask": [
+        "$"
+      ],
+      "expect": "[redacted hmac:bc5354550a7b]",
+      "expect_start": "[redacted hmac:bc5354550a7b]"
+    },
+    {
+      "name": "a nested path",
+      "args": {
+        "url": "u",
+        "headers": {
+          "Authorization": "Bearer sk-1",
+          "Accept": "json"
+        }
+      },
+      "mask": [
+        "$.headers.Authorization"
+      ],
+      "expect": {
+        "url": "u",
+        "headers": {
+          "Authorization": "[redacted hmac:ff703bc9dfa9]",
+          "Accept": "json"
+        }
+      },
+      "expect_start": {
+        "url": "u",
+        "headers": {
+          "Authorization": "[redacted hmac:ff703bc9dfa9]",
+          "Accept": "json"
+        }
+      }
+    },
+    {
+      "name": "overlapping paths mask the outer one",
+      "args": {
+        "headers": {
+          "Authorization": "Bearer sk-1"
+        },
+        "n": 1
+      },
+      "mask": [
+        "$.headers.Authorization",
+        "$.headers"
+      ],
+      "expect": {
+        "headers": "[redacted hmac:e6e5572e893e]",
+        "n": 1
+      },
+      "expect_start": {
+        "headers": "[redacted hmac:e6e5572e893e]",
+        "n": 1
+      }
+    },
+    {
+      "name": "a wildcard masks every match",
+      "args": {
+        "cards": [
+          {
+            "number": "4111"
+          },
+          {
+            "number": "5555"
+          }
+        ],
+        "n": 2
+      },
+      "mask": [
+        "$.cards[*].number"
+      ],
+      "expect": {
+        "cards": [
+          {
+            "number": "[redacted hmac:855b8ef6fb75]"
+          },
+          {
+            "number": "[redacted hmac:2229ac5b2b42]"
+          }
+        ],
+        "n": 2
+      },
+      "expect_start": {
+        "cards": [
+          {
+            "number": "[redacted hmac:855b8ef6fb75]"
+          },
+          {
+            "number": "[redacted hmac:2229ac5b2b42]"
+          }
+        ],
+        "n": 2
+      }
+    },
+    {
+      "name": "a negative index",
+      "args": {
+        "xs": [
+          "a",
+          "b",
+          "c"
+        ]
+      },
+      "mask": [
+        "$.xs[-1]"
+      ],
+      "expect": {
+        "xs": [
+          "a",
+          "b",
+          "[redacted hmac:5b86cb382339]"
+        ]
+      },
+      "expect_start": {
+        "xs": [
+          "a",
+          "b",
+          "[redacted hmac:5b86cb382339]"
+        ]
+      }
+    },
+    {
+      "name": "a path that selects nothing masks nothing",
+      "args": {
+        "a": 1
+      },
+      "mask": [
+        "$.missing.deep"
+      ],
+      "expect": {
+        "a": 1
+      },
+      "expect_start": {
+        "a": 1
+      }
+    },
+    {
+      "name": "a substitution's new nodes are masked too",
+      "args": {
+        "a": 1
+      },
+      "mask": [
+        "$.token"
+      ],
+      "substitute": {
+        "a": 1,
+        "token": "tok_NEW"
+      },
+      "expect": {
+        "a": 1,
+        "token": "[redacted hmac:b54d2ebb38a8]"
+      },
+      "expect_start": {
+        "a": 1
+      }
+    },
+    {
+      "name": "an invalid path is refused",
+      "args": {
+        "a": 1
+      },
+      "mask": [
+        "$..n"
+      ],
+      "code": "core.path_invalid"
+    },
+    {
+      "name": "an empty path string is refused",
+      "args": {
+        "a": 1
+      },
+      "mask": [
+        ""
+      ],
+      "code": "core.path_invalid"
+    },
+    {
+      "name": "mask after next() is refused",
+      "args": {
+        "a": 1
+      },
+      "mask": [
+        "$.a"
+      ],
+      "late": true,
+      "code": "core.mask_too_late"
+    }
+  ]
+}

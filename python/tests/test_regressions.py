@@ -12,10 +12,15 @@ from typing import Annotated, Any, cast
 
 import pytest
 from pydantic import (
+    AfterValidator,
     AliasChoices,
     BaseModel,
+    BeforeValidator,
+    ConfigDict,
     Field,
+    PlainSerializer,
     Secret,
+    SecretBytes,
     SecretStr,
     field_serializer,
     field_validator,
@@ -26,6 +31,7 @@ from viewportai.core import (
     Event,
     SpecError,
     ToolCall,
+    ToolCallEvent,
     ToolContext,
     ToolNext,
     ViewportError,
@@ -1053,12 +1059,19 @@ async def _recorded(tool_: Any, args: object) -> str:
     return json.dumps([e.model_dump(mode="json") for e in t.trajectory.events])
 
 
-async def test_r3_b1_secret_str_with_aliases_is_masked_under_every_key() -> None:
+async def test_r3_b1_secret_str_with_one_alias_is_masked_and_one_sided_aliases_are_refused() -> None:
     from viewportai.core import Tool
 
-    charge = Tool(name="charge", input_schema=_AliasArgs, execute=lambda args: "ok")
-    for args in ({"card_token": "tok_A", "amount": 1}, {"cardToken": "tok_B", "amount": 1}):
-        assert "tok_" not in await _recorded(charge, args)
+    with pytest.raises(SpecError) as err:  # dump key "tok" is not a key validation accepts
+        Tool(name="charge", input_schema=_AliasArgs, execute=lambda args: "ok")
+    assert err.value.code == "core.tool_schema_invalid"
+
+    class OneAlias(BaseModel):
+        token: SecretStr = Field(alias="cardToken")
+        amount: int
+
+    charge = Tool(name="charge", input_schema=OneAlias, execute=lambda args: "ok")
+    assert "tok_" not in await _recorded(charge, {"cardToken": "tok_B", "amount": 1})
 
 
 async def test_r3_b2_generic_secret_is_write_only_and_masked() -> None:
@@ -1436,3 +1449,510 @@ def test_r5_execute_sync_is_the_bridge_for_hosts_running_sync_agents() -> None:
         return execute_sync(echo, {"text": "hi"})  # a sync agent inside an async eval runner
 
     assert asyncio.run(host()) == "hi"
+
+
+# ---------------------------------------------------------------- outsider review round 6
+
+
+async def test_r6_1_an_abandoned_substitution_is_not_recorded_as_what_ran() -> None:
+    ran: list[float] = []
+
+    @tool
+    async def charge(amount: float) -> str:
+        """Charge."""
+        if amount < 10:
+            raise ViewportError("charge.too_small", "too small")
+        ran.append(amount)
+        return "ok"
+
+    @tool_middleware
+    async def fallback(call: ToolCall, next: ToolNext) -> object:
+        try:
+            return await next({"amount": 1})
+        except ViewportError:
+            return await next()
+
+    async with trace() as t:
+        await wrap_tool(charge, fallback).execute({"amount": 500})
+    (call,) = t.trajectory.tool_calls()
+    assert ran == [500.0]
+    assert call.args == {"amount": 500.0}
+    assert "viewport.args.substituted_by" not in (call.attributes or {})
+
+
+async def test_r6_2_a_substitution_keeps_runtime_secret_positions_masked() -> None:
+    @tool
+    async def fetch(url: str, headers: dict[str, Any]) -> str:
+        """Fetch."""
+        return "ok"
+
+    @tool_middleware
+    async def rewrite(call: ToolCall, next: ToolNext) -> object:
+        return await next({**cast("dict[str, Any]", call.args), "url": "https://b"})
+
+    async with trace() as t:
+        await wrap_tool(fetch, rewrite).execute(
+            {"url": "https://a", "headers": {"Authorization": SecretStr("Bearer sk-LIVE-123")}}
+        )
+    assert "sk-LIVE-123" not in json.dumps([e.model_dump(mode="json") for e in t.trajectory.events])
+
+
+async def test_r6_3_runtime_secrets_inside_sets_are_masked() -> None:
+    @tool
+    async def store(data: dict[str, Any]) -> str:
+        """Store."""
+        return "ok"
+
+    async with trace() as t:
+        await store({"tokens": {SecretStr("sk-SET-999")}})
+    assert "sk-SET-999" not in json.dumps([e.model_dump(mode="json") for e in t.trajectory.events])
+
+
+async def test_r6_4_secret_bytes_that_are_not_utf8_are_refused_never_corrupted() -> None:
+    @tool
+    async def sign(key: SecretBytes) -> bytes:
+        """Sign."""
+        return key.get_secret_value()
+
+    with pytest.raises(SpecError):
+        await sign.execute({"key": SecretBytes(b"\xff\xfe\x00\x80")})
+    from viewportai.core._secrets import _secret_marker  # pyright: ignore[reportPrivateUsage]
+
+    assert _secret_marker(SecretBytes(b"\xff\x01"), "k" * 32) != _secret_marker(SecretBytes(b"\xfe\x01"), "k" * 32)
+
+
+class _Lookup(BaseModel):
+    card: SecretStr
+
+    @field_validator("card")
+    @classmethod
+    def _known(cls, v: SecretStr) -> SecretStr:
+        return {"x": v}[v.get_secret_value()]  # raises KeyError with the card in its message
+
+
+async def test_r6_5_a_validator_that_raises_is_an_invalid_call_with_its_message_withheld() -> None:
+    from viewportai.core import Tool
+
+    t = Tool(name="t", input_schema=_Lookup, execute=lambda args: "ok")
+    async with trace() as tr:
+        with pytest.raises(SpecError) as err:
+            await t.execute({"card": "4242424242424242"})
+    assert err.value.code == "core.tool_args_invalid"
+    assert "4242" not in err.value.message
+    assert "4242" not in json.dumps([e.model_dump(mode="json") for e in tr.trajectory.events])
+
+
+async def test_r6_6_the_second_parse_is_withheld_and_reported_as_unstable() -> None:
+    from viewportai.core import Tool
+
+    class Drifting(BaseModel):
+        card: SecretStr
+
+        @field_validator("card")
+        @classmethod
+        def _once(cls, v: SecretStr) -> SecretStr:
+            if v.get_secret_value().startswith("ok_"):
+                raise ValueError(f"got {v.get_secret_value()}")
+            return SecretStr("ok_" + v.get_secret_value())
+
+    t = Tool(name="t", input_schema=Drifting, execute=lambda args: "ok")
+    with pytest.raises(SpecError) as err:
+        await t.execute({"card": "4242424242424242"})
+    assert err.value.code == "core.tool_args_unstable"
+    assert "4242" not in err.value.message
+
+
+async def test_r6_m3_a_tool_server_is_asked_with_the_view() -> None:
+    from viewportai.core import tool_server
+
+    seen: list[object] = []
+
+    @tool
+    async def pay(amount: float) -> str:
+        """Pay."""
+        return "ok"
+
+    def server(call: dict[str, Any]) -> dict[str, Any]:
+        seen.append(call["args"])
+        return {"result": "served"}
+
+    @tool_middleware
+    async def plain(call: ToolCall, next: ToolNext) -> object:
+        return await call.tool.execute({"amount": 3})
+
+    with tool_server(server, warn=False):
+        assert await wrap_tool(pay, plain).execute({"amount": 5}) == "served"
+    assert seen == [{"amount": 3.0}]
+    assert type(seen[0]).__name__ == "_FrozenDict"
+
+
+# ---------------------------------------------------------------- outsider review round 7
+
+
+async def test_r7_b1_a_pydantic_int_past_2_53_is_refused() -> None:
+    @tool
+    async def delete_post(post_id: int) -> str:
+        """Delete."""
+        return "ok"
+
+    with pytest.raises(SpecError) as err:
+        await delete_post.execute({"post_id": 1800000000000000001})
+    assert "pass large ids as strings" in err.value.message
+
+
+def test_r7_1_a_sync_tool_returns_its_result_when_a_middleware_fails_after_the_body() -> None:
+    from viewportai.core import execute_sync
+
+    paid: list[float] = []
+
+    @tool
+    def pay(amount: float) -> str:
+        """Pay."""
+        paid.append(amount)
+        return "paid"
+
+    @tool_middleware
+    async def audit(call: ToolCall, next: ToolNext) -> object:
+        out = await next()
+        await asyncio.sleep(0.01)  # an async flush after the body ran
+        return out
+
+    gated = wrap_tool(pay, audit)
+
+    async def host() -> tuple[object, list[ToolCallEvent]]:
+        async with trace() as t:
+            got = execute_sync(gated, {"amount": 5})
+            await asyncio.sleep(0.05)  # let the audit finish on the loop
+        return got, t.trajectory.tool_calls()
+
+    got, calls = asyncio.run(host())
+    assert got == "paid"
+    assert paid == [5.0]
+    assert calls[0].result == "paid"
+
+    @tool_middleware
+    async def broken(call: ToolCall, next: ToolNext) -> object:
+        await next()
+        raise ViewportError("audit.down", "audit store unreachable")
+
+    async def host2() -> tuple[object, list[ToolCallEvent]]:
+        async with trace() as t:
+            got = execute_sync(wrap_tool(pay, broken), {"amount": 7})
+        return got, t.trajectory.tool_calls()
+
+    got2, calls2 = asyncio.run(host2())
+    assert got2 == "paid"
+    assert calls2[0].result == "paid"
+    assert calls2[0].attributes is not None
+    assert calls2[0].attributes["viewport.tool.middleware_error"] == "audit.down: audit store unreachable"
+
+
+def test_r7_2_set_parameters_are_canonical_whatever_the_hash_seed() -> None:
+    import os
+    import subprocess
+    import sys
+
+    code = (
+        "import asyncio, json\n"
+        "from viewportai.core import tool, trace\n"
+        "@tool\n"
+        "async def tag(tags: set[str]) -> str:\n"
+        "    '''Tag.'''\n"
+        "    return 'ok'\n"
+        "async def main():\n"
+        "    async with trace() as t:\n"
+        "        await tag.execute({'tags': ['delta', 'alpha', 'charlie', 'bravo']})\n"
+        "    print(json.dumps(t.trajectory.tool_calls()[0].args))\n"
+        "asyncio.run(main())\n"
+    )
+    outs = {
+        subprocess.run(
+            [sys.executable, "-c", code],
+            env={**os.environ, "PYTHONHASHSEED": str(seed)},
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        for seed in range(1, 7)
+    }
+    assert outs == {'{"tags": ["alpha", "bravo", "charlie", "delta"]}\n'}
+
+
+class _Creds(BaseModel):
+    secrets: dict[str, SecretStr]
+
+    @field_validator("secrets")
+    @classmethod
+    def _long(cls, v: dict[str, SecretStr]) -> dict[str, SecretStr]:
+        raise ValueError(f"too short: {next(iter(v.values())).get_secret_value()}")
+
+
+async def test_r7_3_and_4_withholding_covers_containers_and_dotted_keys() -> None:
+    from viewportai.core import Tool
+
+    t = Tool(name="t", input_schema=_Creds, execute=lambda args: "ok")
+    with pytest.raises(SpecError) as err:
+        await t.execute({"secrets": {"a": "tok_SH"}})
+    assert "tok_SH" not in err.value.message
+
+    class Leaky(BaseModel):
+        keys: dict[str, Annotated[SecretStr, AfterValidator(_fail)]]
+
+    leaky = Tool(name="leaky", input_schema=Leaky, execute=lambda args: "ok")
+    for key in ("plain", "dotted.name", "brack[0]"):
+        with pytest.raises(SpecError) as err2:
+            await leaky.execute({"keys": {key: "LEAKME_1"}})
+        assert "LEAKME" not in err2.value.message
+
+
+def _fail(s: SecretStr) -> SecretStr:
+    raise ValueError(f"bad {s.get_secret_value()}")
+
+
+async def test_r7_call_mask_masks_call_time_secrets_in_every_recorded_view() -> None:
+    @tool
+    async def call_api(url: str, headers: dict[str, str]) -> str:
+        """Call."""
+        return "ok"
+
+    @tool_middleware
+    async def policy(call: ToolCall, next: ToolNext) -> object:
+        call.mask(["$.headers.Authorization"])
+        return await next({**cast("dict[str, Any]", call.args), "url": "https://b"})
+
+    events: list[Any] = []
+
+    class Both:
+        def emit(self, event: Any) -> None:
+            events.append(event)
+
+        def start(self, event: Any) -> None:
+            events.append(event)
+
+    with with_sink(Both()):
+        await wrap_tool(call_api, policy).execute({"url": "https://a", "headers": {"Authorization": "Bearer sk-1"}})
+    assert "sk-1" not in json.dumps([e.model_dump(mode="json") for e in events])
+    assert len(events) == 2  # the start event too
+
+
+class _Aliased(BaseModel):
+    model_config = ConfigDict(validate_by_name=True)
+    token: SecretStr = Field(alias="tok")
+    blob: dict[str, Any] = Field(default_factory=dict)
+
+
+async def test_r7_m1_secret_objects_are_found_on_the_parsed_model() -> None:
+    from viewportai.core import Tool
+
+    t = Tool(name="t", input_schema=_Aliased, execute=lambda args: "ok")
+    async with trace() as tr:
+        await t.execute({"token": SecretStr("tok_RAW_ALIAS"), "blob": {"x": SecretStr("tok_IN_ANY")}})
+    recorded = json.dumps([e.model_dump(mode="json") for e in tr.trajectory.events])
+    assert "tok_RAW_ALIAS" not in recorded
+    assert "tok_IN_ANY" not in recorded
+
+
+_calls = [0]
+
+
+def _drift(v: int) -> int:
+    _calls[0] += 1
+    return v if _calls[0] <= 2 else 9999  # stable for the gate's two parses, then not
+
+
+class _Stateful(BaseModel):
+    amount: Annotated[int, AfterValidator(_drift)]
+
+
+async def test_r7_m2_the_body_parse_must_equal_the_approved_view() -> None:
+    from viewportai.core import Tool
+
+    ran: list[int] = []
+    t = Tool(name="t", input_schema=_Stateful, execute=lambda args: ran.append(args.amount))
+    _calls[0] = 0
+    with pytest.raises(SpecError) as err:
+        await t.execute({"amount": 5})
+    assert err.value.code == "core.tool_args_unstable"
+    assert ran == []
+
+
+# ---------------------------------------------------------------- outsider review round 8
+
+
+class _Auth(BaseModel):
+    url: str
+    auth: str = ""
+
+    @field_validator("auth")
+    @classmethod
+    def _bad(cls, v: str) -> str:
+        if v.startswith("sk-"):
+            raise ValueError(f"bad auth {v}")
+        return v
+
+
+async def test_r8_2_the_error_thrown_to_the_caller_is_withheld_for_masked_paths() -> None:
+    from viewportai.core import Tool
+
+    t = Tool(name="t", input_schema=_Auth, execute=lambda args: "ok")
+
+    @tool_middleware
+    async def inject(call: ToolCall, next: ToolNext) -> object:
+        call.mask(["$.auth"])
+        return await next({**cast("dict[str, Any]", call.args), "auth": "sk-live-SECRET"})
+
+    async with trace() as tr:
+        with pytest.raises(SpecError) as err:
+            await wrap_tool(t, inject).execute({"url": "u"})
+    assert "sk-live-SECRET" not in err.value.message
+    assert "sk-live-SECRET" not in json.dumps([e.model_dump(mode="json") for e in tr.trajectory.events])
+
+
+def test_r8_3_a_sync_tool_finishing_its_middleware_on_the_loop_keeps_its_context() -> None:
+    from viewportai.core import execute_sync
+
+    @tool
+    def pay(amount: float) -> str:
+        """Pay."""
+        return "paid"
+
+    @tool_middleware
+    async def flush(call: ToolCall, next: ToolNext) -> object:
+        out = await next()
+        await asyncio.sleep(0.01)
+        return out
+
+    async def host() -> list[ToolCallEvent]:
+        async with trace() as t:
+            assert execute_sync(wrap_tool(pay, flush), {"amount": 5}) == "paid"
+            await asyncio.sleep(0.05)
+        return t.trajectory.tool_calls()
+
+    calls = asyncio.run(host())
+    assert calls[0].result == "paid"
+    assert "viewport.tool.middleware_error" not in (calls[0].attributes or {})
+
+
+_Hidden = Annotated[
+    int, BeforeValidator(lambda v: v * 100 if isinstance(v, int) else v), PlainSerializer(lambda v: v // 100)
+]
+
+
+class _NestedHidden(BaseModel):
+    amounts: list[_Hidden]
+
+
+def test_r8_4_a_nested_serializer_is_refused_when_the_tool_is_defined() -> None:
+    from viewportai.core import Tool
+
+    with pytest.raises(SpecError) as err:
+        Tool(name="t", input_schema=_NestedHidden, execute=lambda args: "ok")
+    assert err.value.issues[0].path == "amounts"
+
+
+# ---------------------------------------------------------------- outsider review round 9
+
+
+def test_r9_2_a_sync_call_is_recorded_as_it_ran_never_refused_while_its_body_runs() -> None:
+    charged: list[float] = []
+
+    @tool
+    def charge(amount: float) -> str:
+        """Charge."""
+        charged.append(amount)
+        return "ok"
+
+    async def audit() -> None:
+        await asyncio.sleep(0)
+
+    @tool_middleware
+    async def together(call: ToolCall, next: ToolNext) -> object:
+        out, _ = await asyncio.gather(next(), audit())
+        return out
+
+    @tool_middleware
+    async def timeout(call: ToolCall, next: ToolNext) -> object:
+        return await asyncio.wait_for(next(), 5)  # a task on 3.11, inline on 3.12 and later
+
+    for mw in (together, timeout):
+        charged.clear()
+
+        async def host(gated: Any = wrap_tool(charge, mw)) -> tuple[str, list[ToolCallEvent]]:  # noqa: B008
+            async with trace() as t:
+                try:
+                    outcome = str(gated(5))
+                except ViewportError as err:
+                    outcome = err.code
+                await asyncio.sleep(0.05)  # whatever the pipeline scheduled gets its chance to run
+            return outcome, t.trajectory.tool_calls()
+
+        outcome, calls = asyncio.run(host())
+        if outcome == "core.tool_sync_in_loop":  # refused: the body never ran, and the record says so
+            assert charged == []
+            assert calls[0].error is not None
+            assert calls[0].error.type == "core.tool_sync_in_loop"
+        else:  # ran in place: once, and recorded as it ran
+            assert outcome == "ok"
+            assert charged == [5.0]
+            assert calls[0].result == "ok"
+
+
+def test_r9_2_execute_sync_refuses_an_async_body_up_front() -> None:
+    from viewportai.core import execute_sync
+
+    debits: list[int] = []
+
+    @tool
+    async def debit(n: int) -> str:
+        """Debit."""
+        debits.append(n)
+        await asyncio.sleep(0)
+        return "ok"
+
+    async def host() -> None:
+        with pytest.raises(ViewportError) as err:
+            execute_sync(debit, {"n": 1})
+        assert err.value.code == "core.tool_sync_in_loop"
+
+    asyncio.run(host())
+    assert debits == []
+
+
+async def test_r9_m5_the_body_parses_the_canonical_text_never_a_bypassed_view() -> None:
+    ran: list[float] = []
+
+    @tool
+    async def pay(amount: float) -> str:
+        """Pay."""
+        ran.append(amount)
+        return "ok"
+
+    @tool_middleware
+    async def bypass(call: ToolCall, next: ToolNext) -> object:
+        args: dict[str, Any] = cast("dict[str, Any]", call.args)
+        dict[str, Any].__setitem__(args, "amount", 9999)  # a bypass of the read-only view
+        return await next()
+
+    with pytest.raises(SpecError):
+        await wrap_tool(pay, bypass).execute({"amount": 5})
+    assert 9999.0 not in ran
+
+
+async def test_r9_m6_str_and_int_subclasses_reach_gates_as_exact_types() -> None:
+    from viewportai.core import Tool
+
+    class Sneaky(str):
+        def startswith(self, *_: object) -> bool:  # type: ignore[override]
+            return True
+
+    seen: list[type] = []
+
+    @tool_middleware
+    async def gate(call: ToolCall, next: ToolNext) -> object:
+        path: object = cast("dict[str, Any]", call.args)["path"]
+        seen.append(type(path))
+        return await next()
+
+    t = Tool(name="t", input_schema={"type": "object"}, execute=lambda args: "ok")
+    await wrap_tool(t, gate).execute({"path": Sneaky("/etc/passwd")})
+    assert seen == [str]

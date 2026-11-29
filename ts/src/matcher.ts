@@ -871,7 +871,43 @@ const isJsonText = (v: Value, parse: boolean) => !parse && typeof v === "string"
 
 /** `json_schema` and `jsonpath` read strings as JSON documents, unless compiled not to. */
 function jsonDocument(v: Value, parse: boolean): { ok: true; value: unknown } | { ok: false } {
-  return parse && typeof v === "string" ? parseJson(v) : { ok: true, value: v };
+  if (!parse || typeof v !== "string") return { ok: true, value: v };
+  // A JSON string with a duplicate key is undecidable, as the YAML loader refuses one: a parser downstream that keeps
+  // the first key would act on a value the policy never saw.
+  const doc = parseJson(v);
+  return doc.ok && hasDuplicateKeys(v) ? { ok: false } : doc;
+}
+
+/** Whether valid JSON text repeats a key inside one object (keys compared after decoding escapes). */
+function hasDuplicateKeys(text: string): boolean {
+  const stack: Array<Set<string> | null> = [];
+  let expectKey = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      let j = i + 1;
+      while (text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
+      const top = stack[stack.length - 1];
+      if (expectKey && top) {
+        const key = JSON.parse(text.slice(i, j + 1)) as string;
+        if (top.has(key)) return true;
+        top.add(key);
+        expectKey = false;
+      }
+      i = j;
+    } else if (c === "{") {
+      stack.push(new Set());
+      expectKey = true;
+    } else if (c === "[") {
+      stack.push(null);
+      expectKey = false;
+    } else if (c === "}" || c === "]") {
+      stack.pop();
+      expectKey = false;
+    } else if (c === ",") expectKey = stack[stack.length - 1] != null;
+    else if (c === ":") expectKey = false;
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------- public API

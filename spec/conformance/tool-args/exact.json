@@ -1,0 +1,139 @@
+{
+  "description": "Tool arguments must be exact in the view gates approve and the trajectory records: integers within +/-(2^53 - 1) and well-formed Unicode text. Each case calls a tool whose input_schema is {\"type\": \"object\"} with `args`; `issues` lists the refusal (code core.tool_args_invalid), or the call succeeds and returns the args (or `returns`: numbers in canonical form, -0 as 0 and an integral float as an integer).",
+  "cases": [
+    {
+      "name": "the largest safe integer is accepted",
+      "args": {
+        "id": 9007199254740991
+      }
+    },
+    {
+      "name": "the smallest safe integer is accepted",
+      "args": {
+        "id": -9007199254740991
+      }
+    },
+    {
+      "name": "one past the largest safe integer is refused",
+      "args": {
+        "id": 9007199254740992
+      },
+      "issues": [
+        {
+          "path": "id",
+          "code": "tool_args_invalid",
+          "message": "integer outside +/-(2^53 - 1) cannot be approved exactly; pass large ids as strings"
+        }
+      ]
+    },
+    {
+      "name": "one past the smallest safe integer is refused",
+      "args": {
+        "id": -9007199254740992
+      },
+      "issues": [
+        {
+          "path": "id",
+          "code": "tool_args_invalid",
+          "message": "integer outside +/-(2^53 - 1) cannot be approved exactly; pass large ids as strings"
+        }
+      ]
+    },
+    {
+      "name": "a snowflake id is refused, inside an array too",
+      "args": {
+        "ids": [
+          1,
+          1800000000000000001
+        ]
+      },
+      "issues": [
+        {
+          "path": "ids[1]",
+          "code": "tool_args_invalid",
+          "message": "integer outside +/-(2^53 - 1) cannot be approved exactly; pass large ids as strings"
+        }
+      ]
+    },
+    {
+      "name": "a large id as a string is accepted",
+      "args": {
+        "id": "1800000000000000001"
+      }
+    },
+    {
+      "name": "a large integral number within 2^53 is accepted, as an integer",
+      "args": {
+        "x": 1500000000000000.0
+      },
+      "returns": {
+        "x": 1500000000000000
+      }
+    },
+    {
+      "name": "an integral float past 2^53 is refused",
+      "args": {
+        "x": 1e+300
+      },
+      "issues": [
+        {
+          "path": "x",
+          "code": "tool_args_invalid",
+          "message": "integer outside +/-(2^53 - 1) cannot be approved exactly; pass large ids as strings"
+        }
+      ]
+    },
+    {
+      "name": "a lone surrogate in a value is refused",
+      "args": {
+        "s": "a\ud800b"
+      },
+      "issues": [
+        {
+          "path": "s",
+          "code": "tool_args_invalid",
+          "message": "a lone surrogate is not valid Unicode text"
+        }
+      ]
+    },
+    {
+      "name": "a lone surrogate in a key is refused",
+      "args": {
+        "k\udc00": 1
+      },
+      "issues": [
+        {
+          "path": "[\"k\\udc00\"]",
+          "code": "tool_args_invalid",
+          "message": "a lone surrogate is not valid Unicode text"
+        }
+      ]
+    },
+    {
+      "name": "a surrogate pair is well-formed text",
+      "args": {
+        "s": "\ud83d\ude00"
+      }
+    },
+    {
+      "name": "-0 reaches the body as 0, the value its digest names",
+      "args": {
+        "x": -0.0
+      },
+      "returns": {
+        "x": 0
+      }
+    },
+    {
+      "name": "an integral float reaches the body as an integer",
+      "args": {
+        "x": 1.0,
+        "y": 2.5
+      },
+      "returns": {
+        "x": 1,
+        "y": 2.5
+      }
+    }
+  ]
+}

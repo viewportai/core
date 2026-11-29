@@ -40,6 +40,16 @@ Notes:
   core cannot run (an MCP tool using `unevaluatedProperties`) still wraps through `wrapTool`: its args get the JSON
   check and the copy, are masked as unvalidated, and its own server validates the rest. Python has no such fallback
   yet: `Tool(...)` raises `core.tool_schema_invalid` for that schema.
+- `call.mask(jsonpaths)` marks parts of a call's arguments secret at call time (a policy's secrets), as JSONPaths over
+  the arguments: `$.headers.Authorization`, `$.cards[*].number`, or `$` for all of them (one marker). The paths are
+  unioned with the schema's secret positions (`writeOnly`, `x-viewport-secret: true`, `format: "password"`) and
+  masked in the recorded start and final events, in any substituted arguments, and in validation errors that touch
+  them, both the recorded error and the one thrown to the caller. Call it before `next()`: the start event waits
+  until the call reaches its body, and `call.mask` after that throws `core.mask_too_late`. An invalid JSONPath throws
+  `core.path_invalid`.
+- A middleware that fails after the body returned cannot undo the body's effect: the recorded `tool_call` holds the
+  result and the failure as `viewport.tool.middleware_error`. TypeScript and async Python still raise the failure to
+  the caller; a Python sync tool run in place returns the result.
 - A tool that turns bad arguments into a readable result itself (Context's `load_skill` answers `not_found` with a
   hint) opts out with `validate: false` (TS `defineTool`) / `validate=False` (Python `Tool(...)`, JSON Schema only).
   Its arguments are still copied and recorded, and later `wrapTool` calls keep the opt-out.

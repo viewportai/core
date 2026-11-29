@@ -33,6 +33,32 @@ The first version of both packages. Not on npm or PyPI yet; install from source.
 - Ids (`<prefix>_<ulid>`), injectable clocks, `stableJson`, canonical JSON and RFC 8785 JCS digests.
   The system clock reads wall time (`Date.now()`, `time.time()`) and never goes backwards; the monotonic clock only
   refines readings and runs waits, so timestamps stay right across system sleep.
+- Review 9: masking fails closed under every applicator: a secret or any `$ref` inside `contentSchema` or
+  `propertyNames` (pydantic's `Json[Model]` emits one) masks the value, and a `$ref` in an unknown keyword masks the
+  whole arguments. The call's secret strings (6 or more characters at a masked position, from the schema or `call.mask`)
+  are scrubbed by exact match from recorded and thrown errors, middleware errors and recorded string results. Arguments
+  a plain middleware changed are recorded as what ran in both languages. A Python sync call is never recorded as refused
+  while its body runs: refused before the body, the body never starts later; started, the record waits for its real
+  outcome; `execute_sync` refuses async bodies. Python tool bodies parse the view's canonical text; `str` / `int` /
+  `float` subclasses become exact types. Vectors in `spec/conformance/tool-args/record.json` and `secrets/mask.json`.
+- Review 8: `call.mask(["$"])` masks the whole arguments (it was skipped in TypeScript and broke recording in
+  Python); a path the view has but the record cannot be walked to masks the whole arguments; errors thrown to the
+  caller are withheld for `call.mask` paths over every view the call held; `call.mask` after `next()` throws
+  `core.mask_too_late`; a Python sync tool's remaining middleware runs as a Task in the call's own context; custom
+  serializers at any depth and one-sided aliases are refused when a Python tool is defined; -0 reaches the body as 0
+  and a Python integral float as an integer (vectors in `spec/conformance/tool-args/`).
+- Exact views (review 7): integers past +/-(2^53 - 1) and lone surrogates are refused as tool arguments in both
+  languages (pass large ids as strings), so no two different arguments share a digest or a marker; Python sets are
+  listed in canonical order; validator messages on a container that holds a secret, or at a key with `.` or `[`, are
+  withheld; the body's fresh parse must equal the approved view. `call.mask(jsonpaths)` (JSONPaths over the arguments,
+  both languages) marks call-time secrets, masked in the start and final events (the start event now waits until the
+  call reaches its body) and in errors that touch them. `x-viewport-secret: true` and `format: "password"` mark values
+  secret like `writeOnly`. The `json_schema` and `jsonpath` operators are `unknown` on a JSON string with a duplicate
+  key.
+- What you approve is what runs (DESIGN.md section 5), round 6: the trajectory records the attempt that last reached
+  the body (an abandoned substitution is not recorded); runtime secret positions survive a substitution; secrets in
+  sets are masked; a validator that throws is `core.tool_args_invalid` with its message withheld when the schema holds
+  a secret; a failure on the second parse is `core.tool_args_unstable`, withheld; Python tool servers get the view.
 - What you approve is what runs (DESIGN.md section 5): arguments are validated into one frozen JSON view that gates
   approve, the trajectory records and the tool body re-parses on every attempt. Validation must be idempotent on the
   view (`core.tool_args_unstable` otherwise); argument models with excluded fields, serializers or computed fields
@@ -40,9 +66,11 @@ The first version of both packages. Not on npm or PyPI yet; install from source.
   substitute, passes it inward and records it as what ran, with `viewport.args.requested_digest` and
   `viewport.args.substituted_by`. Validator messages at secret positions are withheld.
 - Tools and middlewares with built-in recording, the ambient event sink, spans and `trace()`. A Python `@tool` on a
-  plain `def` returns its value when called on the main thread with no event loop running, and raises
-  `core.tool_sync_in_loop` inside a running loop or from a worker thread (use `await tool.execute(...)` on the loop that
-  owns the middleware); inside another tool's body it runs in place, so sync tools can call sync tools and themselves. A
+  plain `def` returns its value when called: on the main thread with no loop it runs on a fresh loop, anywhere else in
+  place (sync tools can call sync tools and themselves). It raises `core.tool_sync_in_loop` only when a middleware that
+  waits on the event loop is on it (`tool_middleware(loop_bound=True)`, or one that waited before the body ran). Once
+  the body returned, the call returns its result: a middleware failing afterwards is recorded beside it
+  (`viewport.tool.middleware_error`). A
   pydantic model instance passed as arguments is validated again from a copy of its fields. Arguments are validated
   once, on a copy, before any middleware runs, and are read-only from then on in both languages (frozen in TypeScript,
   read-only dicts and lists in Python), so what a gate approved is what the tool runs. A tool that calls itself records
@@ -103,11 +131,29 @@ be valid in one language and invalid in the other; send integers without a fract
 - A Python tool whose input schema contains a non-dict Mapping (such as `MappingProxyType`) compiles, but every
   call made while a sink is active raises `TypeError` and records nothing. Use plain dicts in schemas.
 - Python's read-only argument dicts and lists refuse every normal change, but operator code can still bypass them
-  (`dict.__setitem__(d, ...)`, calling `__init__` again). Treat them as read-only; the tool body never sees them, it
-  runs on a fresh parse of the view.
-- A middleware that calls `inner.execute(args)` directly instead of `next(args)` gets those arguments validated, but
-  gates between it and the body see them as passed, and the trajectory does not record them as substituted. Use
-  `next(args)`, or `call.revalidate(args)` and then `next(view)`.
+  (`dict.__setitem__(d, ...)`, calling `__init__` again). The tool body parses the view's canonical text, so a bypass
+  never reaches it: the call is refused (`core.tool_args_unstable`) instead. Gates after the bypass do see it.
+- A middleware that fails after the body returned is recorded beside the result (`viewport.tool.middleware_error`),
+  but TypeScript and async Python still raise it to the caller, while a Python sync tool run in place returns the
+  result. An agent that retries on that error repeats an effect that already happened; treat
+  `viewport.tool.middleware_error` as success.
+- The `tool_call` start event waits until the call reaches its body, so a call held by an approval has no start
+  record yet, and approval events emitted during the wait point at a parent that appears only later (or never, if the
+  process stops mid-approval).
+- `call.revalidate(args)` in a middleware applied with `compose` outside a recorded tool (no `wrapTool`) has no
+  validator to use and returns a frozen JSON copy, unvalidated; the tool still validates the args when they reach it.
+- A middleware that runs `next(a)` and `next(b)` concurrently gets both run, but only one is recorded as what ran.
+  Run substitutions one after another.
+- Python `SecretBytes` that are not valid UTF-8 are refused as tool arguments (they have no lossless JSON form).
+- A middleware that calls `inner.execute(args)` directly instead of `next(args)` gets those arguments validated and
+  recorded as what ran (`viewport.args.substituted_by: "unrecorded middleware"`), but gates between it and the body
+  see them as passed. Use `next(args)`, or `call.revalidate(args)` and then `next(view)`.
+- Secret-string scrubbing is exact match only: a secret of 6 or more characters at a masked position is replaced
+  wherever it appears verbatim in recorded and thrown error messages, middleware errors and recorded string results.
+  A secret that is encoded, split, truncated or shorter than 6 characters is not found.
+- A Python argument model with a `Json[...]` field or a `validation_alias=AliasPath(...)` is accepted when the tool is
+  defined, but its dump does not validate back, so every call is refused (`core.tool_args_unstable`). Use a plain
+  string field and parse it in the body, or a plain alias.
 - Python callers can pass dict keys that are not strings; they reach the recorded `args`, and `stable_json` on such
   a trajectory raises. Use string keys.
 - A retry middleware that calls the recorded tool again from inside the call runs the inner gates on the

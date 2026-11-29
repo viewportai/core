@@ -22,13 +22,14 @@ import json
 import os
 import re
 import secrets as _random
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Final, cast
 
 from pydantic import BaseModel
 
 from ._canonical import jcs
 from ._errors import ViewportError
+from ._json import _member_key, to_json_value  # pyright: ignore[reportPrivateUsage]
 from ._jsonschema import _resolve_pointer, _type_matches  # pyright: ignore[reportPrivateUsage]
 from ._regex import try_compile_regex
 from ._steps import Step, run
@@ -178,37 +179,52 @@ def _schemas(xs: list[object]) -> list[object]:
     return [x for x in xs if isinstance(x, Mapping)]
 
 
-def _count_write_only(node: object, known: bool) -> Step:
-    """How many objects carry ``writeOnly: true`` anywhere in ``node`` (``known``: only where a schema can sit)."""
+def _is_secret_node(o: Mapping[str, object]) -> bool:
+    """A schema node that marks its value secret: ``writeOnly: true``, ``x-viewport-secret: true`` (a secret a policy
+    names), or ``format: "password"``."""
+    return o.get("writeOnly") is True or o.get("x-viewport-secret") is True or o.get("format") == "password"
+
+
+_SECRET_TEXT: Final = ('"writeOnly":true', '"x-viewport-secret":true', '"format":"password"')
+
+
+def _has_secret_text(schema: Mapping[str, Any]) -> bool:
+    text = json.dumps(schema, separators=(",", ":"), default=str)
+    return any(t in text for t in _SECRET_TEXT)
+
+
+def _count_write_only(node: object, known: bool, refs: bool) -> Step:
+    """How many objects carry ``writeOnly: true`` (or, with ``refs``, a ``$ref``) anywhere in ``node`` (``known``: only
+    where a schema can sit)."""
     if isinstance(node, list):
         if known:
             return 0
         total = 0
         for x in cast("list[object]", node):
-            total += yield _count_write_only(x, known)
+            total += yield _count_write_only(x, known, refs)
         return total
     if not isinstance(node, Mapping):
         return 0
     o = cast("Mapping[str, object]", node)
-    n = 1 if o.get("writeOnly") is True else 0
+    n = 1 if _is_secret_node(o) or (refs and "$ref" in o) else 0
     if not known:
         for v in o.values():
-            n += yield _count_write_only(v, known)
+            n += yield _count_write_only(v, known, refs)
         return n
     for k in _ONE:
         if isinstance(o.get(k), Mapping):
-            n += yield _count_write_only(o[k], known)
+            n += yield _count_write_only(o[k], known, refs)
     for k in _LISTS:
         for x in _items(o.get(k)):
-            n += yield _count_write_only(x, known)
+            n += yield _count_write_only(x, known, refs)
     for k in _MAPS:
         for x in _map(o.get(k)).values():
-            n += yield _count_write_only(x, known)
+            n += yield _count_write_only(x, known, refs)
     return n
 
 
-def _count(node: object, known: bool) -> int:
-    return cast("int", run(_count_write_only(node, known)))
+def _count(node: object, known: bool, refs: bool = False) -> int:
+    return cast("int", run(_count_write_only(node, known, refs)))
 
 
 _OBJECT_WORDS: Final = (
@@ -268,7 +284,7 @@ def mask_secrets(schema: object, value: object, key: bytes | str, *, rejected: b
     masked on every call. ``rejected=True`` is for arguments that failed validation, where the value may not have the
     schema's shape at all: then every value of the wrong type for its schema (a JSON string where an object belongs)
     is masked too."""
-    if not isinstance(schema, Mapping) or '"writeOnly":true' not in json.dumps(schema, separators=(",", ":")):
+    if not isinstance(schema, Mapping) or not _has_secret_text(cast("Mapping[str, Any]", schema)):
         return value
     root = cast("Mapping[str, Any]", schema)
     steps = 0
@@ -326,8 +342,9 @@ def mask_secrets(schema: object, value: object, key: bytes | str, *, rejected: b
                 raise _Unsure
             every = expand(nodes)
             if any(
-                s.get("writeOnly") is True
-                or _count(s.get("propertyNames"), False) + _count(s.get("contentSchema"), False) > 0
+                # contentSchema and propertyNames are not walked: a secret or any $ref under them masks the value.
+                _is_secret_node(s)
+                or _count(s.get("propertyNames"), False, True) + _count(s.get("contentSchema"), False, True) > 0
                 for s in every
             ):
                 return marker(v)
@@ -378,7 +395,8 @@ def mask_secrets(schema: object, value: object, key: bytes | str, *, rejected: b
             return out
         return v
 
-    if _count(root, False) > _count(root, True):
+    # A secret, or a $ref, outside every position the walker resolves (an unknown or future keyword) masks it all.
+    if _count(root, False, True) > _count(root, True, True):
         return marker(value)
     return run(walk([root], value, 0))
 
@@ -407,6 +425,10 @@ def secret_positions(value: object) -> list[tuple[tuple[str | int, ...], object]
         elif isinstance(v, Mapping):
             for k, x in cast("Mapping[object, object]", v).items():
                 walk(x, (*at, str(k)))
+        elif isinstance(v, (set, frozenset)):  # in the canonical order the view lists them
+            members = sorted(cast("Iterable[object]", v), key=lambda m: _member_key(to_json_value(m)))
+            for i, x in enumerate(members):
+                walk(x, (*at, i))
         elif isinstance(v, (list, tuple)):
             for i, x in enumerate(cast("Sequence[object]", v)):
                 walk(x, (*at, i))
@@ -443,7 +465,12 @@ def _child(v: object, seg: str | int) -> object:
 def _secret_marker(secret: object, key: bytes | str) -> str:
     try:
         raw: object = getattr(secret, "get_secret_value")()  # noqa: B009 - a duck-typed pydantic secret
-        text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
-        return redaction_marker(text, key)
+        if isinstance(raw, bytes):  # lossless, so two different keys never share a marker
+            data: bytes = raw
+            try:
+                raw = data.decode("utf-8")
+            except UnicodeDecodeError:
+                raw = "base64:" + base64.b64encode(data).decode("ascii")
+        return redaction_marker(raw, key)
     except Exception:
         return redaction_marker(_NON_JSON, key)

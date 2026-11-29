@@ -12,11 +12,13 @@ const { build } = createRequire(join(ts, "package.json"))("esbuild");
 // arguments and a redaction key that decodes in every form people paste (about 4 KB), the tool server (1 KB), and
 // fail-closed secret masking plus path globs (about 1.5 KB, security fixes from the first outsider review), and
 // masking of rejected calls plus strict tool-server answers (about 1 KB, the second review), and the rule that what
-// a gate approves is what runs (one frozen view, revalidate, recorded substitution, withheld messages: about 1.5 KB).
+// a gate approves is what runs (one frozen view, revalidate, recorded substitution, withheld messages: about 1.5 KB),
+// and exact views, call.mask, deferred start events and duplicate-key detection (about 2.5 KB, review 7), and
+// secret-string scrubbing plus fail-closed contentSchema / propertyNames masking (about 1 KB, review 9).
 // Gzipped the entry is about 22 KB. The matcher is 16 KB of it and is the place to look in a size pass.
-const LIMIT = 63 * 1024;
+const LIMIT = 68 * 1024;
 // Budgets per typical import set (KB, minified), measured 2026-11-25 with headroom; see `sets` below.
-const SET_BUDGETS = { defineTool: 31, trace: 9, matcher: 39, invariants: 46, store: 24, yaml: 24 };
+const SET_BUDGETS = { defineTool: 37, trace: 9, matcher: 39, invariants: 46, store: 24, yaml: 24 };
 const entries = [
   "index.js",
   "testing/index.js",

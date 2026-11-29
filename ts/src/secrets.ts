@@ -147,19 +147,30 @@ const mismatch = (all: Schema[], v: unknown): boolean =>
       typesOf(s).length > 0 || (!isObject(v) && OBJECT_WORDS.some((k) => k in s)) || (!Array.isArray(v) && ARRAY_WORDS.some((k) => k in s)),
   );
 
+/**
+ * A schema node that marks its value secret: `writeOnly: true`, `x-viewport-secret: true` (a secret a policy names),
+ * or `format: "password"`.
+ */
+const isSecretNode = (o: Record<string, unknown>): boolean =>
+  o.writeOnly === true || o["x-viewport-secret"] === true || o.format === "password";
+const SECRET_TEXT = ['"writeOnly":true', '"x-viewport-secret":true', '"format":"password"'];
+/** @internal Whether a schema marks anything secret (writeOnly, x-viewport-secret, format: password). */
+export const hasSecrets = (schema: unknown): boolean => SECRET_TEXT.some((t) => JSON.stringify(schema ?? null).includes(t));
+
 /** How many objects carry `writeOnly: true` anywhere in `node` (`known`: only where a schema can sit). */
-function countWriteOnly(node: unknown, known: boolean, depth = 0): number {
+function countWriteOnly(node: unknown, known: boolean, refs = false, depth = 0): number {
   if (depth > MAX_DEPTH) throw new Unsure();
-  if (Array.isArray(node)) return known ? 0 : node.reduce((n: number, x) => n + countWriteOnly(x, known, depth + 1), 0);
+  const count = (x: unknown) => countWriteOnly(x, known, refs, depth + 1);
+  if (Array.isArray(node)) return known ? 0 : node.reduce((n: number, x) => n + count(x), 0);
   if (!isObject(node)) return 0;
-  let n = node.writeOnly === true ? 1 : 0;
+  let n = isSecretNode(node) || (refs && "$ref" in node) ? 1 : 0;
   if (!known) {
-    for (const v of Object.values(node)) n += countWriteOnly(v, known, depth + 1);
+    for (const v of Object.values(node)) n += count(v);
     return n;
   }
-  for (const k of ONE) if (isObject(node[k])) n += countWriteOnly(node[k], known, depth + 1);
-  for (const k of LISTS) for (const x of list(node[k])) n += countWriteOnly(x, known, depth + 1);
-  for (const k of MAPS) for (const x of Object.values(map(node[k]))) n += countWriteOnly(x, known, depth + 1);
+  for (const k of ONE) if (isObject(node[k])) n += count(node[k]);
+  for (const k of LISTS) for (const x of list(node[k])) n += count(x);
+  for (const k of MAPS) for (const x of Object.values(map(node[k]))) n += count(x);
   return n;
 }
 
@@ -180,7 +191,7 @@ function countWriteOnly(node: unknown, known: boolean, depth = 0): number {
  */
 export function maskSecrets(schema: unknown, value: unknown, key: Uint8Array | string, options: { rejected?: boolean } = {}): unknown {
   const rejected = options.rejected === true;
-  if (!isObject(schema) || !JSON.stringify(schema).includes('"writeOnly":true')) return value;
+  if (!isObject(schema) || !SECRET_TEXT.some((t) => JSON.stringify(schema).includes(t))) return value;
   const whole = () => (value === undefined ? value : marker(value));
   let steps = 0;
   // A value with no JSON form (NaN, a bigint, a huge integer) still gets a marker, never an exception: it can come
@@ -224,7 +235,10 @@ export function maskSecrets(schema: unknown, value: unknown, key: Uint8Array | s
     try {
       if (depth > MAX_DEPTH) throw new Unsure();
       all = expand(nodes);
-      if (all.some((s) => s.writeOnly === true || countWriteOnly(s.propertyNames, false) + countWriteOnly(s.contentSchema, false) > 0))
+      // contentSchema and propertyNames are not walked: a secret or any $ref under them masks the value (fail closed).
+      if (
+        all.some((s) => isSecretNode(s) || countWriteOnly(s.propertyNames, false, true) + countWriteOnly(s.contentSchema, false, true) > 0)
+      )
         return marker(v);
       if (rejected && mismatch(all, v)) return marker(v);
     } catch (e) {
@@ -274,7 +288,8 @@ export function maskSecrets(schema: unknown, value: unknown, key: Uint8Array | s
     return v;
   };
   try {
-    if (countWriteOnly(schema, false) > countWriteOnly(schema, true)) return whole();
+    // A secret, or a $ref, outside every position the walker resolves (an unknown or future keyword) masks it all.
+    if (countWriteOnly(schema, false, true) > countWriteOnly(schema, true, true)) return whole();
   } catch (e) {
     if (e instanceof Unsure) return whole();
     throw e;

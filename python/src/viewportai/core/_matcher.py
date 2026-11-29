@@ -18,6 +18,7 @@ fail and keeps unknown.
 
 from __future__ import annotations
 
+import json
 import math
 import operator
 import re
@@ -785,8 +786,38 @@ def _is_json_text(v: object, parse: bool) -> bool:
 
 
 def _json_document(v: object, parse: bool) -> tuple[bool, object]:
-    """``json_schema`` and ``jsonpath`` read strings as JSON documents, unless compiled not to."""
-    return parse_json(v) if parse and isinstance(v, str) else (True, v)
+    """``json_schema`` and ``jsonpath`` read strings as JSON documents, unless compiled not to. A JSON string with a
+    duplicate key is undecidable, as the YAML loader refuses one: a parser downstream that keeps the first key would
+    act on a value the policy never saw."""
+    if not parse or not isinstance(v, str):
+        return True, v
+    ok, doc = parse_json(v)
+    if ok and _has_duplicate_keys(v):
+        return False, None
+    return ok, doc
+
+
+class _DuplicateKeyError(ValueError):
+    pass
+
+
+def _no_duplicates(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    out: dict[str, object] = {}
+    for k, x in pairs:
+        if k in out:
+            raise _DuplicateKeyError(k)
+        out[k] = x
+    return out
+
+
+def _has_duplicate_keys(text: str) -> bool:
+    try:
+        json.loads(text, object_pairs_hook=_no_duplicates)
+    except _DuplicateKeyError:
+        return True
+    except (ValueError, RecursionError):
+        return False
+    return False
 
 
 _COMPARE: Final[Mapping[str, tuple[Callable[[float, float], bool], str]]] = {

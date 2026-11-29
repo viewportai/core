@@ -1,6 +1,6 @@
 # One task interface. `make check` runs everything in order.
-# pnpm through corepack when it exists, else an installed pnpm (Node 25 and later ship without corepack).
-PNPM := $(shell if command -v corepack >/dev/null 2>&1; then echo "corepack pnpm"; elif command -v pnpm >/dev/null 2>&1; then echo pnpm; fi)
+# pnpm through corepack; Node 25 and later ship without it, so fall back to a pinned corepack through npx.
+PNPM := $(shell command -v corepack >/dev/null 2>&1 && echo corepack pnpm || echo npx --yes corepack@0.36.0 pnpm)
 UV := uv
 .PHONY: need-pnpm dist setup setup-ts setup-py fix lint lint-ts lint-py types types-ts types-py test test-ts test-py \
         conformance conformance-ts conformance-py test-py-floor codegen codegen-check build build-ts build-py size \

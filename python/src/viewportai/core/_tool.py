@@ -12,16 +12,19 @@ still leaves a recorded ``tool_call`` with an error, and events the gate emits g
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import copy
 import functools
 import inspect
 import json
 import math
 import os
+import re
 import sys
 import threading
 import warnings
-from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Generator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from enum import Enum
@@ -47,11 +50,19 @@ from pydantic.json_schema import GenerateJsonSchema, JsonSchemaMode, JsonSchemaV
 
 from ._canonical import jcs, jcs_digest
 from ._errors import SpecError, SpecIssue, ViewportError
-from ._generated import ToolCallEvent, ToolDescriptor
-from ._json import format_number, format_value, reveal_secrets, to_json_value
+from ._generated import ErrorInfo, ToolCallEvent, ToolDescriptor
+from ._json import MAX_SAFE_INTEGER, format_number, format_value, reveal_secrets, to_json_value
 from ._jsonschema import compile_json_schema
-from ._path import PathSegment, format_path
-from ._secrets import derive_redact_key, mark_positions, mask_secrets, redaction_key, secret_positions
+from ._path import JsonPathSelector, PathSegment, format_path, parse_path, select_nodes
+from ._secrets import (
+    _has_secret_text,  # pyright: ignore[reportPrivateUsage]
+    derive_redact_key,
+    mark_positions,
+    mask_secrets,
+    redaction_key,
+    redaction_marker,
+    secret_positions,
+)
 from ._sink import InScope, SinkLike, current_scope, deliver, deliver_final, resolve_sink
 from ._time import DEFAULT_IDS, SYSTEM_CLOCK, iso_timestamp, round_ms
 from ._trajectory import to_error_info
@@ -415,47 +426,271 @@ async def _record(tool: Tool[Any], args: object, context: ToolContext | None) ->
         mask_secrets(checker.schema if checker else tool.input_schema, raw, redact, rejected=True), hidden, redact
     )
     event = ToolCallEvent.model_validate(data)
-    deliver(sinks, event, start=True)
     served = [False]
     state = _CallState(checker, None)
     mark = _CALL.set(state)
+    started = [False]
+    requested: list[object] = [None]  # the approved view as requested, before any substitution
 
-    def recorded_args(view: object, original: object) -> object:
+    def concrete(view: object) -> list[list[PathSegment]]:
+        return [list(n.segments) for selectors in state.masks for n in select_nodes(view, selectors)]
+
+    def masked(view: object, recorded: object) -> object:
+        # Parts a middleware marked secret for this call (call.mask) are masked in every recorded view.
+        return _apply_masks(recorded, view, concrete(view), redact)
+
+    def start() -> None:
+        # The start event waits until the call reaches its body (or ends), so paths a middleware marks secret on the
+        # way are masked in it too.
+        if not started[0]:
+            started[0] = True
+            state.started = True
+            deliver(sinks, event.model_copy(update={"args": masked(requested[0], event.args)}), start=True)
+
+    state.start = start
+
+    def recorded_args(view: object, *originals: object) -> object:
         masked = (
             mask_secrets(checker.out_schema, view, redact, rejected=not checker.checked)
             if checker
             else mask_secrets(tool.input_schema, view, redact, rejected=True)
         )
-        return mark_positions(copy.deepcopy(masked), secret_positions(original), redact)
+        # Secret objects the caller passed where the schema declares none stay masked at their positions, also on
+        # a view a middleware substituted.
+        positions = [p for original in originals for p in secret_positions(original)]
+        positions += cast("list[tuple[tuple[str | int, ...], object]]", getattr(view, "_viewport_secrets", []))
+        return mark_positions(copy.deepcopy(masked), positions, redact)
+
+    def secrets() -> list[str]:
+        # The call's secret string values (masked by the schema, call.mask or a secret object): scrubbed wherever they
+        # appear verbatim in what is recorded or thrown.
+        found: set[str] = set()
+        if requested[0] is None:  # rejected before validation: the raw arguments, as recorded
+            with contextlib.suppress(Exception):
+                _collect_secrets(to_json_value(args), event.args, found)
+        _collect_secrets(requested[0], masked(requested[0], event.args), found)
+        if state.ran is not None:
+            view, _, raw = state.ran
+            _collect_secrets(view, masked(view, recorded_args(view, raw, args)), found)
+        return sorted(found, key=len, reverse=True)
 
     def final(update: dict[str, Any]) -> ToolCallEvent:
-        # Arguments a middleware substituted through next(args) are what ran: record them, plus a digest of what
-        # was requested and the middleware that substituted.
-        if state.substituted is not None:
-            view, by = state.substituted
-            update["args"] = recorded_args(view, view)
-            update["attributes"] = {
-                **(event.attributes or {}),
-                SPAN_ATTRIBUTES["args_requested_digest"]: _digest(event.args),
-                SPAN_ATTRIBUTES["args_substituted_by"]: by,
-            }
+        # The attempt that last reached the tool body is what ran. If a middleware substituted its arguments through
+        # next(args), record them, plus a digest of what was requested and the middleware that substituted; a
+        # substitution that never reached the body (it failed, and the middleware fell back) is not recorded.
+        recorded = masked(requested[0], event.args)
+        update.setdefault("args", recorded)
+        attributes = dict(event.attributes or {})
+        if state.ran is not None and state.ran[1] is not None:
+            view, by, raw = state.ran
+            update["args"] = masked(view, recorded_args(view, raw, args))
+            attributes[SPAN_ATTRIBUTES["args_requested_digest"]] = _digest(recorded)
+            attributes[SPAN_ATTRIBUTES["args_substituted_by"]] = by
+        found = secrets()
+        if found:
+            if "result" in update:
+                update["result"] = _scrub_deep(update["result"], found, redact)
+            if isinstance(update.get("error"), ErrorInfo):
+                error = cast("ErrorInfo", update["error"])
+                update["error"] = error.model_copy(update={"message": _scrub_text(error.message, found, redact)})
+            for k, v in list(attributes.items()):
+                if isinstance(v, str):
+                    attributes[k] = _scrub_text(v, found, redact)
+        if attributes:
+            update["attributes"] = attributes
         return event.model_copy(update=_served(event, served, update))
 
     try:
         # Arguments are validated into one frozen view before any middleware runs: gates approve it, the trajectory
         # records it, and the tool body runs on a fresh parse of it on every attempt.
         view = _validated(tool, args)
-        state.view = view
+        state.view = requested[0] = view
         event = event.model_copy(update={"args": recorded_args(view, args)})
         with InScope(replace(scope, sinks=sinks, parent_id=event.id, recording=tool._identity, served=served)):
             result = await tool._run(view, context)
-    except BaseException as err:
-        deliver_final(sinks, final({"error": to_error_info(err), "latency_ms": _since(clock, t0)}))
+    except BaseException as raw_err:
+        start()
+        # Errors are withheld over every view the call held (requested, substituted, run), for call.mask paths.
+        err = _withhold_paths(raw_err, _masked_paths(state, [state.view, state.ran[0] if state.ran else None]))
+        err = _scrub_error(err, secrets(), redact)
+        if (
+            state.body is not None
+        ):  # the body ran, then a middleware failed: record the result and the failure beside it
+            info = to_error_info(err)
+            update: dict[str, Any] = {"result": state.body[0], "latency_ms": _since(clock, t0)}
+            event = event.model_copy(
+                update={
+                    "attributes": {
+                        **(event.attributes or {}),
+                        SPAN_ATTRIBUTES["middleware_error"]: f"{info.type}: {info.message}",
+                    }
+                }
+            )
+            deliver_final(sinks, final(update))
+        else:
+            shown: BaseException = err
+            driven = _DRIVEN.get()
+            if isinstance(err, GeneratorExit) and driven is not None and driven.abandoned:
+                # The sync caller was refused and no loop could finish the pipeline: record what the caller saw.
+                shown = ViewportError("core.tool_sync_in_loop", _sync_refused(tool.name))
+            deliver_final(sinks, final({"error": to_error_info(shown), "latency_ms": _since(clock, t0)}))
+        if err is not raw_err:
+            raise err from None
         raise
     finally:
         _CALL.reset(mark)
+    start()
     deliver_final(sinks, final({"result": result, "latency_ms": _since(clock, t0)}))
     return result
+
+
+def _collect_secrets(view: object, recorded: object, out: set[str], depth: int = 0) -> None:
+    """Secret strings: the string leaves (or integers) of ``view`` wherever ``recorded`` holds a marker, 6 or more
+    characters, the twin of TypeScript's."""
+    if depth > 256 or view is None:
+        return
+    if _is_marker(recorded):
+
+        def leaves(v: object, d: int) -> None:
+            if d > 256:
+                return
+            if isinstance(v, str) and len(v) >= 6:
+                out.add(v)
+            elif isinstance(v, int) and not isinstance(v, bool) and len(str(v)) >= 6:
+                out.add(str(v))
+            elif isinstance(v, Mapping):
+                for x in cast("Mapping[object, object]", v).values():
+                    leaves(x, d + 1)
+            elif isinstance(v, (list, tuple)):
+                for x in cast("Sequence[object]", v):
+                    leaves(x, d + 1)
+
+        leaves(view, 0)
+        return
+    if isinstance(view, Mapping) and isinstance(recorded, Mapping):
+        rec = cast("Mapping[object, object]", recorded)
+        for k, x in cast("Mapping[object, object]", view).items():
+            _collect_secrets(x, rec.get(k), out, depth + 1)
+    elif isinstance(view, (list, tuple)) and isinstance(recorded, (list, tuple)):
+        rec_items = cast("Sequence[object]", recorded)
+        for i, x in enumerate(cast("Sequence[object]", view)):
+            _collect_secrets(x, rec_items[i] if i < len(rec_items) else None, out, depth + 1)
+
+
+def _scrub_text(text: str, secrets: list[str], key: bytes) -> str:
+    """``text`` with every exact occurrence of a secret replaced by its marker."""
+    for s in secrets:
+        if s in text:
+            text = text.replace(s, redaction_marker(s, key))
+    return text
+
+
+def _scrub_deep(value: object, secrets: list[str], key: bytes, depth: int = 0) -> object:
+    if not secrets or depth > 256:
+        return value
+    if isinstance(value, str):
+        return _scrub_text(value, secrets, key)
+    if isinstance(value, dict):
+        return {k: _scrub_deep(x, secrets, key, depth + 1) for k, x in cast("dict[object, object]", value).items()}
+    if isinstance(value, list):
+        return [_scrub_deep(x, secrets, key, depth + 1) for x in cast("list[object]", value)]
+    return value
+
+
+def _scrub_error(err: BaseException, secrets: list[str], key: bytes) -> BaseException:
+    """``err`` with every exact occurrence of a secret in its message (and its issues') replaced, in place."""
+    if not secrets:
+        return err
+    if any(isinstance(a, str) and any(s in a for s in secrets) for a in err.args):
+        err.args = tuple(_scrub_text(a, secrets, key) if isinstance(a, str) else a for a in err.args)
+    if isinstance(err, SpecError):
+        err.issues = [replace(i, message=_scrub_text(i.message, secrets, key)) for i in err.issues]
+    return err
+
+
+def _apply_masks(recorded: object, view: object, paths: list[list[PathSegment]], key: bytes) -> object:
+    """``recorded`` (a fresh copy is made) with the value at each of ``paths`` replaced by its marker, read from
+    ``view``. An empty path (``$``) masks the whole value as one marker. It fails closed: a path the view has a value
+    at, but the recorded copy cannot be walked to (and no masked ancestor covers), masks the whole value too."""
+    if not paths:
+        return recorded
+
+    def whole() -> object:
+        return recorded if _is_marker(recorded) else _mask_one(recorded if view is None else view, key)
+
+    if any(not p for p in paths) or not isinstance(recorded, (dict, list)):
+        return whole()
+    out: object = copy.deepcopy(cast("object", recorded))
+    for path in paths:
+        target: object = out
+        source: object = view
+        covered = False
+        for step in path[:-1]:
+            if _is_marker(target):
+                covered = True
+            target = _step(target, step)
+            source = _step(source, step)
+        if covered or _is_marker(target):
+            continue
+        last = path[-1]
+        value = _step(source, last)
+        if isinstance(target, dict) and last in target:
+            here = cast("dict[object, object]", target)
+        elif isinstance(target, list) and isinstance(last, int) and 0 <= last < len(cast("list[object]", target)):
+            here = cast("dict[object, object]", target)  # indexes work the same on a list
+        else:
+            if value is not None:
+                return whole()
+            continue
+        current = here[last]
+        if _is_marker(current):
+            continue
+        here[last] = _mask_one(current if value is None else value, key)
+    return out
+
+
+def _step(node: object, step: PathSegment) -> object:
+    if isinstance(node, Mapping):
+        return cast("Mapping[object, object]", node).get(step)
+    if isinstance(node, (list, tuple)) and isinstance(step, int) and 0 <= step < len(cast("Sequence[object]", node)):
+        return cast("Sequence[object]", node)[step]
+    return None
+
+
+def _mask_one(value: object, key: bytes) -> str:
+    try:
+        return redaction_marker(value, key)
+    except Exception:
+        return redaction_marker("[non-JSON value]", key)
+
+
+def _masked_paths(state: _CallState | None, views: Sequence[object]) -> list[list[PathSegment]]:
+    """The concrete argument paths ``call.mask`` selectors pick in each of ``views``."""
+    if state is None:
+        return []
+    return [list(n.segments) for selectors in state.masks for view in views for n in select_nodes(view, selectors)]
+
+
+def _withhold_paths(err: BaseException, paths: list[list[PathSegment]]) -> BaseException:
+    """``err`` with the message of every validation issue that touches one of ``paths`` (at, inside or above it)
+    withheld, so a validator echoing a secret only a policy knows (``call.mask``) never puts it in front of the caller
+    or the model."""
+    if not paths or not isinstance(err, SpecError):
+        return err
+    changed = False
+    issues: list[SpecIssue] = []
+    for issue in err.issues:
+        steps = _issue_steps(issue.path)
+        if any(all(n >= len(steps) or steps[n] == s for n, s in enumerate(p)) for p in paths):
+            issues.append(replace(issue, message=_WITHHELD))
+            changed = True
+        else:
+            issues.append(issue)
+    if not changed:
+        return err
+    first = err.message.split("\n", 1)[0]
+    subject = first.split(" is invalid (")[0] if " is invalid (" in first else None
+    return SpecError(issues, code=err.code, subject=subject)
 
 
 def _checker(tool: Tool[Any]) -> _Validate | None:
@@ -474,6 +709,7 @@ SPAN_ATTRIBUTES: Final = MappingProxyType(
         "tool_served": "viewport.tool.served",
         "args_requested_digest": "viewport.args.requested_digest",
         "args_substituted_by": "viewport.args.substituted_by",
+        "middleware_error": "viewport.tool.middleware_error",
     }
 )
 """Pinned span attribute keys, identical in TypeScript (``SPAN_ATTRIBUTES``)."""
@@ -584,26 +820,52 @@ def _takes_context(fn: Callable[..., Any]) -> bool:
 
 @dataclass(slots=True)
 class _CallState:
-    """One recorded call: its validator, the frozen view gates approved (and the body re-parses on every attempt),
-    and the view a middleware substituted through ``next(args)``, with that middleware's name."""
+    """One recorded call: its validator, the frozen view in force (the approved one, or one a middleware substituted
+    through ``next(args)``: ``by`` names that middleware and ``raw`` holds the arguments it passed, for their secret
+    positions), and ``ran``: the view, middleware and raw arguments of the last attempt that reached the tool body or
+    tool server, which is what the trajectory records as what ran."""
 
     validate: _Validate | None
     view: object
-    substituted: tuple[object, str] | None = None
+    by: str | None = None
+    raw: object = None
+    ran: tuple[object, str | None, object] | None = None
+    body: tuple[object] | None = None
+    """The tool body's result, once it returned: a middleware failing after that cannot undo the side effect."""
+    masks: list[list[JsonPathSelector]] = field(default_factory=lambda: [])
+    """JSONPath selectors over the arguments a middleware marked secret for this call (``call.mask``)."""
+    start: Callable[[], None] | None = None
+    """Delivers the call's start event, once: when the call reaches its body, or ends."""
+    started: bool = False
+    """Set once the start event was delivered: ``call.mask`` after that is too late."""
 
 
 _CALL: ContextVar[_CallState | None] = ContextVar("viewportai_tool_call", default=None)
 
 
-def _parsed(parse: Callable[[object], object], args: object) -> object:
-    """What the tool body runs on: always a fresh parse of the frozen view this call approved, on every attempt, so a
-    body that mutates its arguments never changes what a retry runs with. Args that are not the approved view
-    (substituted without ``next``) are validated into a view first; unvalidated args never run."""
+def _parsed(parse: Callable[[object], object], args: object) -> tuple[object, object]:
+    """The view a tool server is asked with, and what the tool body runs on: always a fresh parse of the frozen view
+    in force, on every attempt, so a body that mutates its arguments never changes what a retry runs with. Args that
+    are not that view (substituted without ``next``) are validated into a view first; unvalidated args never run. The
+    attempt is noted as the one that ran."""
     state = _CALL.get()
     if state is not None and state.validate is not None and state.validate.parse is parse:
-        view = state.view if (args is state.view or _same_args(args, state.view)) else state.validate(args)
-        return parse(view)
-    return parse(args)
+        approved = args is state.view or _same_args(args, state.view)
+        view = state.view if approved else state.validate(args)
+        # Args changed on the way without next() (a plain middleware) still ran: recorded as substituted by the
+        # middleware that did use next(), or by an unrecorded one.
+        by = state.by if approved else (state.by or "unrecorded middleware")
+        state.ran = (view, by, state.raw if approved else args)
+        if state.start is not None:
+            state.start()
+        # The body parses the view's canonical text, never the live object a bypass could have changed.
+        text = getattr(view, "_viewport_text", None)
+        fresh = state.validate.reparse(json.loads(text) if isinstance(text, str) else view)
+        # The fresh parse must give back the approved view: a validator with state cannot hand the body something else.
+        if isinstance(fresh, BaseModel) and _canon(_view_of(state.validate.name, fresh)) != _canon(view):
+            raise _unstable(state.validate.name, view, _view_of(state.validate.name, fresh))
+        return view, fresh
+    return args, parse(args)
 
 
 def _same_args(a: object, b: object) -> bool:
@@ -617,18 +879,116 @@ class _own_body:
     """The tool's own body runs outside this call's recording and validation, so a tool that calls itself records
     every call."""
 
-    __slots__ = ("_body", "_mark", "_scope")
+    __slots__ = ("_body", "_driven", "_mark", "_scope")
 
     def __enter__(self) -> None:
         self._mark = _CALL.set(None)
         self._body = _IN_BODY.set(True)
+        self._driven = _DRIVEN.set(None)
         self._scope = InScope(replace(current_scope(), recording=None))
         self._scope.__enter__()
 
     def __exit__(self, *exc: object) -> None:
         self._scope.__exit__(*exc)
+        _DRIVEN.reset(self._driven)
         _IN_BODY.reset(self._body)
         _CALL.reset(self._mark)
+
+
+class _Driven:
+    """A sync tool call run in place: whether its body returned, and with what."""
+
+    __slots__ = ("abandoned", "done", "result", "started")
+
+    def __init__(self) -> None:
+        self.done = False
+        self.started = False
+        self.abandoned = False
+        """Set when the caller was refused before the body started: the body must never start afterwards."""
+        self.result: object = None
+
+
+_DRIVEN: ContextVar[_Driven | None] = ContextVar("viewportai_tool_driven", default=None)
+
+
+def _body_starting(name: str) -> None:
+    """A tool body (or its tool server) is about to run. If the sync call that drove it was already refused, it never
+    starts: the caller was told it did not run, and the recording says the same."""
+    driven = _DRIVEN.get()
+    if driven is None:
+        return
+    if driven.abandoned:
+        raise ViewportError("core.tool_sync_in_loop", _sync_refused(name))
+    driven.started = True
+
+
+def _sync_refused(name: str) -> str:
+    return (
+        f"{name} was run synchronously, but a middleware on it waited on the event loop before the body ran; mark "
+        "that middleware `tool_middleware(loop_bound=True)`, or make the caller async and use "
+        f"`await {name}.execute({{...}})`"
+    )
+
+
+def _body_returned(result: object) -> None:
+    """Note that a tool body returned: for the recording (a middleware failing afterwards is recorded beside the
+    result) and for a sync call run in place (which then returns that result whatever the middleware does)."""
+    state = _CALL.get()
+    if state is not None:
+        state.body = (result,)
+    driven = _DRIVEN.get()
+    if driven is not None and not driven.done:
+        driven.done, driven.result = True, result
+
+
+class _Resume:
+    """Awaitable that hands a partly driven coroutine to a Task: it yields what the coroutine is waiting on, and sends
+    the Task's answers back in, so the rest of the coroutine runs as an ordinary awaited coroutine."""
+
+    __slots__ = ("step", "waiting")
+
+    def __init__(self, step: Coroutine[Any, Any, Any], waiting: object) -> None:
+        self.step = step
+        self.waiting = waiting
+
+    def __await__(self) -> Generator[Any, Any, Any]:
+        value = self.waiting
+        while True:
+            try:
+                sent = yield value
+            except BaseException as err:
+                try:
+                    value = self.step.throw(err)
+                except StopIteration as done:
+                    return done.value
+                continue
+            try:
+                value = self.step.send(sent)
+            except StopIteration as done:
+                return done.value
+
+
+_PENDING: set[asyncio.Task[Any]] = set()
+"""Tasks finishing sync calls' pipelines, kept alive until they end."""
+
+
+def _finish_later(step: Coroutine[Any, Any, Any], waiting: object, ctx: contextvars.Context) -> None:
+    """Let the rest of a sync call's pipeline (a middleware after ``next()``) finish as a Task on this thread's running
+    loop, in the context the call ran in (its scope and recording stay intact), after the call already returned its
+    body's result; with no loop, end it (the recording notes the cut)."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        ctx.run(step.close)
+        return
+
+    async def rest() -> object:
+        return await _Resume(step, waiting)
+
+    task = loop.create_task(rest(), context=ctx)
+    _PENDING.add(task)
+    task.add_done_callback(_PENDING.discard)
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())  # recorded by the call itself
 
 
 _IN_BODY: ContextVar[bool] = ContextVar("viewportai_tool_body", default=False)
@@ -636,45 +996,103 @@ _IN_BODY: ContextVar[bool] = ContextVar("viewportai_tool_body", default=False)
 
 
 def _drive(name: str, step: Coroutine[Any, Any, Any]) -> Any:  # noqa: ANN401 - the tool's result
-    """Run a nested sync tool call to completion in place, inside the calling tool's body. The pipeline of a sync tool
-    with sync middleware never suspends; one that does (a middleware awaiting an approval) cannot finish from sync
-    code, so it is refused instead of blocking."""
+    """Run a sync tool call to completion in place. The pipeline of a sync tool with sync middleware never suspends.
+
+    - Suspended before the body started (a middleware awaiting an approval, ``gather``, ``wait_for``): the caller is
+      refused with ``core.tool_sync_in_loop`` and the body never starts afterwards, even from a task the pipeline
+      already scheduled; the rest of the pipeline finishes on the running loop and records that same refusal.
+    - Suspended after the body started but before it returned: the body cannot be stopped, so the caller is told it
+      is still running (``core.tool_sync_in_loop``, do not retry) and the recording waits for its real outcome.
+    - Once the body returned, the call returns its result no matter what a middleware does afterwards.
+    """
+    driven = _Driven()
+    # The call runs in a context of its own, so the rest of it can resume in the very same context later, and every
+    # task it schedules sees `driven`.
+    ctx = contextvars.copy_context()
+    ctx.run(_DRIVEN.set, driven)
     try:
-        step.send(None)
+        waiting = ctx.run(step.send, None)
     except StopIteration as done:
         return done.value
-    step.close()
-    message = (
-        f"{name} was run synchronously, but a middleware on it waited on the event loop; mark that middleware "
-        f"`tool_middleware(loop_bound=True)`, or make the caller async and use `await {name}.execute({{...}})`"
-    )
-    raise ViewportError("core.tool_sync_in_loop", message)
+    except BaseException:
+        if driven.done:  # the body ran, then a middleware failed: its side effect stands, so does its result
+            return driven.result
+        raise
+    if driven.done:  # the body ran and a middleware waits after next(): never fail the call now
+        _finish_later(step, waiting, ctx)
+        return driven.result
+    if driven.started:  # the body is running: it cannot be undone, so let it finish and record its real outcome
+        _finish_later(step, waiting, ctx)
+        message = (
+            f"{name} started but did not finish synchronously (it awaits the event loop); it is still running and "
+            f"its outcome is recorded when it ends: do not retry it. Use `await {name}.execute({{...}})` instead"
+        )
+        raise ViewportError("core.tool_sync_in_loop", message)
+    driven.abandoned = True  # nothing has run: the body must never start now
+    _finish_later(step, waiting, ctx)
+    raise ViewportError("core.tool_sync_in_loop", _sync_refused(name))
 
 
 def _runner(name: str, execute: Callable[..., Any], parse: Callable[[object], object] | None) -> _Runner:
     takes_context = _takes_context(execute)
 
     async def run(args: object, context: ToolContext | None) -> object:
-        value = _parsed(parse, args) if parse is not None else args
-        served = await _serve(name, args, context)
+        view, value = _parsed(parse, args) if parse is not None else (args, args)
+        _body_starting(name)
+        served = await _serve(name, view, context)
         if served is not _NOT_SERVED:
             return served
         with _own_body():
             out = execute(value, context if context is not None else ToolContext()) if takes_context else execute(value)
-            return await out if inspect.isawaitable(out) else out
+            out = await out if inspect.isawaitable(out) else out
+        _body_returned(out)
+        return out
 
     return run
 
 
 def _args_error(name: str, err: ValidationError) -> SpecError:
     issues = [
-        SpecIssue(path=".".join(str(p) for p in e["loc"]), code="tool_args_invalid", message=e["msg"])
+        SpecIssue(path=format_path(list(e["loc"])), code="tool_args_invalid", message=e["msg"])
         for e in err.errors(include_url=False)
     ]
     return SpecError(issues, code="core.tool_args_invalid", subject=f"{name} arguments")
 
 
 _MAX_DOUBLE: Final = 1.7976931348623157e308
+_UNSAFE_INTEGER: Final = "integer outside +/-(2^53 - 1) cannot be approved exactly; pass large ids as strings"
+_LONE_SURROGATE: Final = "a lone surrogate is not valid Unicode text"
+_SURROGATE: Final = re.compile("[\ud800-\udfff]")
+
+
+def _inexact(name: str, view: object) -> None:
+    """Refuse a view holding a value its JCS digest cannot tell apart from another: an integer past 2^53 (two of
+    them share one double) or a lone surrogate. The same check TypeScript makes when it copies arguments."""
+    issues: list[SpecIssue] = []
+
+    def walk(v: object, at: list[PathSegment]) -> None:
+        if isinstance(v, bool) or v is None:
+            return
+        if isinstance(v, str):
+            if _SURROGATE.search(v):
+                issues.append(SpecIssue(path=format_path(at), code="tool_args_invalid", message=_LONE_SURROGATE))
+        elif isinstance(v, (int, float)):
+            if (isinstance(v, int) or v.is_integer()) and abs(v) > MAX_SAFE_INTEGER and math.isfinite(v):
+                issues.append(SpecIssue(path=format_path(at), code="tool_args_invalid", message=_UNSAFE_INTEGER))
+        elif isinstance(v, Mapping):
+            for k, x in cast("Mapping[object, object]", v).items():
+                if isinstance(k, str) and _SURROGATE.search(k):
+                    issues.append(
+                        SpecIssue(path=format_path([*at, k]), code="tool_args_invalid", message=_LONE_SURROGATE)
+                    )
+                walk(x, [*at, str(k)])
+        elif isinstance(v, (list, tuple)):
+            for i, x in enumerate(cast("Sequence[object]", v)):
+                walk(x, [*at, i])
+
+    walk(view, [])
+    if issues:
+        raise SpecError(issues, code="core.tool_args_invalid", subject=f"{name} arguments")
 
 
 def _json_args(name: str, args: object) -> object:
@@ -687,15 +1105,25 @@ def _json_args(name: str, args: object) -> object:
         issues.append(SpecIssue(path=format_path(at), code="tool_args_invalid", message=message))
 
     def own(v: object, at: list[PathSegment]) -> object:
-        if v is None or isinstance(v, (str, bool)):
+        if v is None or isinstance(v, bool):
             return v
+        if isinstance(v, str):
+            if _SURROGATE.search(v):
+                bad(at, _LONE_SURROGATE)
+            return str.__str__(v)  # an exact str, never the caller's subclass with its own methods
         if isinstance(v, int):
+            v = int.__int__(v)  # an exact int, never a subclass
             if abs(v) > _MAX_DOUBLE:
                 bad(at, "integer too large for a double is not JSON")
+            elif abs(v) > MAX_SAFE_INTEGER:
+                bad(at, _UNSAFE_INTEGER)
             return v
         if isinstance(v, float):
+            v = float.__float__(v)  # an exact float, never a subclass
             if not math.isfinite(v):
                 bad(at, f"{format_number(v)} is not JSON")
+            elif v.is_integer() and abs(v) > MAX_SAFE_INTEGER:
+                bad(at, _UNSAFE_INTEGER)
             return v
         if isinstance(v, dict):
             out: dict[str, object] = {}
@@ -703,6 +1131,8 @@ def _json_args(name: str, args: object) -> object:
                 if not isinstance(k, str):
                     bad(at, f"key {k!r} is not a string")
                     continue
+                if _SURROGATE.search(k):
+                    bad([*at, k], _LONE_SURROGATE)
                 out[k] = own(x, [*at, k])
             return out
         if isinstance(v, list):
@@ -811,8 +1241,91 @@ def _refuse_unstable_model(name: str, model: type[BaseModel]) -> None:
                     check(t, path)
 
     check(model, "")
+    for path in _custom_serializers(model.__pydantic_core_schema__):
+        if not any(i.path == path for i in issues):
+            issues.append(SpecIssue(path=path, code="schema_invalid", message=f"a custom serializer{hint}"))
+    for path in _one_sided_aliases(model):
+        issues.append(
+            SpecIssue(
+                path=path,
+                code="schema_invalid",
+                message="its dump key is not a key validation accepts (a one-sided alias), so the approved value "
+                "cannot be validated again; give it one `alias`, or enable validate_by_name",
+            )
+        )
     if issues:
         raise SpecError(issues, code="core.tool_schema_invalid", subject=f"{name} input_schema")
+
+
+def _custom_serializers(schema: object) -> list[str]:
+    """Paths of every serializer in a pydantic core schema that is not pydantic's own, at any depth (inside lists,
+    optionals, nested models and dataclasses). A dump that runs one is not what the body receives."""
+    found: list[str] = []
+    seen: set[int] = set()
+
+    def walk(node: object, at: str) -> None:
+        if isinstance(node, list):
+            for x in cast("list[object]", node):
+                walk(x, at)
+            return
+        if not isinstance(node, dict):
+            return
+        d = cast("dict[str, object]", node)
+        if id(d) in seen:
+            return
+        seen.add(id(d))
+        ser = d.get("serialization")
+        if isinstance(ser, dict):
+            fn: object = cast("dict[str, object]", ser).get("function")
+            if fn is not None and not str(getattr(fn, "__module__", "")).startswith("pydantic"):
+                found.append(at)
+        fields = d.get("fields")
+        if isinstance(fields, dict):
+            for key, field_schema in cast("dict[str, object]", fields).items():
+                walk(field_schema, f"{at}.{key}" if at else key)
+        elif isinstance(fields, list):
+            for field_schema in cast("list[object]", fields):
+                entry: dict[str, object] = (
+                    cast("dict[str, object]", field_schema) if isinstance(field_schema, dict) else {}
+                )
+                key = str(entry.get("name", ""))
+                walk(entry, f"{at}.{key}" if at and key else key or at)
+        for k, v in d.items():
+            if k not in ("fields", "serialization"):
+                walk(v, at)
+
+    walk(schema, "")
+    return sorted(set(found))
+
+
+def _one_sided_aliases(model: type[BaseModel], at: str = "", seen: set[type[BaseModel]] | None = None) -> list[str]:
+    """Fields whose dump key (serialization alias) is not a key validation accepts: the view could never be
+    validated again."""
+    seen = set() if seen is None else seen
+    if model in seen:
+        return []
+    seen.add(model)
+    by_name = bool(model.model_config.get("validate_by_name") or model.model_config.get("populate_by_name"))
+    out: list[str] = []
+    for name, info in model.model_fields.items():
+        path = f"{at}.{name}" if at else name
+        dumped = info.serialization_alias or info.alias or name
+        accepted: set[str] = {info.alias or name}
+        va: object = info.validation_alias
+        if isinstance(va, str):
+            accepted = {va}
+        elif va is not None:
+            choices: object = getattr(va, "choices", None)
+            if isinstance(choices, list):
+                accepted = {c for c in cast("list[object]", choices) if isinstance(c, str)}
+        if by_name:
+            accepted.add(name)
+        if dumped not in accepted:
+            out.append(path)
+        for t in _types_in(info.annotation):
+            if isinstance(t, type) and issubclass(t, BaseModel):
+                out.extend(_one_sided_aliases(t, path, seen))
+    return out
 
 
 def _instance_args(name: str, model: type[BaseModel], instance: BaseModel) -> BaseModel:
@@ -900,17 +1413,51 @@ class _Validate:
         self.checked = checked
 
     def __call__(self, args: object) -> object:
-        try:
-            parsed = self.parse(args)
-        except SpecError as err:
-            raise _withhold(err, self.schema, args, f"{self.name} arguments") from err.__cause__
+        parsed = self._parse(args, args)
         view = _view_of(self.name, parsed)
+        _inexact(self.name, view)
         if isinstance(parsed, BaseModel):
             _refuse_placeholders(self.name, view)
-            again = _view_of(self.name, self.parse(view))
+            again = _view_of(self.name, self.reparse(view))
             if _canon(again) != _canon(view):
                 raise _unstable(self.name, view, again)
+            # Secret objects found on the parsed model, by the keys the view uses (an alias, a reordering
+            # validator), so recording masks them wherever the caller put them.
+            if isinstance(view, _FrozenDict):
+                view._viewport_secrets = secret_positions(parsed)
+        if isinstance(view, (_FrozenDict, _FrozenList)):
+            with contextlib.suppress(Exception):
+                view._viewport_text = jcs(view)
         return view
+
+    def reparse(self, view: object) -> object:
+        """Parse an approved view again (the idempotence check, and the tool body on every attempt). A failure here
+        means validation is not idempotent on the view: ``core.tool_args_unstable``, with the same withholding."""
+        try:
+            return self._parse(view, view)
+        except SpecError as err:
+            raise SpecError(
+                [replace(i, code="tool_args_unstable") for i in err.issues],
+                code="core.tool_args_unstable",
+                subject=f"{self.name} arguments",
+            ) from err
+
+    def _parse(self, args: object, shown: object) -> object:
+        """``parse(args)``, with every failure a ``core.tool_args_invalid`` whose messages at secret positions are
+        withheld. A validator that raises instead of reporting issues has its message withheld whenever the schema
+        holds a secret: a lookup that fails on a card number would otherwise print the card."""
+        try:
+            return self.parse(args)
+        except SpecError as err:
+            raise _withhold(err, self.schema, shown, f"{self.name} arguments") from None
+        except Exception as err:
+            secret = _has_secret_text(self.schema)
+            message = _WITHHELD if secret else f"{type(err).__name__}: {err}"
+            raise SpecError(
+                [SpecIssue(path="", code="tool_args_invalid", message=message)],
+                code="core.tool_args_invalid",
+                subject=f"{self.name} arguments",
+            ) from None
 
 
 def _view_of(name: str, parsed: object) -> object:
@@ -949,7 +1496,7 @@ def _refuse_placeholders(name: str, view: object) -> None:
             found.append(format_path(at))
         elif isinstance(v, Mapping):
             for k, x in cast("Mapping[str, object]", v).items():
-                walk(x, [*at, k])
+                walk(x, [*at, str(k)])
         elif isinstance(v, (list, tuple)):
             for i, x in enumerate(cast("Sequence[object]", v)):
                 walk(x, [*at, i])
@@ -1012,25 +1559,60 @@ def _withhold(err: SpecError, schema: Mapping[str, Any], args: object, subject: 
     return SpecError(issues, code=err.code, subject=subject)
 
 
+_STEP: Final = re.compile(r'\[(\d+)\]|\[("(?:[^"\\]|\\.)*")\]|\.?([^.\[]+)')
+
+
+def _issue_steps(path: str) -> list[PathSegment]:
+    """Steps of an issue path as ``format_path`` writes it (``a.b[0]["c.d"]``), the twin of TypeScript's."""
+    out: list[PathSegment] = []
+    for m in _STEP.finditer(path):
+        index, quoted, plain = m.group(1), m.group(2), m.group(3)
+        out.append(int(index) if index is not None else cast("str", json.loads(quoted)) if quoted else plain)
+    return out
+
+
+def _is_marker(v: object) -> bool:
+    return isinstance(v, str) and v.startswith("[redacted hmac:")
+
+
+def _holds_marker(v: object, depth: int = 0) -> bool:
+    if _is_marker(v):
+        return True
+    if depth >= 256:
+        return False
+    if isinstance(v, dict):
+        return any(_holds_marker(x, depth + 1) for x in cast("dict[object, object]", v).values())
+    if isinstance(v, list):
+        return any(_holds_marker(x, depth + 1) for x in cast("list[object]", v))
+    return False
+
+
 def _at_marker(masked: object, path: str) -> bool:
-    if masked is _PLACEHOLDER or (isinstance(masked, str) and masked.startswith("[redacted hmac:")):
+    """Whether an issue at ``path`` sits at, inside or above a masked value: a message about a container can quote
+    its secrets."""
+    if masked is _PLACEHOLDER:
         return True
     node: object = masked
-    for seg in [s for s in path.replace("[", ".").replace("]", "").split(".") if s]:
-        if isinstance(node, str) and node.startswith("[redacted hmac:"):
+    for step in _issue_steps(path):
+        if _is_marker(node):
             return True
         if isinstance(node, dict):
-            node = cast("dict[str, object]", node).get(seg.strip('"'))
-        elif isinstance(node, list) and seg.isdigit() and int(seg) < len(cast("list[object]", node)):
-            node = cast("list[object]", node)[int(seg)]
+            node = cast("dict[object, object]", node).get(step)
+        elif isinstance(node, list) and isinstance(step, int) and 0 <= step < len(cast("list[object]", node)):
+            node = cast("list[object]", node)[step]
         else:
             return False
-    return isinstance(node, str) and node.startswith("[redacted hmac:")
+    return _holds_marker(node)
 
 
 class _FrozenDict(dict[str, Any]):
     """Validated arguments as a read-only dict: still a dict (JSON, pydantic and ``isinstance`` work), but any change
     raises, as a frozen object does in TypeScript. ``copy.deepcopy`` gives a plain, mutable dict."""
+
+    _viewport_secrets: list[tuple[tuple[str | int, ...], object]]
+    """Secret objects found on the parsed arguments (by the keys this view uses), for the recording."""
+    _viewport_text: str
+    """The view's canonical JSON, what the tool body parses."""
 
     def _refuse(self, *_: object, **__: object) -> NoReturn:
         raise TypeError("tool arguments are read-only after validation; pass changed arguments to next(...)")
@@ -1050,6 +1632,8 @@ class _FrozenDict(dict[str, Any]):
 class _FrozenList(list[Any]):
     """Validated arguments as a read-only list (see ``_FrozenDict``)."""
 
+    _viewport_text: str
+
     def _refuse(self, *_: object, **__: object) -> NoReturn:
         raise TypeError("tool arguments are read-only after validation; pass changed arguments to next(...)")
 
@@ -1067,6 +1651,10 @@ class _FrozenList(list[Any]):
 
 
 def _freeze(v: object) -> object:
+    # Numbers in canonical form, as TypeScript holds them: -0 is 0 and an integral float is an int, so two values
+    # that share a digest also reach the body as one value.
+    if isinstance(v, float) and v.is_integer() and abs(v) <= MAX_SAFE_INTEGER:
+        return int(v)
     if isinstance(v, dict):
         return _FrozenDict({k: _freeze(x) for k, x in cast("dict[str, object]", v).items()})
     if isinstance(v, list):
@@ -1154,9 +1742,10 @@ class FunctionTool(Tool[R_co], Generic[P, R_co]):
 
 
 class SyncFunctionTool(FunctionTool[P, R_co]):
-    """A ``Tool`` made by ``@tool`` from a plain ``def``. With no event loop running, calling it runs the function and
-    returns its value (validated and recorded); inside a running loop it raises ``core.tool_sync_in_loop``, because
-    middleware such as an approval wait belongs to that loop: use ``await tool.execute({...})`` there::
+    """A ``Tool`` made by ``@tool`` from a plain ``def``. Calling it runs the function and returns its value (validated
+    and recorded): on the main thread with no loop on a fresh loop, anywhere else in place. It raises
+    ``core.tool_sync_in_loop`` only when a middleware on it waits on the event loop before the body ran
+    (``tool_middleware(loop_bound=True)``); use ``await tool.execute({...})`` on that loop then::
 
         echo("hi")                                   # "hi", recorded (sync code)
         await echo.execute({"text": "hi"}, ctx)      # async code, and what adapters call
@@ -1192,6 +1781,9 @@ def execute_sync(tool: Tool[R], args: object, context: ToolContext | None = None
     if tool._loop_bound:
         names = ", ".join(tool._loop_bound)
         message = f"{tool.name} has middleware {names} that waits on the event loop; await tool.execute(...) instead"
+        raise ViewportError("core.tool_sync_in_loop", message)
+    if isinstance(tool, FunctionTool) and not isinstance(tool, SyncFunctionTool):
+        message = f"{tool.name} has an async body, which sync code cannot run to completion; await tool.execute(...)"
         raise ViewportError("core.tool_sync_in_loop", message)
     return cast("R", _drive(tool.name, tool.execute(args, context)))
 
@@ -1232,8 +1824,9 @@ def _function_tool(
     names = tuple(fields)
 
     async def run(args: object, context: ToolContext | None) -> object:
-        parsed = _parsed(parse, args)
-        served = await _serve(tool_name, args, context)
+        view, parsed = _parsed(parse, args)
+        _body_starting(tool_name)
+        served = await _serve(tool_name, view, context)
         if served is not _NOT_SERVED:
             return served
         ctx = context if context is not None else ToolContext()
@@ -1243,7 +1836,9 @@ def _function_tool(
             kw[n] = ctx
         with _own_body():
             out = fn(*pos, **kw)
-            return await out if inspect.isawaitable(out) else out
+            out = await out if inspect.isawaitable(out) else out
+        _body_returned(out)
+        return out
 
     doc = inspect.getdoc(fn)
     input_schema = _model_schema(args_model, keep_title=False)
@@ -1401,9 +1996,32 @@ class ToolCall:
         (by JCS digest) with an approved grant before running it. Raises ``core.tool_args_invalid`` when invalid and
         ``core.tool_args_unstable`` when validating the view again would change it. Pass the view to ``next``."""
         state = _CALL.get()
-        if state is not None and state.validate is not None:
-            return state.validate(args)
-        return _freeze(_json_args(self.tool.name, args))
+        try:
+            if state is not None and state.validate is not None:
+                return state.validate(args)
+            return _freeze(_json_args(self.tool.name, args))
+        except SpecError as err:
+            withheld = _withhold_paths(err, _masked_paths(state, [args, state.view if state else None]))
+            if withheld is err:
+                raise
+            raise withheld from None
+
+    def mask(self, paths: Sequence[str]) -> None:
+        """Mark parts of this call's arguments secret: JSONPaths over the arguments (``$.headers.Authorization``,
+        ``$.cards[*].number``), for a secret only a policy knows at call time. Unioned with the schema's secret
+        positions and applied to everything core records from this call: the requested and run arguments (the start
+        event waits until the call reaches its body, so a middleware calls this before ``next()``) and errors that
+        touch them. An invalid JSONPath raises ``core.path_invalid``."""
+        selectors = [parse_path(p) for p in paths]
+        state = _CALL.get()
+        if state is None:
+            return
+        if state.started:
+            raise ViewportError(
+                "core.mask_too_late",
+                "call.mask must run before next(): the call's start event already holds its arguments",
+            )
+        state.masks.extend(selectors)
 
 
 class ToolNext(Protocol):
@@ -1421,14 +2039,19 @@ async def _substitute(inner: Tool[Any], new_args: object, ctx: ToolContext, by: 
     state = _CALL.get()
     if state is None or state.validate is None:
         return await inner.execute(new_args, ctx)
-    view = state.validate(new_args)
-    state.substituted = (view, by)
-    before = state.view
-    state.view = view
+    try:
+        view = state.validate(new_args)
+    except SpecError as err:
+        withheld = _withhold_paths(err, _masked_paths(state, [new_args, state.view]))
+        if withheld is err:
+            raise
+        raise withheld from None
+    before = (state.view, state.by, state.raw)
+    state.view, state.by, state.raw = view, by, new_args
     try:
         return await inner.execute(view, ctx)
     finally:
-        state.view = before
+        state.view, state.by, state.raw = before
 
 
 @overload

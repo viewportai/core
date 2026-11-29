@@ -173,20 +173,39 @@ One rule governs tool arguments in both languages, so there is never a second co
 the trajectory or the tool body could see differently:
 
 1. A call's arguments are validated into one **view**: frozen, canonical JSON (a pydantic model's dump with its
-   secrets revealed; a JSON Schema tool's validated copy; a Standard Schema validator's JSON output).
+   secrets revealed and sets in canonical order; a JSON Schema tool's validated copy; a Standard Schema validator's
+   JSON output). The view must be exact: integers within +/-(2^53 - 1) and well-formed Unicode text, and numbers in
+   canonical form (-0 as 0, an integral float as an integer), so its JCS digest never confuses two different
+   arguments and two arguments with one digest reach the body as one value.
 2. Gates (middlewares) see the view, a tool server is asked with it, and the trajectory records it, masked.
 3. The tool body runs only on a **fresh parse of the view**, on every attempt, so a body that mutates its arguments
    cannot change what a retry runs with.
 4. Validation must be idempotent on the view: parsing it again must give the same view, else the call is refused
    with `core.tool_args_unstable`. Argument models whose dump cannot round-trip (an excluded field, a field or model
-   serializer, a computed field) are refused when the tool is defined (`core.tool_schema_invalid`), and a pydantic
+   serializer at any depth, a computed field, a one-sided alias) are refused when the tool is defined
+   (`core.tool_schema_invalid`), and a pydantic
    secret core cannot reveal would reach the gate as `**********` (two cards would look alike), so it is refused.
 5. `call.revalidate(args)` turns other arguments into a view the same way, and `next(view)` (or any `next(args)`)
    validates the substitute, passes it inward as the call's view, and records it as the arguments that ran, with
    `viewport.args.requested_digest` (the JCS digest of the requested arguments as recorded) and
-   `viewport.args.substituted_by` (the middleware's name). Unvalidated arguments never run.
-6. Masking reads the validator's own private copy of the schema. A validator message at a masked position is
-   withheld, so a validator that echoes its input never puts a secret into an error.
+   `viewport.args.substituted_by` (the middleware's name). Unvalidated arguments never run. What is recorded is the
+   attempt that last reached the tool body or tool server: a substitution that failed before it, after which the
+   middleware fell back to `next()`, is not recorded as what ran.
+   Arguments a plain middleware changed without `next` are recorded as what ran, `substituted_by` "unrecorded
+   middleware". Exceptions are listed in the CHANGELOG under "Known limits" and pointed to from SECURITY.md: gates
+   between such a middleware and the body see its arguments as passed, concurrent `next` calls, and a retry from
+   inside the recorded call.
+6. `call.mask(jsonpaths)` marks parts of a call's arguments secret at call time (a policy's secrets), unioned with
+   the schema's positions (`writeOnly`, `x-viewport-secret: true`, `format: "password"`) and applied to the requested
+   and run arguments and to errors that touch them. The start event waits until the call reaches its body, so a
+   middleware calls it before `next()`.
+7. Masking fails closed: anything the walker does not positively resolve masks the whole value at that position (a
+   secret or any `$ref` under `contentSchema` or `propertyNames`, a `$ref` in an unknown keyword). The call's secret
+   strings (6 or more characters at a masked position) are also scrubbed, by exact match, from recorded and thrown
+   errors, middleware errors and recorded string results.
+8. Masking reads the validator's own private copy of the schema. A validator message located at a masked position
+   is withheld, and so is the message of a validator that throws when the schema holds a secret. A message located
+   elsewhere that quotes a secret is not detected (SECURITY.md).
 
 Microtask order: a JSON Schema tool validates synchronously, with no promise between the call and its body, so
 parallel calls start their bodies in call order, in the same tick, like a tool with no validation. A Standard Schema
@@ -244,7 +263,7 @@ spec/schemas/           trajectory, matcher, range, budget, tool (v1)
 spec/conformance/       valid/ invalid/ matcher/ semantics/  (+ README with the vector format)
 spec/data/              CaseFolding source (Unicode 16.0.0) used by codegen
 scripts/codegen.mjs     schemas -> TS types, pydantic models, ajv standalone validators, fold tables
-scripts/conformance.mjs runs both languages' dumps and fails on any divergence
+make conformance        runs the shared vectors in spec/conformance/ in both languages
 ts/src/                 errors, json (deepEqual, formatNumber, formatValue), path, fold, regex, matcher,
                         range, budget, schema (validate/parse/defineValidator), trajectory, ids, clock,
                         canonical, sha256, tool, sink, recorder, yaml/ (subpath), testing/ (subpath)

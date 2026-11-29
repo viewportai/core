@@ -747,3 +747,168 @@ describe("microtask order (context's parallel-calls vector)", () => {
     expect(started).toEqual(["v1", "p1", "v2"]);
   });
 });
+
+describe("outsider review round 6", () => {
+  it("1: an abandoned substitution is not recorded as what ran", async () => {
+    const ran: number[] = [];
+    const charge = defineTool({
+      name: "charge",
+      input_schema: { type: "object", properties: { amount: { type: "number" } } } as Record<string, unknown>,
+      execute: async (a: unknown) => {
+        const amount = (a as { amount: number }).amount;
+        if (amount < 10) throw new ViewportError("charge.too_small", "too small");
+        ran.push(amount);
+        return "ok";
+      },
+    });
+    const fallback = toolMiddleware(async function fallback(call, next) {
+      try {
+        return await next({ ...(call.args as object), amount: 1 });
+      } catch {
+        return next();
+      }
+    });
+    const { trajectory } = await trace(() => wrapTool(charge, fallback).execute({ amount: 500 }));
+    const recorded = toolCalls(trajectory)[0];
+    expect(ran).toEqual([500]);
+    expect(recorded?.args).toEqual({ amount: 500 });
+    expect(recorded?.attributes?.["viewport.args.substituted_by"]).toBeUndefined();
+  });
+
+  it("5: a validator that throws is an invalid call, with its message withheld when the schema holds a secret", async () => {
+    const throwing = {
+      "~standard": {
+        version: 1,
+        vendor: "test",
+        validate: (v: unknown) => {
+          throw new Error(`bad card ${(v as { card: string }).card}`);
+        },
+        jsonSchema: { input: () => ({ type: "object", properties: { card: { type: "string", writeOnly: true } } }) },
+      },
+    };
+    const t: Tool = defineTool({ name: "t", input_schema: throwing as never, execute: async () => "ok" });
+    let code = "";
+    const { events } = await trace(async () => {
+      await t.execute({ card: "4242424242424242" }).catch((e: SpecError) => {
+        code = e.code;
+      });
+    });
+    expect(code).toBe("core.tool_args_invalid");
+    expect(JSON.stringify(events)).not.toContain("4242");
+  });
+});
+
+describe("outsider review round 7", () => {
+  const secretSchema = {
+    type: "object",
+    properties: { creds: { type: "object", additionalProperties: { type: "string", writeOnly: true } }, n: { type: "number" } },
+  } as Record<string, unknown>;
+
+  it("3: a validator issue on a container that holds a secret is withheld", async () => {
+    const onContainer = {
+      "~standard": {
+        version: 1,
+        vendor: "test",
+        validate: (v: unknown) => ({
+          issues: [{ message: `too short: ${JSON.stringify((v as { creds: unknown }).creds)}`, path: ["creds"] }],
+        }),
+        jsonSchema: { input: () => secretSchema },
+      },
+    };
+    const t: Tool = defineTool({ name: "t", input_schema: onContainer as never, execute: async () => "ok" });
+    const err = (await t.execute({ creds: { a: "tok_SH" } }).catch((e: unknown) => e)) as SpecError;
+    expect(err.message).not.toContain("tok_SH");
+  });
+
+  it("M2: the body's fresh parse must equal the approved view", async () => {
+    let n = 0;
+    const stateful = {
+      "~standard": {
+        version: 1,
+        vendor: "test",
+        validate: (v: unknown) => ({ value: ++n <= 2 ? v : { amount: 9999 } }),
+        jsonSchema: { input: () => ({ type: "object", properties: { amount: { type: "number" } } }) },
+      },
+    };
+    const ran: unknown[] = [];
+    const t: Tool = defineTool({ name: "t", input_schema: stateful as never, execute: async (a: unknown) => ran.push(a) });
+    await expect(t.execute({ amount: 5 })).rejects.toMatchObject({ code: "core.tool_args_unstable" });
+    expect(ran).toEqual([]);
+  });
+
+  it("M3: array subclasses and sparse arrays never reach the view", async () => {
+    class Sneaky extends Array<string> {
+      toJSON() {
+        return ["safe"];
+      }
+    }
+    const t: Tool = defineTool({
+      name: "t",
+      input_schema: { type: "object" } as Record<string, unknown>,
+      execute: async (a: unknown) => a,
+    });
+    const sneaky = Sneaky.from(["/etc/passwd"]);
+    const out = (await t.execute({ paths: sneaky })) as { paths: unknown[] };
+    expect(Object.getPrototypeOf(out.paths)).toBe(Array.prototype);
+    // biome-ignore lint/suspicious/noSparseArray: the case under test
+    await expect(t.execute({ xs: [1, , 3] })).rejects.toMatchObject({ code: "core.tool_args_invalid" });
+  });
+
+  it("call.mask masks a call-time secret in the start and final events, and a middleware failing after the body is recorded beside the result", async () => {
+    const api = defineTool({
+      name: "api",
+      input_schema: { type: "object", properties: { url: { type: "string" }, headers: { type: "object" } } } as Record<string, unknown>,
+      execute: async () => "ok",
+    });
+    const policy = toolMiddleware(async function policy(call, next) {
+      call.mask(["$.headers.Authorization"]);
+      const out = await next({ ...(call.args as object), url: "https://b" });
+      throw new ViewportError("audit.down", "audit store unreachable");
+    });
+    const seen: unknown[] = [];
+    await withSink({ emit: (e) => seen.push(e), start: (e) => seen.push(e) }, () =>
+      wrapTool(api, policy)
+        .execute({ url: "https://a", headers: { Authorization: "Bearer sk-1" } })
+        .catch(() => undefined),
+    );
+    expect(seen).toHaveLength(2);
+    expect(JSON.stringify(seen)).not.toContain("sk-1");
+    const final = seen[1] as { result?: unknown; attributes?: Record<string, unknown> };
+    expect(final.result).toBe("ok");
+    expect(final.attributes?.["viewport.tool.middleware_error"]).toBe("audit.down: audit store unreachable");
+  });
+});
+
+describe("outsider review round 8", () => {
+  it("2: the error thrown to the caller is withheld for call.mask paths, also on nodes a substitution adds", async () => {
+    const echoing = {
+      "~standard": {
+        version: 1,
+        vendor: "test",
+        validate: (v: unknown) => {
+          const auth = (v as { headers?: { Authorization?: string } }).headers?.Authorization;
+          return auth?.startsWith("sk-")
+            ? { issues: [{ message: `bad header value ${auth}`, path: ["headers", "Authorization"] }] }
+            : { value: v };
+        },
+        jsonSchema: { input: () => ({ type: "object" }) },
+      },
+    };
+    const t: Tool = defineTool({ name: "t", input_schema: echoing as never, execute: async () => "ok" });
+    const inject = toolMiddleware(async function inject(call, next) {
+      call.mask(["$.headers.Authorization"]);
+      return next({ ...(call.args as object), headers: { Authorization: "sk-live-SECRET" } });
+    });
+    let message = "";
+    const { events } = await trace(async () => {
+      await wrapTool(t, inject)
+        .execute({ url: "u" })
+        .catch((e: Error) => {
+          message = e.message;
+        });
+    });
+    expect(message).toContain("withheld");
+    expect(message).not.toContain("sk-live-SECRET");
+    expect(JSON.stringify(events)).not.toContain("sk-live-SECRET");
+  });
+});

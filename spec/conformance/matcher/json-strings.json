@@ -394,6 +394,77 @@
       "parse_json_strings": false,
       "status": "pass",
       "failures": []
+    },
+    {
+      "name": "a JSON string with a duplicate key is undecidable for json_schema",
+      "spec": {
+        "json_schema": {
+          "properties": {
+            "a": {
+              "maximum": 5
+            }
+          }
+        }
+      },
+      "value": "{\"a\": 9, \"a\": 1}",
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "json_schema",
+          "status": "unknown",
+          "message": "expected JSON, got \"{\\\"a\\\": 9, \\\"a\\\": 1}\""
+        }
+      ],
+      "message": "expected JSON, got \"{\\\"a\\\": 9, \\\"a\\\": 1}\" (undecidable)"
+    },
+    {
+      "name": "a duplicate key nested in an array is undecidable for jsonpath",
+      "spec": {
+        "jsonpath": {
+          "$.x[0].a": 1
+        }
+      },
+      "value": "{\"x\": [{\"a\": 1, \"a\": 2}]}",
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "jsonpath",
+          "status": "unknown",
+          "message": "expected JSON, got \"{\\\"x\\\": [{\\\"a\\\": 1, \\\"a\\\": 2}]}\""
+        }
+      ],
+      "message": "expected JSON, got \"{\\\"x\\\": [{\\\"a\\\": 1, \\\"a\\\": 2}]}\" (undecidable)"
+    },
+    {
+      "name": "the same key in sibling objects is not a duplicate",
+      "spec": {
+        "jsonpath": {
+          "$.x[1].a": 2
+        }
+      },
+      "value": "{\"x\": [{\"a\": 1}, {\"a\": 2}]}",
+      "status": "pass"
+    },
+    {
+      "name": "escaped keys are compared decoded",
+      "spec": {
+        "json_schema": {
+          "type": "object"
+        }
+      },
+      "value": "{\"a\": 1, \"\\u0061\": 2}",
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "json_schema",
+          "status": "unknown",
+          "message": "expected JSON, got \"{\\\"a\\\": 1, \\\"\\\\u0061\\\": 2}\""
+        }
+      ],
+      "message": "expected JSON, got \"{\\\"a\\\": 1, \\\"\\\\u0061\\\": 2}\" (undecidable)"
     }
   ]
 }

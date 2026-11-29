@@ -1,0 +1,143 @@
+{
+  "description": "What a tool_call records. `outer_next` is passed to next() by a tool_middleware named outer (which first calls call.mask(`mask`) when given); `plain_set` is merged into the args by a plain middleware inside it ((tool) => tool, no next); the body throws `body_throws` or returns `body_returns` with {field} filled from its args. `expect` is the final event's args, substituted_by, error message and result, and the message thrown to the caller. Secret strings (6 or more characters at a masked position) are scrubbed by exact match. VIEWPORT_REDACT_KEY is `key`.",
+  "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "cases": [
+    {
+      "name": "a plain middleware inside a next() substitution: what ran is recorded, substituted by the outer one",
+      "args": {
+        "amount": 5
+      },
+      "outer_next": {
+        "amount": 50
+      },
+      "plain_set": {
+        "amount": 51
+      },
+      "expect": {
+        "args": {
+          "amount": 51
+        },
+        "substituted_by": "outer",
+        "result": "ok"
+      }
+    },
+    {
+      "name": "a plain middleware alone: what ran is recorded, substituted by an unrecorded middleware",
+      "args": {
+        "amount": 5
+      },
+      "plain_set": {
+        "amount": 9999
+      },
+      "expect": {
+        "args": {
+          "amount": 9999
+        },
+        "substituted_by": "unrecorded middleware",
+        "result": "ok"
+      }
+    },
+    {
+      "name": "a body error echoing a schema secret is scrubbed",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "amount": {
+            "type": "number"
+          },
+          "card": {
+            "type": "string",
+            "writeOnly": true
+          }
+        }
+      },
+      "args": {
+        "amount": 5,
+        "card": "tok_SECRET42"
+      },
+      "body_throws": "card {card} declined",
+      "expect": {
+        "args": {
+          "amount": 5,
+          "card": "[redacted hmac:ab597021f365]"
+        },
+        "error": "card [redacted hmac:ab597021f365] declined",
+        "thrown": "card [redacted hmac:ab597021f365] declined"
+      }
+    },
+    {
+      "name": "a string result echoing a schema secret is scrubbed in the record",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "amount": {
+            "type": "number"
+          },
+          "card": {
+            "type": "string",
+            "writeOnly": true
+          }
+        }
+      },
+      "args": {
+        "amount": 5,
+        "card": "tok_SECRET42"
+      },
+      "body_returns": "charged {card}",
+      "expect": {
+        "args": {
+          "amount": 5,
+          "card": "[redacted hmac:ab597021f365]"
+        },
+        "result": "charged [redacted hmac:ab597021f365]"
+      }
+    },
+    {
+      "name": "a body error echoing a call.mask secret is scrubbed",
+      "args": {
+        "url": "u",
+        "auth": "sk-live-SECRET"
+      },
+      "mask": [
+        "$.auth"
+      ],
+      "body_throws": "bad auth {auth}",
+      "expect": {
+        "args": {
+          "url": "u",
+          "auth": "[redacted hmac:1bdfdb4ce33b]"
+        },
+        "error": "bad auth [redacted hmac:1bdfdb4ce33b]",
+        "thrown": "bad auth [redacted hmac:1bdfdb4ce33b]"
+      }
+    },
+    {
+      "name": "a secret shorter than 6 characters is not scrubbed (exact match, minimum length)",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "amount": {
+            "type": "number"
+          },
+          "card": {
+            "type": "string",
+            "writeOnly": true
+          }
+        }
+      },
+      "args": {
+        "amount": 5,
+        "card": "abc12"
+      },
+      "body_throws": "card {card} declined",
+      "expect": {
+        "args": {
+          "amount": 5,
+          "card": "[redacted hmac:20b8e0a1c8a5]"
+        },
+        "error": "card abc12 declined",
+        "thrown": "card abc12 declined"
+      }
+    }
+  ]
+}

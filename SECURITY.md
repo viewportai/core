@@ -37,6 +37,19 @@ Known behavior: the durable store writes a segment's `input` and `output` (what 
 `durableTrace` / `durable_trace`) as given, so a pydantic secret there is stored with its real value, while event
 results hold `**********`. Redact those values with the store's `redact` hook before they are written.
 
+Known behavior: "what you approve is what runs" (DESIGN.md section 5) has documented exceptions, listed in the
+CHANGELOG under "Known limits": gates between a middleware that calls `inner.execute(args)` directly and the body see
+those arguments as passed (use `next(args)`), concurrent `next` calls from one middleware, and a retry from inside the
+recorded call.
+
+Known behavior: secrets echoed by a tool body or a tool server are scrubbed from the record and from thrown errors by
+exact match only (6 or more characters, at a position the schema or `call.mask` marks secret). An encoded, split or
+shorter secret is not found; do not return or raise secrets from tool bodies.
+
+Known behavior: core withholds a validator message located at a secret position, and any message of a validator that
+throws when the schema holds a secret, but it cannot tell when a message located elsewhere quotes a secret (an issue
+at `amount` that prints the card). Do not echo other fields' values in validator messages.
+
 Known behavior: validation errors name rejected keys verbatim (`SUPERSECRET: unknown key`), also when a schema marks
 key names secret through `propertyNames`. Do not put secrets in key names. In the `json_schema` matcher operator,
 `format` and `contentSchema` are annotations only (`format: email` passes `"nope"`), and a nested `$id` is ignored

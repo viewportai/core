@@ -30,7 +30,8 @@ result you inspect. An exception means the input was invalid or the world broke.
 | `core.tool_args_unstable` | validating a call's approved view again would change it (a non-idempotent transform); what a gate approves must be what runs |
 | `core.tool_schema_invalid` | defining a tool whose JSON Schema `input_schema` core cannot run |
 | `core.tool_server_invalid` | a tool server answering anything but `{ result }`, `{ error: { type, message } }` or nothing |
-| `core.tool_sync_in_loop` | (Python) calling a plain `def` `@tool` directly inside a running event loop or from a worker thread; use `await tool.execute(...)` on the owning loop |
+| `core.mask_too_late` | `call.mask(...)` called after `next()`: the call's start event already holds its arguments |
+| `core.tool_sync_in_loop` | (Python) a plain `def` `@tool` called synchronously while a middleware on it waits on the event loop (`tool_middleware(loop_bound=True)`, or one that waited before the body ran); use `await tool.execute(...)` on that loop |
 | `core.redact_key_invalid` | `VIEWPORT_REDACT_KEY` or `decodeRedactKey` / `decode_redact_key` given a malformed or weak key |
 | `core.fake_exhausted` | a `fake_tool` / `fakeTool` called more times than it has responses |
 

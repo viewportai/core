@@ -10,11 +10,11 @@
 import { jcs, jcsDigest } from "./canonical.js";
 import { SpecError, type SpecIssue, ViewportError } from "./errors.js";
 import type { ErrorInfo, ToolCallEvent, ToolDescriptor } from "./generated/types.js";
-import { formatValue, isPlainObject, typeName } from "./json.js";
+import { formatValue, hasLoneSurrogate, isPlainObject, typeName } from "./json.js";
 import { compileJsonSchema } from "./jsonschema.js";
-import { formatPath, type PathSegment } from "./path.js";
-import { deriveRedactKey, maskSecrets, redactionKey } from "./secrets.js";
-import { _scope, type SinkLike } from "./sink.js";
+import { formatPath, type JsonPathSelector, type PathSegment, parsePath, selectNodes } from "./path.js";
+import { deriveRedactKey, hasSecrets, maskSecrets, redactionKey, redactionMarker } from "./secrets.js";
+import { _scope, type CallState, type SinkLike } from "./sink.js";
 import { isoTimestamp, roundMs, systemClock } from "./time.js";
 import { toErrorInfo } from "./trajectory.js";
 
@@ -120,21 +120,45 @@ const argsError = (name: string, issues: SpecIssue[]) =>
  * functions) is an issue, not kept by reference: a gate must check exactly what the tool gets, and a caller must
  * not be able to change it while the gate awaits an approval.
  */
+const UNSAFE_INTEGER = "integer outside +/-(2^53 - 1) cannot be approved exactly; pass large ids as strings";
+const LONE_SURROGATE = "a lone surrogate is not valid Unicode text";
+
 function jsonArgs(name: string, v: unknown): unknown {
   const issues: SpecIssue[] = [];
+  const bad = (at: PathSegment[], message: string) => issues.push({ path: formatPath(at), code: "tool_args_invalid", message });
   const copy = (x: unknown, at: PathSegment[]): unknown => {
-    if (x === null || typeof x === "string" || typeof x === "boolean" || (typeof x === "number" && Number.isFinite(x))) return x;
-    if (Array.isArray(x)) return Object.freeze(x.map((y, i) => copy(y, [...at, i])));
+    if (typeof x === "string") {
+      if (hasLoneSurrogate(x)) bad(at, LONE_SURROGATE);
+      return x;
+    }
+    if (typeof x === "number" && Number.isFinite(x)) {
+      // Past 2^53 two different integers share one double, one digest and one marker: never approved.
+      if (Number.isInteger(x) && !Number.isSafeInteger(x)) bad(at, UNSAFE_INTEGER);
+      return Object.is(x, -0) ? 0 : x; // -0 and 0 share a digest, so they reach the body as one value
+    }
+    if (x === null || typeof x === "boolean") return x;
+    if (Array.isArray(x)) {
+      // A plain array, never the caller's subclass (Symbol.species, toJSON), and no holes.
+      const items: unknown[] = [];
+      for (let i = 0; i < x.length; i++) {
+        if (!(i in x)) bad([...at, i], "a sparse array hole is not JSON");
+        else items.push(copy(x[i], [...at, i]));
+      }
+      return Object.freeze(items);
+    }
     // fromEntries defines own properties, so a `__proto__` key stays data.
     if (isPlainObject(x) && [Object.prototype, null].includes(Object.getPrototypeOf(x)))
       return Object.freeze(
         Object.fromEntries(
           Object.entries(x)
             .filter((e) => e[1] !== undefined)
-            .map(([k, y]) => [k, copy(y, [...at, k])]),
+            .map(([k, y]) => {
+              if (hasLoneSurrogate(k)) bad([...at, k], LONE_SURROGATE);
+              return [k, copy(y, [...at, k])];
+            }),
         ),
       );
-    issues.push({ path: formatPath(at), code: "tool_args_invalid", message: `${typeof x === "number" ? x : typeName(x)} is not JSON` });
+    bad(at, `${typeof x === "number" ? x : typeName(x)} is not JSON`);
   };
   const out = copy(v, []);
   if (issues.length > 0) throw argsError(name, issues);
@@ -172,14 +196,16 @@ function withhold(issues: SpecIssue[], schema: Record<string, unknown>, args: un
     return issues.map((i) => ({ ...i, message: WITHHELD }));
   }
   const isMarker = (v: unknown) => typeof v === "string" && v.startsWith("[redacted hmac:");
+  const holdsMarker = (v: unknown, depth = 0): boolean =>
+    isMarker(v) || (depth < 256 && typeof v === "object" && v !== null && Object.values(v).some((x) => holdsMarker(x, depth + 1)));
+  // Withheld when the issue sits at, inside or above a secret: a message about a container can quote its secrets.
   return issues.map((issue) => {
     let node = masked;
-    if (isMarker(node)) return { ...issue, message: WITHHELD };
     for (const step of issueSteps(issue.path)) {
-      node = typeof node === "object" && node !== null ? (node as Record<string | number, unknown>)[step] : undefined;
       if (isMarker(node)) return { ...issue, message: WITHHELD };
+      node = typeof node === "object" && node !== null ? (node as Record<string | number, unknown>)[step] : undefined;
     }
-    return issue;
+    return holdsMarker(node) ? { ...issue, message: WITHHELD } : issue;
   });
 }
 
@@ -249,9 +275,44 @@ const guarded = (tool: Tool, parse: ParseArgs): Tool => ({
     // A synchronous validator (JSON Schema) runs without a promise, so the body starts after as many microtasks as a
     // tool with no validation: hosts that interleave several calls see the same order.
     const view = approved ? call.args : parse.sync ? parse.sync(args) : await parse(args);
-    return serveOrRun(tool, view, () => (parse.sync ? parse.sync(view) : parse(view)), context);
+    // This attempt reaches the body (or tool server): it is what the trajectory records as what ran.
+    if (call !== undefined && call.parse === parse) {
+      // Args changed on the way without next() (a plain middleware) still ran: recorded as substituted by the
+      // middleware that did use next(), or by an unrecorded one.
+      call.ran = { view, by: approved ? call.by : (call.by ?? "unrecorded middleware") };
+      call.start?.();
+    }
+    return serveOrRun(tool, view, () => reparse(tool.name, parse, view), context);
   },
 });
+
+/**
+ * The tool body's fresh parse of an approved view. A failure here means validation is not idempotent on the view:
+ * `core.tool_args_unstable`, keeping the (already withheld) issues.
+ */
+function reparse(name: string, parse: ParseArgs, view: unknown): unknown {
+  const unstableFrom = (err: unknown): never => {
+    if (err instanceof SpecError)
+      throw new SpecError(
+        err.issues.map((i) => ({ ...i, code: "tool_args_unstable" })),
+        { code: "core.tool_args_unstable" },
+      );
+    throw err;
+  };
+  // The fresh parse must equal the approved view: a validator with state cannot hand the body something else.
+  const same = (fresh: unknown): unknown => {
+    if (!sameArgs(fresh, view)) throw unstable(name, view, fresh);
+    return fresh;
+  };
+  if (parse.sync) {
+    try {
+      return same(parse.sync(view));
+    } catch (err) {
+      return unstableFrom(err);
+    }
+  }
+  return parse(view).then(same, unstableFrom);
+}
 
 /** The call a tool server answers: the validated arguments, where the tool body would run. */
 export interface ToolServerCall {
@@ -270,6 +331,7 @@ export const SPAN_ATTRIBUTES = {
   tool_served: "viewport.tool.served",
   args_requested_digest: "viewport.args.requested_digest",
   args_substituted_by: "viewport.args.substituted_by",
+  middleware_error: "viewport.tool.middleware_error",
 } as const;
 
 let warnedServer = false;
@@ -332,7 +394,12 @@ async function serveOrRun(tool: Tool, args: unknown, fresh: () => unknown, conte
   // records every call.
   const made = fresh();
   const body = made instanceof Promise ? await made : made;
-  return _scope.run({ ...(s ?? { sinks: [] }), recording: undefined, validated: undefined }, () => tool.execute(body, context));
+  const result = await _scope.run({ ...(s ?? { sinks: [] }), recording: undefined, validated: undefined }, () =>
+    tool.execute(body, context),
+  );
+  // The body returned: a middleware failing after this cannot undo its effect, and is recorded beside the result.
+  if (s?.validated !== undefined) s.validated.body = { result };
+  return result;
 }
 
 function sameArgs(a: unknown, b: unknown): boolean {
@@ -394,8 +461,17 @@ export function defineTool<const S extends JsonSchemaObject | StandardJsonSchema
     const validator = std.validate;
     // The validator sees core's frozen copy, never the caller's object. Its output must be JSON (the view gates
     // approve and the trajectory records) and validate back to itself, since the tool body re-parses the view.
+    const secret = hasSecrets(own);
     const run = async (input: unknown) => {
-      const r = await (validator as NonNullable<typeof validator>)(input);
+      let r: Awaited<ReturnType<NonNullable<typeof validator>>>;
+      try {
+        r = await (validator as NonNullable<typeof validator>)(input);
+      } catch (err) {
+        // A validator that throws instead of reporting issues is an invalid call; its message is withheld whenever
+        // the schema holds a secret (a JSON.parse in a transform would otherwise print the card).
+        const message = secret ? WITHHELD : err instanceof Error ? err.message : String(err);
+        throw argsError(name, [{ path: "", code: "tool_args_invalid", message }]);
+      }
       if (r.issues)
         throw argsError(
           name,
@@ -470,6 +546,14 @@ export interface ToolCall<A = unknown> {
    * `core.tool_args_unstable` when validating the view again would change it. Pass the view to `next`.
    */
   revalidate(args: unknown): Promise<unknown>;
+  /**
+   * Mark parts of this call's arguments secret: JSONPaths over the arguments (`$.headers.Authorization`,
+   * `$.cards[*].number`), for a secret only a policy knows at call time. Unioned with the schema's secret positions
+   * and applied to everything core records from this call: the requested and run arguments (the start event waits
+   * until the call reaches its body, so a middleware calls this before `next()`) and errors that touch them. An
+   * invalid JSONPath throws `core.path_invalid`.
+   */
+  mask(paths: readonly string[]): void;
 }
 
 /** Continue to the next middleware or the tool, optionally with new args or context. */
@@ -483,10 +567,26 @@ export function toolMiddleware(fn: (call: ToolCall, next: ToolNext) => Promise<u
     execute: (args: unknown, context?: ToolContext) => {
       const ctx = context ?? {};
       const revalidate = async (a: unknown) => {
-        const parse = _scope.get()?.validated?.parse as ParseArgs | undefined;
-        return parse ? parse(a) : jsonArgs(tool.name, a);
+        const call = _scope.get()?.validated;
+        const parse = call?.parse as ParseArgs | undefined;
+        try {
+          return parse ? await parse(a) : jsonArgs(tool.name, a);
+        } catch (err) {
+          throw withholdPaths(err, maskedPaths(call, [a, call?.args]));
+        }
       };
-      return fn({ tool, args, context: ctx, revalidate }, (a = args, c = ctx) =>
+      const mask = (paths: readonly string[]) => {
+        const selectors = paths.map((p) => parsePath(p));
+        const call = _scope.get()?.validated;
+        if (call === undefined) return;
+        if (call.started)
+          throw new ViewportError(
+            "core.mask_too_late",
+            "call.mask must run before next(): the call's start event already holds its arguments",
+          );
+        call.masks = [...(call.masks ?? []), ...selectors];
+      };
+      return fn({ tool, args, context: ctx, revalidate, mask }, (a = args, c = ctx) =>
         a === args ? tool.execute(a, c) : substitute(tool, a, c, by),
       );
     },
@@ -501,14 +601,20 @@ export function toolMiddleware(fn: (call: ToolCall, next: ToolNext) => Promise<u
 async function substitute(tool: Tool, args: unknown, context: ToolContext, by: string): Promise<unknown> {
   const call = _scope.get()?.validated;
   if (call === undefined) return tool.execute(args, context);
-  const view = await (call.parse as ParseArgs)(args);
-  call.substituted = { view, by };
-  const before = call.args;
+  let view: unknown;
+  try {
+    view = await (call.parse as ParseArgs)(args);
+  } catch (err) {
+    throw withholdPaths(err, maskedPaths(call, [args, call.args]));
+  }
+  const before = { args: call.args, by: call.by };
   call.args = view;
+  call.by = by;
   try {
     return await tool.execute(view, context);
   } finally {
-    call.args = before;
+    call.args = before.args;
+    call.by = before.by;
   }
 }
 
@@ -554,27 +660,61 @@ async function record(
   const served = { served: false };
   const key = deriveRedactKey(redactionKey(), s?.tenant);
   const schema = parse?.schema ?? raw.input_schema;
-  const holder: { parse: object; args: unknown; substituted?: { view: unknown; by: string } } | undefined = parse
-    ? { parse, args: undefined }
-    : undefined;
+  const holder: CallState | undefined = parse ? { parse, args: undefined } : undefined;
+  // Parts a middleware marked secret for this call (call.mask) are masked too, in every recorded view.
+  const concrete = (view: unknown): PathSegment[][] =>
+    (holder?.masks ?? []).flatMap((selectors) => selectNodes(view, selectors as JsonPathSelector[]).map((n) => n.segments));
+  const masked = (view: unknown, recorded: unknown) => applyMasks(recorded, view, concrete(view), key);
+  let requested: unknown;
   // Arguments a middleware substituted through next(args) are what ran: record them, plus a digest of what was
   // requested and the middleware that substituted.
   const mark = (e: ToolCallEvent): ToolCallEvent => {
     let out = served.served ? { ...e, attributes: { ...(e.attributes ?? {}), [SPAN_ATTRIBUTES.tool_served]: true } } : e;
-    if (holder?.substituted !== undefined)
+    out = { ...out, args: masked(requested, e.args) };
+    // The attempt that last reached the body is what ran; a substitution that never did is not recorded.
+    const ran = holder?.ran;
+    if (ran?.by !== undefined)
       out = {
         ...out,
-        args: maskSecrets(schema, holder.substituted.view, key, { rejected: parse?.checked !== true }),
+        args: masked(ran.view, maskSecrets(schema, ran.view, key, { rejected: parse?.checked !== true })),
         attributes: {
           ...(out.attributes ?? {}),
-          [SPAN_ATTRIBUTES.args_requested_digest]: digestOf(e.args),
-          [SPAN_ATTRIBUTES.args_substituted_by]: holder.substituted.by,
+          [SPAN_ATTRIBUTES.args_requested_digest]: digestOf(masked(requested, e.args)),
+          [SPAN_ATTRIBUTES.args_substituted_by]: ran.by,
         },
       };
     return out;
   };
-  const failed = (err: unknown) => {
-    _scope.deliverFinal(sinks, mark({ ...event, error: toErrorInfo(err), latency_ms: roundMs(clock.now() - t0) }));
+  let started = false;
+  // The start event waits until the call reaches its body (or ends), so paths a middleware marks secret on the way
+  // are masked in it too.
+  const start = () => {
+    if (started) return;
+    started = true;
+    if (holder) holder.started = true;
+    _scope.deliver(sinks, { ...event, args: masked(requested, event.args) }, "start");
+  };
+  // The call's secret string values (masked by the schema or call.mask): scrubbed wherever they appear verbatim.
+  const secrets = (): string[] => {
+    const found = new Set<string>();
+    collectSecrets(requested, masked(requested, event.args), found);
+    const ran = holder?.ran;
+    if (ran !== undefined)
+      collectSecrets(ran.view, masked(ran.view, maskSecrets(schema, ran.view, key, { rejected: parse?.checked !== true })), found);
+    return [...found].sort((a, b) => b.length - a.length);
+  };
+  const failed = (raw: unknown) => {
+    start();
+    // Errors are withheld over every view the call held (requested, substituted, run), for call.mask paths.
+    const err = scrubError(withholdPaths(raw, maskedPaths(holder, [requested, holder?.args, holder?.ran?.view])), secrets(), key);
+    const latency_ms = roundMs(clock.now() - t0);
+    if (holder?.body !== undefined) {
+      // The body ran, then a middleware failed: record the result, and the failure beside it.
+      const info = toErrorInfo(err);
+      const attributes = { ...(event.attributes ?? {}), [SPAN_ATTRIBUTES.middleware_error]: `${info.type}: ${info.message}` };
+      const result = scrubDeep(holder.body.result, secrets(), key);
+      _scope.deliverFinal(sinks, mark({ ...event, attributes, result, latency_ms }));
+    } else _scope.deliverFinal(sinks, mark({ ...event, error: toErrorInfo(err), latency_ms }));
     return err;
   };
   let input = args;
@@ -590,8 +730,10 @@ async function record(
   // Masking reads the validator's own schema. A rejected call, or one never fully checked, may not have the
   // schema's shape, so anything the schema does not cover is masked too.
   event.args = maskSecrets(schema, input, key, { rejected: invalid !== undefined || parse?.checked !== true });
-  _scope.deliver(sinks, event, "start");
+  requested = input;
   if (invalid) throw failed(invalid.error);
+  if (holder) holder.start = start;
+  else start();
   const inner = {
     ...s,
     sinks,
@@ -606,8 +748,121 @@ async function record(
   } catch (err) {
     throw failed(err);
   }
-  _scope.deliverFinal(sinks, mark({ ...event, result, latency_ms: roundMs(clock.now() - t0) }));
+  start();
+  const recordedResult = scrubDeep(result, secrets(), key);
+  _scope.deliverFinal(sinks, mark({ ...event, result: recordedResult, latency_ms: roundMs(clock.now() - t0) }));
   return result;
+}
+
+/**
+ * `recorded` (a fresh copy is made) with the value at each of `paths` replaced by its marker, read from `view`. An
+ * empty path (`$`) masks the whole value as one marker. It fails closed: a path the view has a value at, but the
+ * recorded copy cannot be walked to (and no masked ancestor covers), masks the whole value too.
+ */
+function applyMasks(recorded: unknown, view: unknown, paths: PathSegment[][], key: Uint8Array | string): unknown {
+  if (paths.length === 0) return recorded;
+  const isMarker = (v: unknown) => typeof v === "string" && v.startsWith("[redacted hmac:");
+  const whole = () => (isMarker(recorded) ? recorded : maskOne(view === undefined ? recorded : view, key));
+  if (paths.some((p) => p.length === 0) || typeof recorded !== "object" || recorded === null) return whole();
+  const out = structuredClone(recorded) as Record<string | number, unknown>;
+  const child = (node: unknown, step: PathSegment): unknown =>
+    typeof node === "object" && node !== null ? (node as Record<string | number, unknown>)[step] : undefined;
+  for (const path of paths) {
+    let target: unknown = out;
+    let source: unknown = view;
+    let covered = false;
+    for (const step of path.slice(0, -1)) {
+      if (isMarker(target)) covered = true;
+      target = child(target, step);
+      source = child(source, step);
+    }
+    if (covered || isMarker(target)) continue;
+    const last = path[path.length - 1] as PathSegment;
+    const value = child(source, last);
+    if (typeof target !== "object" || target === null || !(last in target)) {
+      if (value !== undefined) return whole();
+      continue;
+    }
+    const current = (target as Record<string | number, unknown>)[last];
+    if (isMarker(current)) continue;
+    (target as Record<string | number, unknown>)[last] = maskOne(value === undefined ? current : value, key);
+  }
+  return out;
+}
+
+const maskOne = (value: unknown, key: Uint8Array | string): string => {
+  try {
+    return redactionMarker(value, key);
+  } catch {
+    return redactionMarker("[non-JSON value]", key);
+  }
+};
+
+/** A validation error whose issues touch a path a middleware marked secret has its message withheld. */
+/** The concrete argument paths `call.mask` selectors pick in each of `views` (JSON paths over the arguments). */
+function maskedPaths(call: CallState | undefined, views: unknown[]): PathSegment[][] {
+  const selectors = (call?.masks ?? []) as JsonPathSelector[][];
+  return selectors.flatMap((sel) => views.flatMap((view) => selectNodes(view, sel).map((n) => n.segments)));
+}
+
+/**
+ * `err` with the message of every validation issue that touches one of `paths` (at, inside or above it) withheld, so
+ * a validator echoing a secret only a policy knows (`call.mask`) never puts it in front of the caller or the model.
+ */
+function withholdPaths(err: unknown, paths: PathSegment[][]): unknown {
+  if (paths.length === 0 || !(err instanceof SpecError)) return err;
+  let changed = false;
+  const issues = err.issues.map((i) => {
+    const steps = issueSteps(i.path);
+    if (!paths.some((p) => p.every((s, n) => n >= steps.length || steps[n] === s))) return i;
+    changed = true;
+    return { ...i, message: WITHHELD };
+  });
+  if (!changed) return err;
+  const first = err.message.split("\n", 1)[0] ?? "";
+  const subject = first.includes(" is invalid (") ? first.slice(0, first.indexOf(" is invalid (")) : undefined;
+  return new SpecError(issues, { code: err.code, ...(subject !== undefined ? { subject } : {}) });
+}
+
+/** Secret strings: the string leaves (or integers) of `view` wherever `recorded` holds a marker, 6 or more chars. */
+function collectSecrets(view: unknown, recorded: unknown, out: Set<string>, depth = 0): void {
+  if (depth > 256 || view === undefined) return;
+  if (typeof recorded === "string" && recorded.startsWith("[redacted hmac:")) {
+    const leaves = (v: unknown, d: number): void => {
+      if (d > 256) return;
+      if (typeof v === "string" && v.length >= 6) out.add(v);
+      else if (typeof v === "number" && Number.isInteger(v) && String(v).length >= 6) out.add(String(v));
+      else if (typeof v === "object" && v !== null) for (const x of Object.values(v)) leaves(x, d + 1);
+    };
+    leaves(view, 0);
+    return;
+  }
+  if (typeof view !== "object" || view === null || typeof recorded !== "object" || recorded === null) return;
+  for (const [k, x] of Object.entries(view)) collectSecrets(x, (recorded as Record<string, unknown>)[k], out, depth + 1);
+}
+
+/** `text` with every exact occurrence of a secret replaced by its marker. */
+function scrubText(text: string, secrets: string[], key: Uint8Array | string): string {
+  let out = text;
+  for (const s of secrets) if (out.includes(s)) out = out.split(s).join(redactionMarker(s, key));
+  return out;
+}
+
+/** `value` (copied where changed) with every string scrubbed. */
+function scrubDeep(value: unknown, secrets: string[], key: Uint8Array | string, depth = 0): unknown {
+  if (secrets.length === 0 || depth > 256) return value;
+  if (typeof value === "string") return scrubText(value, secrets, key);
+  if (Array.isArray(value)) return value.map((x) => scrubDeep(x, secrets, key, depth + 1));
+  if (isPlainObject(value)) return Object.fromEntries(Object.entries(value).map(([k, x]) => [k, scrubDeep(x, secrets, key, depth + 1)]));
+  return value;
+}
+
+/** An error with every exact occurrence of a secret in its message (and its issues' messages) replaced. */
+function scrubError(err: unknown, secrets: string[], key: Uint8Array | string): unknown {
+  if (secrets.length === 0 || !(err instanceof Error)) return err;
+  if (secrets.some((s) => err.message.includes(s))) err.message = scrubText(err.message, secrets, key);
+  if (err instanceof SpecError) for (const issue of err.issues) issue.message = scrubText(issue.message, secrets, key);
+  return err;
 }
 
 function digestOf(v: unknown): string {
