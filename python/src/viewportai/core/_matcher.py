@@ -248,6 +248,8 @@ class _Op:
     raw: object = None
     text: bool = False
     """``json_schema`` only: whether the schema's top-level ``type`` is exactly ``"string"``."""
+    path: bool = False
+    """``glob`` only: the pattern has a ``/``, so values are normalized lexically before matching."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -450,11 +452,16 @@ class _Compiler:
             return _Op(name, self.regex(v, segs))
         if name == "glob":
             pattern = text()
-            rx = glob_to_regex(pattern)
+            # A pattern with a "/" is a path glob: values are normalized lexically before matching (normalize_path).
+            path = "/" in pattern
+            if path and ".." in pattern.split("/"):
+                self.issue(segs, "glob_invalid", 'invalid glob: a path glob may not contain a ".." segment')
+                return _Op(name, _NeverRegex(), pattern, path=path)
+            rx = glob_to_regex(cast("str", normalize_path(pattern)) if path else pattern)
             if isinstance(rx, str):
                 self.issue(segs, "glob_invalid", rx)
-                return _Op(name, _NeverRegex(), pattern)
-            return _Op(name, rx, pattern)
+                return _Op(name, _NeverRegex(), pattern, path=path)
+            return _Op(name, rx, pattern, path=path)
         if name == "json_schema":
             if not _is_map(v):
                 self.type_issue(segs, "object", v)
@@ -573,6 +580,28 @@ def _old_name_shape(key: str, v: object) -> bool:
 
 
 _GLOB_SPECIAL: Final = frozenset("\\.+*?()|[]{}^$-")
+
+
+def normalize_path(text: str) -> str | None:
+    """Lexical path normalization for path globs, with no filesystem access and no symlink resolution: repeated "/"
+    collapse, "." segments drop, ".." removes the segment before it, and a trailing "/" drops. Returns ``None`` when
+    ".." would climb above the root ("/..") or above the start of a relative path ("a/../.."): the value is outside
+    anything the pattern can name, so the glob is undecidable and fails closed. Only "/" separates segments; a
+    backslash, "%2e%2e" or any other spelling is literal text. An empty relative result is "."."""
+    out: list[str] = []
+    for seg in text.split("/"):
+        if seg in ("", "."):
+            continue
+        if seg != "..":
+            out.append(seg)
+        elif not out:
+            return None
+        else:
+            out.pop()
+    joined = "/".join(out)
+    if text.startswith("/"):
+        return "/" + joined
+    return joined or "."
 
 
 def glob_to_regex(glob: str) -> CompiledRegex | str:
@@ -849,8 +878,14 @@ def _eval_ops(ops: tuple[_Op, ...], v: object, at: list[PathSegment], out: list[
                 rx = cast("CompiledRegex", o.arg)
                 if not rx.test(v):
                     bad(name, "fail", f"expected to match /{rx.pattern}/{rx.flags}, got {format_value(v)}")
-            elif not cast("CompiledRegex", o.arg).test(v):
-                bad(name, "fail", f"expected to match glob {format_value(o.raw)}, got {format_value(v)}")
+            elif "\0" in v:
+                bad(name, "unknown", f"expected a string without NUL characters, got {format_value(v)}")
+            else:
+                subject = normalize_path(v) if o.path else v
+                if subject is None:
+                    bad(name, "unknown", f"expected a path that stays inside its root, got {format_value(v)}")
+                elif not cast("CompiledRegex", o.arg).test(subject):
+                    bad(name, "fail", f"expected to match glob {format_value(o.raw)}, got {format_value(v)}")
         elif name == "json_schema":
             ok, doc = _json_document(v, o.raw is not False)
             if not ok:

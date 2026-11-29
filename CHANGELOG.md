@@ -13,6 +13,10 @@ The first release of both packages. Not yet on npm or PyPI; it is planned for De
 - JSON Schemas v1: `trajectory`, `matcher`, `range`, `budget`, `tool` and `invariant`, with generated TypeScript
   types and pydantic v2 models. Documents are validated with ajv standalone validators in TypeScript and `jsonschema`
   (Draft 2020-12, offline registry) in Python, with issues normalized to the same list in both.
+- Path globs: a `glob` pattern containing `/` matches the value as a lexically normalized path (repeated `/`, `.`
+  and `..` segments, trailing `/`; no filesystem access), so `/tmp/**` fails on `/tmp/../etc/passwd`. A `..` that
+  climbs above the root or a relative start, and NUL in any glob value, are `unknown` (fail closed). Backslashes
+  and percent-encodings are literal. Vectors in `spec/conformance/matcher/glob-paths.json`.
 - Matcher engine in both languages: tri-state results with Kleene logic, 22 operators, an operator allowlist,
   did-you-mean load errors, RE2 regex, globs, a JSONPath subset, judges, and core's own JSON Schema interpreter for
   the `json_schema` operator and tool arguments (no `new Function`, the same messages in both languages).

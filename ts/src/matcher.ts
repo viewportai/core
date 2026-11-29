@@ -232,7 +232,7 @@ type Op =
   | { op: "icontains"; needle: string; folded: string }
   | { op: "starts_with" | "ends_with"; text: string }
   | { op: "regex"; re: CompiledRegex }
-  | { op: "glob"; pattern: string; re: CompiledRegex }
+  | { op: "glob"; pattern: string; re: CompiledRegex; path: boolean }
   | { op: "json_schema"; schema: CompiledJsonSchema; parse: boolean; text?: boolean }
   | { op: "jsonpath"; paths: Array<{ expr: string; selectors: JsonPathSelector[]; node: Node }>; parse: boolean }
   | { op: "any_of" | "all_of"; nodes: Node[] }
@@ -424,12 +424,20 @@ class Compiler {
       }
       case "glob": {
         const pattern = str();
-        const re = hasLoneSurrogate(pattern) ? { pattern, flags: "", test: () => false } : globToRegex(pattern);
+        // A pattern with a "/" is a path glob: values are normalized lexically before matching (normalizePath).
+        const path = pattern.includes("/");
+        const never = { op: name, pattern, re: { pattern, flags: "", test: () => false }, path } as const;
+        if (path && pattern.split("/").includes("..")) {
+          this.issue(segs, "glob_invalid", 'invalid glob: a path glob may not contain a ".." segment');
+          return never;
+        }
+        const source = path ? (normalizePath(pattern) as string) : pattern;
+        const re = hasLoneSurrogate(pattern) ? never.re : globToRegex(source);
         if (typeof re === "string") {
           this.issue(segs, "glob_invalid", re);
-          return { op: name, pattern, re: { pattern, flags: "", test: () => false } };
+          return never;
         }
-        return { op: name, pattern, re };
+        return { op: name, pattern, re, path };
       }
       case "json_schema": {
         if (!isPlainObject(v)) {
@@ -491,6 +499,25 @@ class Compiler {
       }
     }
   }
+}
+
+/**
+ * Lexical path normalization for path globs, with no filesystem access and no symlink resolution: repeated "/"
+ * collapse, "." segments drop, ".." removes the segment before it, and a trailing "/" drops. Returns `undefined`
+ * when ".." would climb above the root ("/..") or above the start of a relative path ("a/../.."): the value is
+ * outside anything the pattern can name, so the glob is undecidable and fails closed. Only "/" separates segments;
+ * a backslash, "%2e%2e" or any other spelling is literal text. An empty relative result is ".".
+ */
+export function normalizePath(text: string): string | undefined {
+  const out: string[] = [];
+  for (const seg of text.split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg !== "..") out.push(seg);
+    else if (out.length === 0) return undefined;
+    else out.pop();
+  }
+  const joined = out.join("/");
+  return text.startsWith("/") ? `/${joined}` : joined === "" ? "." : joined;
 }
 
 /**
@@ -729,7 +756,15 @@ function* evalOps(ops: Op[], v: Value, at: PathSegment[], out: Failures): Eval {
         if (o.op === "ends_with" && !v.endsWith(o.text))
           bad(o.op, "fail", `expected to end with ${formatValue(o.text)}, got ${formatValue(v)}`);
         if (o.op === "regex" && !o.re.test(v)) bad(o.op, "fail", `expected to match /${o.re.pattern}/${o.re.flags}, got ${formatValue(v)}`);
-        if (o.op === "glob" && !o.re.test(v)) bad(o.op, "fail", `expected to match glob ${formatValue(o.pattern)}, got ${formatValue(v)}`);
+        if (o.op === "glob") {
+          if (v.includes("\0")) {
+            bad(o.op, "unknown", `expected a string without NUL characters, got ${formatValue(v)}`);
+            break;
+          }
+          const subject = o.path ? normalizePath(v) : v;
+          if (subject === undefined) bad(o.op, "unknown", `expected a path that stays inside its root, got ${formatValue(v)}`);
+          else if (!o.re.test(subject)) bad(o.op, "fail", `expected to match glob ${formatValue(o.pattern)}, got ${formatValue(v)}`);
+        }
         break;
       }
       case "json_schema": {

@@ -1,0 +1,415 @@
+{
+  "description": "Path globs: a pattern with a slash matches lexically normalized paths and fails closed on traversal",
+  "cases": [
+    {
+      "name": "traversal out of the prefix is normalized away",
+      "spec": {
+        "glob": "/tmp/**"
+      },
+      "value": "/tmp/../etc/passwd",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "fail",
+          "message": "expected to match glob \"/tmp/**\", got \"/tmp/../etc/passwd\""
+        }
+      ],
+      "message": "expected to match glob \"/tmp/**\", got \"/tmp/../etc/passwd\""
+    },
+    {
+      "name": "traversal into a denied tree is caught",
+      "spec": {
+        "glob": "/etc/**"
+      },
+      "value": "/tmp/../etc/passwd",
+      "status": "pass"
+    },
+    {
+      "name": "traversal that stays inside matches",
+      "spec": {
+        "glob": "/tmp/**"
+      },
+      "value": "/tmp/a/../b",
+      "status": "pass"
+    },
+    {
+      "name": "traversal back into the prefix matches",
+      "spec": {
+        "glob": "/tmp/**"
+      },
+      "value": "/tmp/../tmp/x",
+      "status": "pass"
+    },
+    {
+      "name": "climbing above the root is undecidable",
+      "spec": {
+        "glob": "/etc/**"
+      },
+      "value": "/../etc/passwd",
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "unknown",
+          "message": "expected a path that stays inside its root, got \"/../etc/passwd\""
+        }
+      ],
+      "message": "expected a path that stays inside its root, got \"/../etc/passwd\" (undecidable)"
+    },
+    {
+      "name": "climbing above the root from deep inside",
+      "spec": {
+        "glob": "/tmp/**"
+      },
+      "value": "/tmp/a/../../../etc",
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "unknown",
+          "message": "expected a path that stays inside its root, got \"/tmp/a/../../../etc\""
+        }
+      ],
+      "message": "expected a path that stays inside its root, got \"/tmp/a/../../../etc\" (undecidable)"
+    },
+    {
+      "name": "relative path climbing above its start",
+      "spec": {
+        "glob": "tmp/**"
+      },
+      "value": "tmp/../../etc/passwd",
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "unknown",
+          "message": "expected a path that stays inside its root, got \"tmp/../../etc/passwd\""
+        }
+      ],
+      "message": "expected a path that stays inside its root, got \"tmp/../../etc/passwd\" (undecidable)"
+    },
+    {
+      "name": "leading .. on a relative path",
+      "spec": {
+        "glob": "src/*"
+      },
+      "value": "../src/a",
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "unknown",
+          "message": "expected a path that stays inside its root, got \"../src/a\""
+        }
+      ],
+      "message": "expected a path that stays inside its root, got \"../src/a\" (undecidable)"
+    },
+    {
+      "name": "relative traversal out of the prefix",
+      "spec": {
+        "glob": "tmp/**"
+      },
+      "value": "tmp/../etc",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "fail",
+          "message": "expected to match glob \"tmp/**\", got \"tmp/../etc\""
+        }
+      ],
+      "message": "expected to match glob \"tmp/**\", got \"tmp/../etc\""
+    },
+    {
+      "name": "percent-encoded dots stay literal",
+      "spec": {
+        "glob": "/tmp/**"
+      },
+      "value": "/tmp/%2e%2e/etc/passwd",
+      "status": "pass"
+    },
+    {
+      "name": "percent-encoded dots never climb",
+      "spec": {
+        "glob": "/etc/**"
+      },
+      "value": "/tmp/%2e%2e/etc/passwd",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "fail",
+          "message": "expected to match glob \"/etc/**\", got \"/tmp/%2e%2e/etc/passwd\""
+        }
+      ],
+      "message": "expected to match glob \"/etc/**\", got \"/tmp/%2e%2e/etc/passwd\""
+    },
+    {
+      "name": "mixed-case encoded dots stay literal",
+      "spec": {
+        "glob": "/tmp/*"
+      },
+      "value": "/tmp/%2E%2e",
+      "status": "pass"
+    },
+    {
+      "name": "trailing slash on the value",
+      "spec": {
+        "glob": "/tmp/a"
+      },
+      "value": "/tmp/a/",
+      "status": "pass"
+    },
+    {
+      "name": "trailing slash on the pattern",
+      "spec": {
+        "glob": "/tmp/a/"
+      },
+      "value": "/tmp/a",
+      "status": "pass"
+    },
+    {
+      "name": "root stays root",
+      "spec": {
+        "glob": "/"
+      },
+      "value": "///",
+      "status": "pass"
+    },
+    {
+      "name": "dot segments drop",
+      "spec": {
+        "glob": "/tmp/a"
+      },
+      "value": "/tmp/./a",
+      "status": "pass"
+    },
+    {
+      "name": "leading ./ on a relative path",
+      "spec": {
+        "glob": "src/*.py"
+      },
+      "value": "./src/a.py",
+      "status": "pass"
+    },
+    {
+      "name": "./ in the pattern",
+      "spec": {
+        "glob": "./src/*.py"
+      },
+      "value": "src/a.py",
+      "status": "pass"
+    },
+    {
+      "name": "a lone dot is the relative root",
+      "spec": {
+        "glob": "./"
+      },
+      "value": ".",
+      "status": "pass"
+    },
+    {
+      "name": "repeated slashes collapse",
+      "spec": {
+        "glob": "/tmp/a/b"
+      },
+      "value": "/tmp//a///b",
+      "status": "pass"
+    },
+    {
+      "name": "repeated slashes cannot hide a traversal",
+      "spec": {
+        "glob": "/tmp/**"
+      },
+      "value": "/tmp//..//etc/passwd",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "fail",
+          "message": "expected to match glob \"/tmp/**\", got \"/tmp//..//etc/passwd\""
+        }
+      ],
+      "message": "expected to match glob \"/tmp/**\", got \"/tmp//..//etc/passwd\""
+    },
+    {
+      "name": "backslashes are literal, not separators",
+      "spec": {
+        "glob": "/tmp/*"
+      },
+      "value": "/tmp/..\\etc\\passwd",
+      "status": "pass"
+    },
+    {
+      "name": "a backslash path never climbs",
+      "spec": {
+        "glob": "/etc/*"
+      },
+      "value": "/tmp/..\\..\\etc",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "fail",
+          "message": "expected to match glob \"/etc/*\", got \"/tmp/..\\\\..\\\\etc\""
+        }
+      ],
+      "message": "expected to match glob \"/etc/*\", got \"/tmp/..\\\\..\\\\etc\""
+    },
+    {
+      "name": "a Windows path against a path glob",
+      "spec": {
+        "glob": "C:/tmp/*"
+      },
+      "value": "C:\\tmp\\a",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "fail",
+          "message": "expected to match glob \"C:/tmp/*\", got \"C:\\\\tmp\\\\a\""
+        }
+      ],
+      "message": "expected to match glob \"C:/tmp/*\", got \"C:\\\\tmp\\\\a\""
+    },
+    {
+      "name": "three dots are a name",
+      "spec": {
+        "glob": "/tmp/*"
+      },
+      "value": "/tmp/...",
+      "status": "pass"
+    },
+    {
+      "name": "dots inside a name are kept",
+      "spec": {
+        "glob": "/tmp/*"
+      },
+      "value": "/tmp/a..b",
+      "status": "pass"
+    },
+    {
+      "name": "NUL in a path value is undecidable",
+      "spec": {
+        "glob": "/tmp/**"
+      },
+      "value": "/tmp/a\u0000/../../etc",
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "unknown",
+          "message": "expected a string without NUL characters, got \"/tmp/a\\u0000/../../etc\""
+        }
+      ],
+      "message": "expected a string without NUL characters, got \"/tmp/a\\u0000/../../etc\" (undecidable)"
+    },
+    {
+      "name": "NUL in a plain glob value is undecidable",
+      "spec": {
+        "glob": "*.py"
+      },
+      "value": "a.py\u0000.sh",
+      "status": "unknown",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "unknown",
+          "message": "expected a string without NUL characters, got \"a.py\\u0000.sh\""
+        }
+      ],
+      "message": "expected a string without NUL characters, got \"a.py\\u0000.sh\" (undecidable)"
+    },
+    {
+      "name": "a glob without a slash is not a path glob",
+      "spec": {
+        "glob": "a*"
+      },
+      "value": "a/../b",
+      "status": "pass"
+    },
+    {
+      "name": "star still crosses slashes in a path glob",
+      "spec": {
+        "glob": "/tmp/*"
+      },
+      "value": "/tmp/a/b",
+      "status": "pass"
+    },
+    {
+      "name": "absolute value against a relative pattern",
+      "spec": {
+        "glob": "tmp/*"
+      },
+      "value": "/tmp/a",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "fail",
+          "message": "expected to match glob \"tmp/*\", got \"/tmp/a\""
+        }
+      ],
+      "message": "expected to match glob \"tmp/*\", got \"/tmp/a\""
+    },
+    {
+      "name": "relative value against an absolute pattern",
+      "spec": {
+        "glob": "/tmp/*"
+      },
+      "value": "tmp/a",
+      "status": "fail",
+      "failures": [
+        {
+          "path": "",
+          "operator": "glob",
+          "status": "fail",
+          "message": "expected to match glob \"/tmp/*\", got \"tmp/a\""
+        }
+      ],
+      "message": "expected to match glob \"/tmp/*\", got \"tmp/a\""
+    },
+    {
+      "name": "a path glob may not climb",
+      "spec": {
+        "glob": "/tmp/../etc/*"
+      },
+      "issues": [
+        {
+          "path": "expect.glob",
+          "code": "glob_invalid",
+          "message": "invalid glob: a path glob may not contain a \"..\" segment"
+        }
+      ],
+      "at": "expect"
+    },
+    {
+      "name": "a relative path glob may not climb",
+      "spec": {
+        "glob": "../*"
+      },
+      "issues": [
+        {
+          "path": "expect.glob",
+          "code": "glob_invalid",
+          "message": "invalid glob: a path glob may not contain a \"..\" segment"
+        }
+      ],
+      "at": "expect"
+    }
+  ]
+}

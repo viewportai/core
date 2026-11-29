@@ -19,13 +19,23 @@ applied to a missing value fails, except `exists`, `not`, `any_of` and `all_of`,
 | `icontains` | string | substring under Unicode 16 simple case folding | not a string |
 | `starts_with`, `ends_with` | string | prefix or suffix | not a string |
 | `regex` | pattern, or `{ pattern, flags }` with flags from `i`, `m`, `s` | RE2 search, unanchored | not a string |
-| `glob` | string | anchored: `*` any run, `?` one code point, `[a-z]`, `[!a-z]`, `\` escapes | not a string |
+| `glob` | string | anchored: `*` any run, `?` one code point, `[a-z]`, `[!a-z]`, `\` escapes. A pattern with a `/` is a path glob (below) | not a string, a string with NUL, or a path that climbs above its root |
 | `json_schema` | JSON Schema 2020-12 (core's interpreter) | the value validates; a string is parsed as JSON first (unless compiled with `parseJsonStrings: false`) | a string that is not JSON |
 | `jsonpath` | `{ "<path>": matcher }` | every selected node matches; nothing selected counts as missing | a string that is not JSON |
 | `any_of` | non-empty list | some matcher passes | none passes and some is unknown |
 | `all_of` | non-empty list | every matcher passes | none fails and some is unknown |
 | `not` | matcher | the matcher fails | the matcher is unknown |
 | `judge` | `{ rubric, threshold?, judge?, options? }` | the judge passes it (`score >= threshold` when both exist) | never |
+
+**Path globs.** When the pattern contains `/`, the value is treated as a path and normalized lexically before
+matching, with no filesystem access and no symlink resolution: repeated `/` collapse, `.` segments drop, `..`
+removes the segment before it, and a trailing `/` drops (the pattern is normalized the same way). So
+`{ glob: "/tmp/**" }` fails on `/tmp/../etc/passwd`, which is `/etc/passwd`, and `{ glob: "/etc/**" }` passes on
+it. A value whose `..` would climb above the root (`/../etc`) or above the start of a relative path (`a/../..`) is
+`unknown`, so a deny rule treats it as a match and an allow rule or an eval does not: the glob fails closed. Only
+`/` separates segments: a backslash, `%2e%2e` or any other encoding is literal text, never a separator or a dot.
+A path glob with a `..` segment is a load error. Any glob value containing NUL is `unknown`. `*` still crosses
+`/`, so `/tmp/*` and `/tmp/**` mean the same thing. A pattern without `/` matches the raw string.
 
 JSONPath is a subset of RFC 9535: `$`, `.name`, `['name']`, `[n]`, `[-n]`, `[*]`, `.*`. Filters, slices, unions
 and `..` are load errors. Regex is RE2 in both languages: linear time, no lookaround, no backreferences, `\d` and

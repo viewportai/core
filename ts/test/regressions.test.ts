@@ -2,7 +2,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { SpecError, ViewportError } from "../src/errors.js";
-import { compileMatcher, match } from "../src/matcher.js";
+import { compileMatcher, match, normalizePath } from "../src/matcher.js";
 import { trace } from "../src/recorder.js";
 import { withSink } from "../src/sink.js";
 import { defineTool, toolMiddleware, wrapTool } from "../src/tool.js";
@@ -433,5 +433,43 @@ describe("non-JSON and non-finite args, hostile errors", () => {
       await t.execute({}).catch((e) => expect(e).toBe(hostile));
     });
     expect(toolCalls(trajectory)[0]?.error?.message).toBe("error could not be described");
+  });
+});
+
+describe("path globs fail closed on traversal", () => {
+  it("an allow rule on /tmp/** never admits a path that leaves /tmp", () => {
+    const allow = compileMatcher({ args: { path: { glob: "/tmp/**" } } });
+    expect(allow.match({ args: { path: "/tmp/../etc/passwd" } }).status).toBe("fail");
+    expect(allow.match({ args: { path: "/tmp//..//etc/passwd" } }).status).toBe("fail");
+    expect(allow.match({ args: { path: "/tmp/a/../../../etc/passwd" } }).status).toBe("unknown");
+    expect(allow.match({ args: { path: "/tmp/reports/q3.csv" } }).status).toBe("pass");
+  });
+
+  it("a deny rule on /etc/** catches traversal, and `not` cannot turn an escape into a pass", () => {
+    const deny = compileMatcher({ glob: "/etc/**" });
+    expect(deny.match("/tmp/../etc/passwd").status).toBe("pass");
+    expect(deny.match("/../etc/passwd").status).toBe("unknown"); // deny rules treat unknown as a match
+    expect(compileMatcher({ not: { glob: "/etc/**" } }).match("/tmp/../etc/passwd").status).toBe("fail");
+    expect(compileMatcher({ not: { glob: "/tmp/**" } }).match("/tmp/../../etc").status).toBe("unknown");
+  });
+
+  it("NUL is undecidable for every glob, and encoded or backslash dots are literal", () => {
+    expect(compileMatcher({ glob: "/tmp/**" }).match("/tmp/x\0/../../etc").status).toBe("unknown");
+    expect(compileMatcher({ glob: "*.py" }).match("a.py\0.sh").status).toBe("unknown");
+    expect(compileMatcher({ glob: "/etc/**" }).match("/tmp/%2e%2e/etc/passwd").status).toBe("fail");
+    expect(compileMatcher({ glob: "/etc/*" }).match("/tmp/..\\..\\etc").status).toBe("fail");
+  });
+
+  it("normalizePath is lexical and refuses to climb", () => {
+    expect(normalizePath("/a//b/./c/../d/")).toBe("/a/b/d");
+    expect(normalizePath("./")).toBe(".");
+    expect(normalizePath("/")).toBe("/");
+    expect(normalizePath("/..")).toBeUndefined();
+    expect(normalizePath("a/../..")).toBeUndefined();
+    expect(normalizePath("a\\..\\b")).toBe("a\\..\\b");
+  });
+
+  it("a path glob with a .. segment is a load error", () => {
+    expect(() => compileMatcher({ glob: "/tmp/../etc/*" })).toThrow(/may not contain a "\.\." segment/);
   });
 });

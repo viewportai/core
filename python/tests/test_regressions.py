@@ -848,3 +848,45 @@ def test_unpicklable_property_ignores_a_bad_marker() -> None:
     assert e.unpicklable == ()
     e._viewport_unpicklable = ("a",)  # type: ignore[attr-defined]
     assert e.unpicklable == ("a",)
+
+
+# ---------------------------------------------------------------- path globs fail closed on traversal
+
+
+def test_an_allow_rule_on_tmp_never_admits_a_path_that_leaves_tmp() -> None:
+    allow = compile_matcher({"args": {"path": {"glob": "/tmp/**"}}})
+    assert allow.match({"args": {"path": "/tmp/../etc/passwd"}}).status == "fail"
+    assert allow.match({"args": {"path": "/tmp//..//etc/passwd"}}).status == "fail"
+    assert allow.match({"args": {"path": "/tmp/a/../../../etc/passwd"}}).status == "unknown"
+    assert allow.match({"args": {"path": "/tmp/reports/q3.csv"}}).status == "pass"
+
+
+def test_a_deny_rule_catches_traversal_and_not_cannot_turn_an_escape_into_a_pass() -> None:
+    deny = compile_matcher({"glob": "/etc/**"})
+    assert deny.match("/tmp/../etc/passwd").status == "pass"
+    assert deny.match("/../etc/passwd").status == "unknown"  # deny rules treat unknown as a match
+    assert compile_matcher({"not": {"glob": "/etc/**"}}).match("/tmp/../etc/passwd").status == "fail"
+    assert compile_matcher({"not": {"glob": "/tmp/**"}}).match("/tmp/../../etc").status == "unknown"
+
+
+def test_nul_is_undecidable_and_encoded_or_backslash_dots_are_literal() -> None:
+    assert compile_matcher({"glob": "/tmp/**"}).match("/tmp/x\0/../../etc").status == "unknown"
+    assert compile_matcher({"glob": "*.py"}).match("a.py\0.sh").status == "unknown"
+    assert compile_matcher({"glob": "/etc/**"}).match("/tmp/%2e%2e/etc/passwd").status == "fail"
+    assert compile_matcher({"glob": "/etc/*"}).match("/tmp/..\\..\\etc").status == "fail"
+
+
+def test_normalize_path_is_lexical_and_refuses_to_climb() -> None:
+    from viewportai.core._matcher import normalize_path
+
+    assert normalize_path("/a//b/./c/../d/") == "/a/b/d"
+    assert normalize_path("./") == "."
+    assert normalize_path("/") == "/"
+    assert normalize_path("/..") is None
+    assert normalize_path("a/../..") is None
+    assert normalize_path("a\\..\\b") == "a\\..\\b"
+
+
+def test_a_path_glob_with_a_dotdot_segment_is_a_load_error() -> None:
+    with pytest.raises(SpecError, match=r'may not contain a "\.\." segment'):
+        compile_matcher({"glob": "/tmp/../etc/*"})

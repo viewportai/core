@@ -125,7 +125,8 @@ What each line shows:
   keeps its line and column, so errors point at `case.yaml:3:3`.
 - **The matcher.** One value-matching language for eval expectations and policy conditions, as plain data that YAML,
   JSON, Python and TypeScript share. Results are tri-state (`pass`, `fail`, `unknown`), regex is RE2, and load errors
-  come with a did-you-mean. 22 operators: [matcher concept page](docs/concepts/matcher.mdx).
+  come with a did-you-mean. A `glob` with a `/` matches the lexically normalized path, so `/tmp/**` never admits
+  `/tmp/../etc/passwd`. 22 operators: [matcher concept page](docs/concepts/matcher.mdx).
 - **Recording.** A tool built with `defineTool` / `@tool` validates its arguments against its input schema and
   records a `tool_call` event into whatever `trace()` scope is active, across packages, with zero config.
 - **Clock and ids.** `FakeClock` and `SequentialIds` make the recorded ids and timestamps stable, so trajectories

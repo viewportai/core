@@ -109,7 +109,7 @@ Operators:
 | `icontains` | string | string value contains the operand under core's simple case folding |
 | `starts_with`, `ends_with` | string | string value |
 | `regex` | `pattern` or `{ pattern, flags }` (`i`, `m`, `s`) | RE2 search (unanchored) on a string value |
-| `glob` | string | anchored glob on a string value: `*` any run, `?` one code point, `[a-z]` / `[!a-z]` classes, `\\` escapes |
+| `glob` | string | anchored glob on a string value: `*` any run, `?` one code point, `[a-z]` / `[!a-z]` classes, `\\` escapes; a pattern with `/` matches the lexically normalized path and is `unknown` on traversal above the root (see the decision log) |
 | `json_schema` | JSON Schema 2020-12 object (core's interpreter subset) | value validates. A string value is parsed as JSON first; invalid JSON is `unknown` |
 | `jsonpath` | `{ "<jsonpath>": matcher }` | every node the path selects matches; nothing selected means the value is missing |
 | `any_of`, `all_of` | non-empty list of matchers | some / every matcher passes |
@@ -480,3 +480,12 @@ observe, and an Evals middleware only reaches tools Evals itself wraps, so core 
   `jsonpath` do not parse string values as JSON, the default for HITL policy conditions (Evals keeps parsing): compile-time
   `parseJsonStrings` / `parse_json_strings`, default true, HITL passes false; pinned by vectors in both languages); the Postgres trajectory store lives outside core
   (core owns the interface and record format); core hosts the crash-conformance harness.
+- 2026-11-28, path globs (security): `glob: "/tmp/**"` used to match `/tmp/../etc/passwd` as text, so an allow
+  rule admitted a path outside `/tmp` and a `not` around a deny glob passed. Kept one `glob` operator: a pattern
+  with `/` makes it a path glob, and the value is normalized lexically (repeated `/`, `.`, `..`, trailing `/`; no
+  filesystem access, no symlinks) before matching. `..` above the root or above a relative start is `unknown`, not
+  `fail`: `unknown` is what fails closed everywhere (deny rules count it as a match, allow rules and evals do not,
+  and `not` keeps it), where `fail` would turn `not: { glob }` and deny rules open. NUL in any glob value is
+  `unknown`. Backslashes and percent-encodings are literal. A path glob with a `..` segment is a load error.
+  Pinned by `spec/conformance/matcher/glob-paths.json`. Symlinks remain out of scope: a lexical check cannot see
+  them, so a gate that must resist links resolves the path itself before matching.
