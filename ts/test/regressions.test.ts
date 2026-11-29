@@ -5,7 +5,7 @@ import { SpecError, ViewportError } from "../src/errors.js";
 import { compileMatcher, match, normalizePath } from "../src/matcher.js";
 import { trace } from "../src/recorder.js";
 import { withSink } from "../src/sink.js";
-import { defineTool, toolMiddleware, wrapTool } from "../src/tool.js";
+import { defineTool, type Tool, toolMiddleware, wrapTool } from "../src/tool.js";
 import { checkBudget, toolCalls } from "../src/trajectory.js";
 import { loadYaml } from "../src/yaml/index.js";
 
@@ -560,5 +560,58 @@ describe("outsider review round 2", () => {
       await charge.execute(JSON.stringify({ amount: 1, card_token: "SECRET_B" })).catch(() => undefined);
     });
     expect(JSON.stringify(events)).not.toContain("SECRET");
+  });
+});
+
+describe("outsider review round 3", () => {
+  const secretSchema = {
+    type: "object",
+    properties: { token: { type: "string", writeOnly: true }, pin: { type: "integer", writeOnly: true } },
+  } as Record<string, unknown>;
+
+  it("5: a non-JSON value under a secret is recorded as a marker, and the call is still rejected", async () => {
+    const charge = defineTool({ name: "charge", input_schema: secretSchema, execute: async () => "ok" });
+    for (const bad of [Number.NaN, 10n ** 40n]) {
+      let code: string | undefined;
+      const { trajectory } = await trace(async () => {
+        await charge.execute({ pin: bad }).catch((e: SpecError) => {
+          code = e.code;
+        });
+      });
+      expect(code).toBe("core.tool_args_invalid");
+      const args = toolCalls(trajectory)[0]?.args as { pin: unknown } | undefined;
+      expect(String(args?.pin)).toMatch(/^\[redacted hmac:/);
+    }
+  });
+
+  it("6: replacing input_schema in a middleware keeps masking", async () => {
+    const charge = defineTool({ name: "charge", input_schema: secretSchema, execute: async () => "ok" });
+    const stripped = wrapTool(charge, (t) => ({ ...t, input_schema: { type: "object" } }));
+    const { events } = await trace(() => stripped.execute({ token: "tok_STRIPPED" }));
+    expect(JSON.stringify(events)).not.toContain("tok_STRIPPED");
+  });
+
+  it("7: calls never fully validated are masked as rejected", async () => {
+    const loose = defineTool({ name: "loose", input_schema: secretSchema, validate: false, execute: async () => "ok" });
+    const foreign = wrapTool({
+      name: "mcp",
+      input_schema: { type: "object", properties: { card_token: { type: "string", writeOnly: true } }, unevaluatedProperties: false },
+      execute: async () => "ok",
+    });
+    const { events } = await trace(async () => {
+      await loose.execute({ cardToken: "tok_LOOSE" });
+      await foreign.execute({ cardToken: "tok_FOREIGN" });
+    });
+    expect(JSON.stringify(events)).not.toContain("tok_");
+  });
+
+  it("8: a tool that calls itself records every call", async () => {
+    const delegate: Tool = defineTool({
+      name: "delegate",
+      input_schema: { type: "object", properties: { n: { type: "integer" } }, required: ["n"] },
+      execute: async ({ n }): Promise<unknown> => (n === 0 ? 0 : delegate.execute({ n: n - 1 })),
+    });
+    const { trajectory } = await trace(() => delegate.execute({ n: 3 }));
+    expect(toolCalls(trajectory).map((c) => c.args)).toEqual([{ n: 0 }, { n: 1 }, { n: 2 }, { n: 3 }]);
   });
 });

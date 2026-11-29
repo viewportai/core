@@ -45,8 +45,33 @@ function realSleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-/** The real clock: `performance.timeOrigin + performance.now()`, so durations never go backwards; real timers. */
-export const systemClock: Clock = Object.freeze({ now: () => performance.timeOrigin + performance.now(), sleep: realSleep });
+/**
+ * A clock reading wall time that never goes backwards. A reading is `wall()`, refined by the `monotonic()` time
+ * elapsed since the last reading but never more than 1 ms ahead of the wall clock (the resolution of `Date.now`).
+ * If the wall clock stepped back, readings advance by monotonic time alone until it catches up. A monotonic counter
+ * alone drifts behind wall time across system sleep, so it only measures the time between readings, and waits.
+ * Sources are injectable for tests; the twin of Python's system clock.
+ */
+export function wallClock(wall: () => number = Date.now, monotonic: () => number = () => performance.now()): Clock {
+  let last: [number, number] | undefined;
+  return Object.freeze({
+    now: () => {
+      const w = wall();
+      const m = monotonic();
+      let out = w;
+      if (last !== undefined) {
+        const ahead = last[0] + Math.max(0, m - last[1]);
+        out = w >= last[0] ? Math.min(Math.max(w, ahead), w + 1) : ahead;
+      }
+      last = [out, m];
+      return out;
+    },
+    sleep: realSleep,
+  });
+}
+
+/** The real clock: wall time (`Date.now()`) that never goes backwards, and real timers on the monotonic clock. */
+export const systemClock: Clock = wallClock();
 
 /** RFC 3339 UTC with millisecond precision: `2026-11-25T10:37:00.123Z`. Sub-millisecond time is floored. */
 export const isoTimestamp = (ms: number): string => new Date(Math.floor(ms)).toISOString();

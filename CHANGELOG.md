@@ -31,19 +31,26 @@ The first version of both packages. Not on npm or PyPI yet; install from source.
 - Errors (`ViewportError`, `SpecError` with file, line and column) and schema validation with identical issues.
 - Trajectory helpers (`summarize`, `checkBudget` / `check_budget`, event filters), Range and duration parsing.
 - Ids (`<prefix>_<ulid>`), injectable clocks, `stableJson`, canonical JSON and RFC 8785 JCS digests.
+  The system clock reads wall time (`Date.now()`, `time.time()`) and never goes backwards; the monotonic clock only
+  refines readings and runs waits, so timestamps stay right across system sleep.
 - Tools and middlewares with built-in recording, the ambient event sink, spans and `trace()`. A Python `@tool` on a
-  plain `def` returns its value when called with no event loop running, and raises `core.tool_sync_in_loop` inside a
-  running loop (use `await tool.execute(...)` there). Arguments are validated once, on a copy, before any middleware
-  runs, so a gate sees exactly what the tool gets. A Python call with a missing or unknown keyword is recorded and
-  refused as `core.tool_args_invalid`, as in TypeScript, and pydantic secrets passed as arguments record as markers.
-- Secret tool arguments: a value marked `writeOnly` (pydantic's `SecretStr` and `SecretBytes` emit it) reaches
+  plain `def` returns its value when called on the main thread with no event loop running, and raises
+  `core.tool_sync_in_loop` inside a running loop or from a worker thread (use `await tool.execute(...)` on the loop
+  that owns the middleware). Arguments are validated once, on a copy, before any middleware runs, and are read-only
+  from then on in both languages (frozen in TypeScript, read-only dicts and lists in Python), so what a gate approved
+  is what the tool runs. A tool that calls itself records every call. A Python call with a missing or unknown keyword
+  is recorded and refused as `core.tool_args_invalid`, as in TypeScript.
+- Secret tool arguments: a value marked `writeOnly` (every pydantic secret type, `Secret[T]` included) reaches
   middleware and the tool with its real value, while every recorded `tool_call` event holds `[redacted hmac:<12 hex>]`.
   Masking fails closed: `writeOnly` beside a `$ref`, every applicator (pattern properties, `if` / `then` / `else`,
   `dependentSchemas`, `contains`, `not`), any local `$ref` (`#`, deep and escaped pointers) count, and a schema that
   cannot be fully analyzed, or a value nested past 256 levels, masks the part it cannot see, or the whole argument. On a
   rejected call, every value no subschema covers (an unknown key such as `cardToken`) and every value of the wrong type
   for its schema (a JSON string where an object belongs) is masked too. Python's `mask_secrets` walks any Mapping and
-  any non-text Sequence, and masks any other non-JSON value. One master key for every package, `VIEWPORT_REDACT_KEY`
+  any non-text Sequence, and masks any other non-JSON value. Masking reads the validator's own schema (a middleware
+  replacing `input_schema` cannot switch it off; pydantic arguments are masked under every alias), treats calls that
+  were never fully validated (`validate: false`, a foreign schema core cannot run) as rejected, and gives a value with
+  no JSON form (NaN, a bigint) a marker instead of throwing. One master key for every package, `VIEWPORT_REDACT_KEY`
   (`openssl rand -hex 32` as pasted works; random per process by default), and one per-tenant derivation:
   `decodeRedactKey`, `deriveRedactKey`, `redactionMarker`, `maskSecrets`, `redactionKey`, error code
   `core.redact_key_invalid`.
@@ -78,6 +85,14 @@ be valid in one language and invalid in the other; send integers without a fract
   recorded arguments are the transformed value masked by the input schema, so a transform that moves a secret to a
   place the input schema does not mark `writeOnly` can record it in plaintext. Mark secrets where the transformed
   value keeps them, or use a validator that does not reshape.
+- In TypeScript, a rejected call on a tool with no `writeOnly` records the caller's own object as its `args`, so
+  mutating that object afterwards changes the recorded event. Do not reuse argument objects after a failed call.
+- A Python tool whose input schema contains a non-dict Mapping (such as `MappingProxyType`) compiles, but every
+  call made while a sink is active raises `TypeError` and records nothing. Use plain dicts in schemas.
+- Arguments a middleware substitutes through `next(args)` are validated and run, but the trajectory keeps the
+  arguments the call was made with.
+- A `computed_field` on a pydantic argument model that derives from a secret is not marked `writeOnly`, so its
+  value is recorded. Do not derive computed fields from secrets in argument models.
 
 ### Planned for 0.2
 

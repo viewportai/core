@@ -29,7 +29,7 @@ result you inspect. An exception means the input was invalid or the world broke.
 | `core.tool_args_invalid` | a tool whose arguments fail its schema |
 | `core.tool_schema_invalid` | defining a tool whose JSON Schema `input_schema` core cannot run |
 | `core.tool_server_invalid` | a tool server answering anything but `{ result }`, `{ error: { type, message } }` or nothing |
-| `core.tool_sync_in_loop` | (Python) calling a plain `def` `@tool` directly inside a running event loop; use `await tool.execute(...)` |
+| `core.tool_sync_in_loop` | (Python) calling a plain `def` `@tool` directly inside a running event loop or from a worker thread; use `await tool.execute(...)` on the owning loop |
 | `core.redact_key_invalid` | `VIEWPORT_REDACT_KEY` or `decodeRedactKey` / `decode_redact_key` given a malformed or weak key |
 | `core.fake_exhausted` | a `fake_tool` / `fakeTool` called more times than it has responses |
 

@@ -154,22 +154,26 @@ function jsonArgs(name: string, v: unknown): unknown {
 function jsonSchemaParser(name: string, schema: Record<string, unknown>, own = true): ParseArgs {
   const compiled = compileJsonSchema(schema);
   if (Array.isArray(compiled)) {
-    if (!own) return async (args) => jsonArgs(name, args);
+    if (!own) return parser(async (args) => jsonArgs(name, args), schema, false);
     throw new SpecError(
       compiled.map((p) => ({ path: p.path, code: "schema_invalid", message: p.message })),
       { code: "core.tool_schema_invalid", subject: `${name} input_schema` },
     );
   }
-  return async (args) => {
-    const copy = jsonArgs(name, args);
-    const errors = compiled.validate(copy);
-    if (errors.length > 0)
-      throw argsError(
-        name,
-        errors.map((e) => ({ path: e.path, code: "tool_args_invalid", message: e.message })),
-      );
-    return copy;
-  };
+  return parser(
+    async (args) => {
+      const copy = jsonArgs(name, args);
+      const errors = compiled.validate(copy);
+      if (errors.length > 0)
+        throw argsError(
+          name,
+          errors.map((e) => ({ path: e.path, code: "tool_args_invalid", message: e.message })),
+        );
+      return copy;
+    },
+    schema,
+    true,
+  );
 }
 
 /**
@@ -258,7 +262,8 @@ async function serveOrRun(tool: Tool, args: unknown, context: ToolContext | unde
       return answer.result;
     }
   }
-  return tool.execute(args, context);
+  // The tool's own body runs outside this call's recording, so a tool that calls itself records every call.
+  return _scope.run({ ...(s ?? { sinks: [] }), recording: undefined, validated: undefined }, () => tool.execute(args, context));
 }
 
 function sameArgs(a: unknown, b: unknown): boolean {
@@ -282,7 +287,14 @@ const ORIGIN = Symbol.for("viewportai.tool.origin");
 /** The argument validator, run once per call before any middleware. Enumerable, like ORIGIN. */
 const PARSE = Symbol.for("viewportai.tool.parse");
 
-type ParseArgs = (args: unknown) => Promise<unknown>;
+/**
+ * A tool's argument validator. `schema` is the schema it validates against, which is what secret masking reads (a
+ * middleware replacing `input_schema` never switches masking off); `checked: false` means the arguments are not
+ * fully checked (`validate: false`, a foreign schema core cannot run), so they are masked as if rejected.
+ */
+type ParseArgs = ((args: unknown) => Promise<unknown>) & { schema?: Record<string, unknown>; checked?: boolean };
+const parser = (fn: (args: unknown) => Promise<unknown>, schema: Record<string, unknown>, checked: boolean): ParseArgs =>
+  Object.assign(fn, { schema, checked });
 type Recorded = Tool & { readonly [RAW]?: Tool; readonly [ORIGIN]?: object; readonly [PARSE]?: ParseArgs };
 
 const isStandard = (s: unknown): s is StandardJsonSchema =>
@@ -298,26 +310,32 @@ export function defineTool<const S extends JsonSchemaObject | StandardJsonSchema
   const { execute, input_schema, validate = true, ...descriptor } = options;
   const name = options.name;
   let schema: Record<string, unknown>;
-  let parseArgs: ParseArgs = async (args) => jsonArgs(name, args);
+  let parseArgs: ParseArgs;
   if (isStandard(input_schema)) {
     const std = input_schema["~standard"];
     schema = std.jsonSchema.input({ target: "draft-2020-12" });
     const validator = std.validate;
     // The validator sees core's frozen copy, never the caller's object, and its output is what the tool runs with.
-    if (validator && validate)
-      parseArgs = async (args) => {
-        const r = await validator(jsonArgs(name, args));
-        if (r.issues)
-          throw argsError(
-            name,
-            r.issues.map((i) => ({ path: formatPath((i.path ?? []).map(segment)), code: "tool_args_invalid", message: i.message })),
-          );
-        if (typeof r.value === "object" && r.value !== null) VALIDATED.add(r.value);
-        return r.value;
-      };
+    parseArgs =
+      validator && validate
+        ? parser(
+            async (args) => {
+              const r = await validator(jsonArgs(name, args));
+              if (r.issues)
+                throw argsError(
+                  name,
+                  r.issues.map((i) => ({ path: formatPath((i.path ?? []).map(segment)), code: "tool_args_invalid", message: i.message })),
+                );
+              if (typeof r.value === "object" && r.value !== null) VALIDATED.add(r.value);
+              return r.value;
+            },
+            schema,
+            true,
+          )
+        : parser(async (args) => jsonArgs(name, args), schema, false);
   } else {
     schema = { ...input_schema };
-    if (validate) parseArgs = jsonSchemaParser(name, schema);
+    parseArgs = validate ? jsonSchemaParser(name, schema) : parser(async (args) => jsonArgs(name, args), schema, false);
   }
   // Arguments reach `execute` already validated: the recording layer runs `parseArgs` before any middleware.
   const raw: Tool = guarded(
@@ -430,8 +448,11 @@ async function record(
     }
   }
   // Secret arguments (`writeOnly: true` in the schema) run with their real value but are recorded as markers.
-  // A rejected call may not have the schema's shape, so anything the schema does not cover is masked too.
-  event.args = maskSecrets(raw.input_schema, input, deriveRedactKey(redactionKey(), s?.tenant), { rejected: invalid !== undefined });
+  // Masking reads the validator's own schema. A rejected call, or one never fully checked, may not have the
+  // schema's shape, so anything the schema does not cover is masked too.
+  event.args = maskSecrets(parse?.schema ?? raw.input_schema, input, deriveRedactKey(redactionKey(), s?.tenant), {
+    rejected: invalid !== undefined || parse?.checked !== true,
+  });
   _scope.deliver(sinks, event, "start");
   if (invalid) throw failed(invalid.error);
   const inner = {

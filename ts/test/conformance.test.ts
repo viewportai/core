@@ -20,7 +20,7 @@ import { tryCompileRegex } from "../src/regex.js";
 import { type SchemaId, validate } from "../src/schema/index.js";
 import { SeededIds } from "../src/store/index.js";
 import { didYouMean, editDistance } from "../src/suggest.js";
-import { isoTimestamp, roundMs, UlidIds } from "../src/time.js";
+import { isoTimestamp, roundMs, UlidIds, wallClock } from "../src/time.js";
 import { checkBudget, summarize } from "../src/trajectory.js";
 import { loadYaml } from "../src/yaml/index.js";
 
@@ -129,6 +129,16 @@ const FNS: Record<string, Fn> = {
   check_budget: ([b, actuals]) => checkBudget(b as Budget, actuals as Record<string, number>),
   iso_timestamp: ([ms]) => isoTimestamp(ms as number),
   round_ms: ([ms]) => roundMs(ms as number),
+  wall_clock: ([samples]) => {
+    const s = samples as Array<[number, number]>;
+    let i = 0;
+    let j = 0;
+    const clock = wallClock(
+      () => (s[i++] as [number, number])[0],
+      () => (s[j++] as [number, number])[1],
+    );
+    return s.map(() => clock.now());
+  },
   ulid_sequence: ([times, randomHex]) => {
     let t = 0;
     const bytes = (randomHex as string).match(/../g)?.map((h) => Number.parseInt(h, 16)) ?? [];

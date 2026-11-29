@@ -33,6 +33,8 @@ from ._steps import Step, run
 __all__ = ["decode_redact_key", "derive_redact_key", "mask_secrets", "redaction_key", "redaction_marker"]
 
 _MAX_DEPTH: Final = 256
+_NON_JSON: Final = "[non-JSON value]"
+"""What a value with no JSON form is masked as, in both languages."""
 _MAX_STEPS: Final = 100_000
 """Schema nodes visited per call. Past it the value is masked: an analysis that ran out never shows a secret."""
 # Keywords whose value is one schema, a list of schemas, or a map of schemas: every place a schema can sit.
@@ -253,11 +255,16 @@ def mask_secrets(schema: object, value: object, key: bytes | str, *, rejected: b
     steps = 0
 
     def marker(v: object) -> object:
+        # A value with no JSON form (NaN, an int past the double range, a set) still gets a marker, never an
+        # exception: it can come straight from model output, and a rejected call must still be recorded.
         if v is None:
             return v
         if isinstance(v, (str, bool, int, float, dict, list)):
-            return redaction_marker(cast("object", v), key)
-        return redaction_marker(repr(v), key)  # not JSON: its repr, so the marker is still keyed and stable
+            try:
+                return redaction_marker(cast("object", v), key)
+            except (ViewportError, TypeError, ValueError, RecursionError):
+                pass
+        return redaction_marker(_NON_JSON, key)
 
     def expand(nodes: Sequence[object]) -> list[Mapping[str, object]]:
         nonlocal steps

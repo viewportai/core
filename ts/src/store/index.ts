@@ -76,7 +76,10 @@ const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
  */
 export class SeededIds implements IdGenerator {
   private readonly counters = new Map<string, number>();
-  constructor(private readonly seed: string) {}
+  private readonly seed: string;
+  constructor(seed: string) {
+    this.seed = seed;
+  }
   next(prefix: string): string {
     const n = this.counters.get(prefix) ?? 0;
     this.counters.set(prefix, n + 1);

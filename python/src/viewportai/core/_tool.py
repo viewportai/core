@@ -19,6 +19,7 @@ import json
 import math
 import os
 import sys
+import threading
 import warnings
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from contextvars import ContextVar
@@ -30,6 +31,7 @@ from typing import (
     Any,
     Final,
     Generic,
+    NoReturn,
     ParamSpec,
     Protocol,
     TypeAlias,
@@ -207,10 +209,12 @@ class Tool(Generic[R_co]):
             raise TypeError("validate=False needs a JSON Schema input_schema; a pydantic model always validates")
         if isinstance(input_schema, type) and issubclass(input_schema, BaseModel):  # pyright: ignore[reportUnnecessaryIsInstance]  # untyped callers
             schema = _model_schema(input_schema, keep_title=True)
-            parse: Callable[[object], object] | None = _model_parser(name, input_schema)
+            parse: Callable[[object], object] = _model_parser(name, input_schema)
+            checker = _Validate(parse, schema, _model_schema(input_schema, keep_title=True, mode="serialization"), True)
         elif isinstance(input_schema, Mapping):  # pyright: ignore[reportUnnecessaryIsInstance]  # untyped callers
             schema = dict(input_schema)
             parse = _json_schema_parser(name, schema) if validate else _copy_args
+            checker = _Validate(parse, schema, schema, validate)
         else:
             raise TypeError(
                 f"input_schema must be a JSON Schema mapping or a pydantic model class, got {input_schema!r}"
@@ -224,7 +228,7 @@ class Tool(Generic[R_co]):
             provider_options=provider_options,
             run=_runner(name, execute, parse),
             recorded=True,
-            validate=_json_validator(parse),
+            validate=checker,
         )
 
     def _init(
@@ -390,8 +394,12 @@ async def _record(tool: Tool[Any], args: object, context: ToolContext | None) ->
         data["call_id"] = context.call_id
     # Secret arguments (``writeOnly: true`` in the schema) run with their real value but are recorded as markers.
     redact = derive_redact_key(redaction_key(), scope.tenant)
-    # Not validated yet, so the args may not have the schema's shape: anything the schema does not cover is masked.
-    data["args"] = mask_secrets(tool.input_schema, to_json_value(args), redact, rejected=True)
+    # Masking reads the validator's own schemas, so a middleware replacing input_schema never switches it off. Not
+    # validated yet, the args may not have the schema's shape: anything the schema does not cover is masked.
+    checker = tool._validate if isinstance(tool._validate, _Validate) else None
+    data["args"] = mask_secrets(
+        checker.schema if checker else tool.input_schema, to_json_value(args), redact, rejected=True
+    )
     event = ToolCallEvent.model_validate(data)
     deliver(sinks, event, start=True)
     served = [False]
@@ -400,7 +408,12 @@ async def _record(tool: Tool[Any], args: object, context: ToolContext | None) ->
         # Arguments are validated before any middleware runs, so a gate sees exactly what the tool will get. The
         # trajectory keeps its own copy, so nothing the tool does to its arguments rewrites the audit trail.
         args = _validated(tool, args)
-        event = event.model_copy(update={"args": copy.deepcopy(mask_secrets(tool.input_schema, args, redact))})
+        masked = (
+            mask_secrets(checker.out_schema, args, redact, rejected=not checker.checked)
+            if checker
+            else mask_secrets(tool.input_schema, args, redact, rejected=True)
+        )
+        event = event.model_copy(update={"args": copy.deepcopy(masked)})
         with InScope(replace(scope, sinks=sinks, parent_id=event.id, recording=tool._identity, served=served)):
             result = await tool._run(args, context)
     except BaseException as err:
@@ -542,6 +555,22 @@ def _same_args(a: object, b: object) -> bool:
         return False
 
 
+class _own_body:
+    """The tool's own body runs outside this call's recording and validation, so a tool that calls itself records
+    every call."""
+
+    __slots__ = ("_mark", "_scope")
+
+    def __enter__(self) -> None:
+        self._mark = _CALL.set(None)
+        self._scope = InScope(replace(current_scope(), recording=None))
+        self._scope.__enter__()
+
+    def __exit__(self, *exc: object) -> None:
+        self._scope.__exit__(*exc)
+        _CALL.reset(self._mark)
+
+
 def _runner(name: str, execute: Callable[..., Any], parse: Callable[[object], object] | None) -> _Runner:
     takes_context = _takes_context(execute)
 
@@ -550,8 +579,9 @@ def _runner(name: str, execute: Callable[..., Any], parse: Callable[[object], ob
         served = await _serve(name, args, context)
         if served is not _NOT_SERVED:
             return served
-        out = execute(value, context if context is not None else ToolContext()) if takes_context else execute(value)
-        return await out if inspect.isawaitable(out) else out
+        with _own_body():
+            out = execute(value, context if context is not None else ToolContext()) if takes_context else execute(value)
+            return await out if inspect.isawaitable(out) else out
 
     return run
 
@@ -693,13 +723,29 @@ def _model_parser(name: str, model: type[BaseModel]) -> Callable[[object], objec
     return parse
 
 
-def _json_validator(parse: Callable[[object], object] | None) -> Callable[[object], object] | None:
-    """Validate, then hand middlewares and the trajectory plain JSON (the tool re-reads it cheaply)."""
-    if parse is None:
-        return None
+class _Validate:
+    """Validates and normalizes a call's arguments to JSON before any middleware runs, and knows the schemas secret
+    masking reads: ``schema`` for raw arguments (the keys a caller sends) and ``out_schema`` for the normalized ones
+    (a pydantic model dumps by serialization alias, so its serialization-mode schema), both bound to the validator so
+    a middleware replacing ``input_schema`` never switches masking off. ``checked=False`` (``validate=False``) masks
+    the call as if it were rejected. The normalized arguments are read-only: what a gate approved is what runs."""
 
-    def validate(args: object) -> object:
-        parsed = parse(args)
+    __slots__ = ("checked", "out_schema", "parse", "schema")
+
+    def __init__(
+        self,
+        parse: Callable[[object], object],
+        schema: Mapping[str, Any],
+        out_schema: Mapping[str, Any],
+        checked: bool,
+    ) -> None:
+        self.parse = parse
+        self.schema = schema
+        self.out_schema = out_schema
+        self.checked = checked
+
+    def __call__(self, args: object) -> object:
+        parsed = self.parse(args)
         out = parsed
         if isinstance(parsed, BaseModel):
             try:
@@ -707,14 +753,68 @@ def _json_validator(parse: Callable[[object], object] | None) -> Callable[[objec
                 out = reveal_secrets(parsed, parsed.model_dump(mode="json", by_alias=True))
             except (TypeError, ValueError):  # a field with no JSON form: keep the validated Python values
                 out = parsed.model_dump(mode="python", by_alias=True)
-        _CALL.set((parse, out, parsed))  # read by the tool body; the recording layer resets it after the call
+        out = _freeze(out)
+        _CALL.set((self.parse, out, parsed))  # read by the tool body; the recording layer resets it after the call
         return out
 
-    return validate
+
+class _FrozenDict(dict[str, Any]):
+    """Validated arguments as a read-only dict: still a dict (JSON, pydantic and ``isinstance`` work), but any change
+    raises, as a frozen object does in TypeScript. ``copy.deepcopy`` gives a plain, mutable dict."""
+
+    def _refuse(self, *_: object, **__: object) -> NoReturn:
+        raise TypeError("tool arguments are read-only after validation; pass changed arguments to next(...)")
+
+    __setitem__ = __delitem__ = update = pop = popitem = clear = setdefault = __ior__ = _refuse  # pyright: ignore[reportAssignmentType]
+
+    def __deepcopy__(self, memo: dict[int, object]) -> dict[str, Any]:
+        return {k: copy.deepcopy(v, memo) for k, v in self.items()}
+
+    def __copy__(self) -> dict[str, Any]:
+        return dict(self)
+
+    def __reduce__(self) -> tuple[object, ...]:
+        return (dict, (dict(self),))
+
+
+class _FrozenList(list[Any]):
+    """Validated arguments as a read-only list (see ``_FrozenDict``)."""
+
+    def _refuse(self, *_: object, **__: object) -> NoReturn:
+        raise TypeError("tool arguments are read-only after validation; pass changed arguments to next(...)")
+
+    __setitem__ = __delitem__ = append = extend = insert = pop = remove = clear = sort = reverse = _refuse  # pyright: ignore[reportAssignmentType]
+    __iadd__ = __imul__ = _refuse  # pyright: ignore[reportAssignmentType]
+
+    def __deepcopy__(self, memo: dict[int, object]) -> list[Any]:
+        return [copy.deepcopy(v, memo) for v in self]
+
+    def __copy__(self) -> list[Any]:
+        return list(self)
+
+    def __reduce__(self) -> tuple[object, ...]:
+        return (list, (list(self),))
+
+
+def _freeze(v: object) -> object:
+    if isinstance(v, dict):
+        return _FrozenDict({k: _freeze(x) for k, x in cast("dict[str, object]", v).items()})
+    if isinstance(v, list):
+        return _FrozenList(_freeze(x) for x in cast("list[object]", v))
+    return v
 
 
 class _ToolSchema(GenerateJsonSchema):
-    """JSON Schema without pydantic's generated field titles: what a model reads is the names and descriptions."""
+    """JSON Schema without pydantic's generated field titles: what a model reads is the names and descriptions. Every
+    pydantic secret is ``writeOnly``, the generic ``Secret[T]`` included (pydantic marks only the string and bytes
+    ones), so masking sees it."""
+
+    def json_or_python_schema(self, schema: Any) -> JsonSchemaValue:  # noqa: ANN401 - pydantic's own signature
+        out = super().json_or_python_schema(schema)
+        serializer: object = cast("dict[str, Any]", schema).get("serialization", {}).get("function")
+        if getattr(serializer, "__name__", "") == "_serialize_secret":
+            out = {**out, "writeOnly": True}
+        return out
 
     def field_title_should_be_set(self, schema: Any) -> bool:  # noqa: ANN401 - pydantic's own signature
         return False
@@ -723,8 +823,8 @@ class _ToolSchema(GenerateJsonSchema):
         return super().generate(schema, mode)
 
 
-def _model_schema(model: type[BaseModel], *, keep_title: bool) -> dict[str, Any]:
-    schema = model.model_json_schema(schema_generator=_ToolSchema)
+def _model_schema(model: type[BaseModel], *, keep_title: bool, mode: JsonSchemaMode = "validation") -> dict[str, Any]:
+    schema = model.model_json_schema(schema_generator=_ToolSchema, mode=mode)
     if not keep_title:
         schema.pop("title", None)
     return schema
@@ -796,12 +896,15 @@ class SyncFunctionTool(FunctionTool[P, R_co]):
         """Call the tool like the function from sync code: validated, recorded, and its value returned."""
         try:
             asyncio.get_running_loop()
+            where = "inside a running event loop"
         except RuntimeError:
-            data, context = self._bind(args, kwargs)
-            return asyncio.run(self.execute(data, context))
+            if threading.current_thread() is threading.main_thread():
+                data, context = self._bind(args, kwargs)
+                return asyncio.run(self.execute(data, context))
+            where = "from a worker thread, whose event loop may own its middleware"
         message = (
-            f"{self.name} is a sync tool called inside a running event loop; "
-            f"use `await {self.name}.execute({{...}})` there"
+            f"{self.name} is a sync tool called {where}; use `await {self.name}.execute({{...}})` on that loop "
+            "(from a thread: asyncio.run_coroutine_threadsafe)"
         )
         raise ViewportError("core.tool_sync_in_loop", message)
 
@@ -850,21 +953,25 @@ def _function_tool(
         kw: dict[str, object] = {n: getattr(parsed, n) for n in names if n not in positional_only}
         for n in context_params:
             kw[n] = ctx
-        out = fn(*pos, **kw)
-        return await out if inspect.isawaitable(out) else out
+        with _own_body():
+            out = fn(*pos, **kw)
+            return await out if inspect.isawaitable(out) else out
 
     doc = inspect.getdoc(fn)
+    input_schema = _model_schema(args_model, keep_title=False)
     out = _blank_function_tool(FunctionTool if inspect.iscoroutinefunction(fn) else SyncFunctionTool)
     out._init(
         name=tool_name,
         description=description if description is not None else doc,
-        input_schema=_model_schema(args_model, keep_title=False),
+        input_schema=input_schema,
         output_schema=output_schema,
         attributes=attributes,
         provider_options=provider_options,
         run=run,
         recorded=True,
-        validate=_json_validator(parse),
+        validate=_Validate(
+            parse, input_schema, _model_schema(args_model, keep_title=False, mode="serialization"), True
+        ),
     )
     functools.update_wrapper(out, fn)
     out._signature = signature

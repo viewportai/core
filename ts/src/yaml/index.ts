@@ -64,8 +64,10 @@ const FLOAT = /^[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?$/;
 const SPECIAL = /^(?:[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$/;
 
 class Fail extends Error {
-  constructor(readonly issue: Omit<SpecIssue, "file">) {
+  readonly issue: Omit<SpecIssue, "file">;
+  constructor(issue: Omit<SpecIssue, "file">) {
     super(issue.message);
+    this.issue = issue;
   }
 }
 

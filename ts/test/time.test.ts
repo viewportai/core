@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { FAKE_EPOCH, FakeClock } from "../src/testing/index.js";
-import { isoTimestamp, newId, roundMs, systemClock, UlidIds } from "../src/time.js";
+import { isoTimestamp, newId, roundMs, systemClock, UlidIds, wallClock } from "../src/time.js";
 
 const CROCKFORD = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
@@ -212,5 +212,25 @@ describe("FakeClock.sleep", () => {
     await expect(clock.sleep(5, AbortSignal.abort("no"))).rejects.toBe("no");
     expect(clock.pending).toBe(0);
     expect(() => clock.sleep(-1)).toThrow(RangeError);
+  });
+});
+
+describe("wallClock", () => {
+  it("keeps wall time across a system sleep, and never goes back", () => {
+    let wall = 1_000;
+    let mono = 0;
+    const clock = wallClock(
+      () => wall,
+      () => mono,
+    );
+    expect(clock.now()).toBe(1_000);
+    wall += 3_600_000; // an hour asleep: the wall clock moved, the monotonic counter did not
+    mono += 5;
+    expect(clock.now()).toBe(3_601_000);
+    mono += 10_000; // a monotonic jump alone never runs ahead of the wall by more than 1 ms
+    expect(clock.now()).toBe(3_601_001);
+    wall -= 60_000; // a wall step back never moves the reading back
+    mono += 7;
+    expect(clock.now()).toBe(3_601_008);
   });
 });

@@ -4,12 +4,13 @@ description: Record a tool call into a trajectory and assert on it, in Python an
 ---
 
 The packages are not on npm or PyPI yet, so install from source. You need Node 22.18 or later with corepack (on
-Node 25 and later, install corepack first with `npm install -g corepack`), Python 3.11 or later, and
+Node 25 and later, install corepack first with `npm install -g corepack`, or pnpm with `npm install -g pnpm`), Python
+3.11 or later, and
 [uv](https://docs.astral.sh/uv/):
 
 ```sh
 git clone https://github.com/viewportai/core.git
-cd core && make setup && corepack pnpm --dir ts run build
+cd core && make setup dist
 ```
 
 Then run the examples below from `core/` with `node --experimental-strip-types examples/ts/quickstart/main.ts` and

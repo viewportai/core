@@ -8,7 +8,8 @@ that proves they agree.
 ## Setup
 
 Requirements: Node 22.18 or newer (the build tooling requires it; the built package runs on 22.3+) with corepack,
-which provides the pinned pnpm; Python 3.11 or newer; and [uv](https://docs.astral.sh/uv/).
+which provides the pinned pnpm (Node 25 and later ship without it: `npm install -g corepack`, or install pnpm
+itself; `make` uses whichever it finds); Python 3.11 or newer; and [uv](https://docs.astral.sh/uv/).
 
 ```sh
 git clone https://github.com/viewportai/core.git

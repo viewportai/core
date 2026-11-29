@@ -56,16 +56,37 @@ def check_sleep_ms(ms: float) -> None:
         raise ValueError(f"sleep: ms must be non-negative, got {ms!r}")
 
 
+def _wall_ms() -> float:
+    return time.time() * 1000
+
+
+def _monotonic_ms() -> float:
+    return time.perf_counter() * 1000
+
+
 class _SystemClock:
-    """Wall clock anchored once, then advanced by ``perf_counter`` so durations never go backwards."""
+    """The wall clock, never going backwards. A reading is the wall time (``time.time``), refined by the monotonic
+    time elapsed since the last reading but never more than 1 ms ahead of the wall clock (the resolution of
+    TypeScript's ``Date.now``). If the wall clock stepped back, readings advance by monotonic time alone until it
+    catches up. A monotonic counter alone drifts behind wall time across system sleep (macOS does not advance
+    ``perf_counter`` while asleep), so it only measures the time between readings, and waits."""
 
-    __slots__ = ("_anchor",)
+    __slots__ = ("_last", "_monotonic", "_wall")
 
-    def __init__(self) -> None:
-        self._anchor = time.time() * 1000 - time.perf_counter() * 1000
+    def __init__(self, wall: Callable[[], float] = _wall_ms, monotonic: Callable[[], float] = _monotonic_ms) -> None:
+        self._wall = wall
+        self._monotonic = monotonic
+        self._last: tuple[float, float] | None = None
 
     def now(self) -> float:
-        return self._anchor + time.perf_counter() * 1000
+        wall, mono = self._wall(), self._monotonic()
+        if self._last is None:
+            out = wall
+        else:
+            ahead = self._last[0] + max(0.0, mono - self._last[1])
+            out = min(max(wall, ahead), wall + 1) if wall >= self._last[0] else ahead
+        self._last = (out, mono)
+        return out
 
     async def sleep(self, ms: float) -> None:
         check_sleep_ms(ms)
@@ -78,8 +99,8 @@ class _SystemClock:
 
 
 SYSTEM_CLOCK: Final[Clock] = _SystemClock()
-"""The real clock: a wall-clock anchor plus ``time.perf_counter``, the twin of ``performance.timeOrigin +
-performance.now()``."""
+"""The real clock: wall time (``time.time``) that never goes backwards, with waits on the event loop's monotonic
+timer. The twin of TypeScript's ``systemClock``."""
 
 _EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
 

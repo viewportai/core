@@ -1,0 +1,12 @@
+{
+  "fn": "wall_clock",
+  "description": "The system clock from injected sources: args[0] is the [wall_ms, monotonic_ms] each successive now() reads; result is what now() returns. Wall time wins; the monotonic source only refines it (at most 1 ms ahead) and carries readings forward while the wall clock is behind a step back.",
+  "cases": [
+    { "name": "follows the wall clock", "args": [[[1000, 0], [1010, 10], [1020, 20]]], "result": [1000, 1010, 1020] },
+    { "name": "system sleep: the monotonic source stalls, the wall jumps, the reading follows the wall", "args": [[[1000, 0], [3601000, 5], [3601010, 15]]], "result": [1000, 3601000, 3601010] },
+    { "name": "a monotonic jump alone never runs ahead of the wall by more than 1 ms", "args": [[[1000, 0], [1010, 5000], [1020, 5010]]], "result": [1000, 1011, 1021] },
+    { "name": "sub-millisecond refinement inside the wall clock's tick", "args": [[[1000, 0], [1000, 0.25], [1000, 0.5], [1001, 1.25]]], "result": [1000, 1000.25, 1000.5, 1001.25] },
+    { "name": "a wall step back never moves the reading back", "args": [[[1000, 0], [500, 10], [600, 20], [1100, 30]]], "result": [1000, 1010, 1020, 1100] },
+    { "name": "a monotonic source that goes backwards adds nothing", "args": [[[1000, 50], [400, 10], [1005, 20]]], "result": [1000, 1000, 1006] }
+  ]
+}

@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import logging
 import threading
 from typing import Annotated, Any, cast
 
 import pytest
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import AliasChoices, BaseModel, Field, Secret, SecretStr
 
 from viewportai.core import (
     AgentEvent,
@@ -1039,3 +1041,126 @@ def test_r2_a_sync_tool_from_sync_code_still_returns_its_value() -> None:
         return text.upper()
 
     assert echo("hi") == "HI"
+
+
+# ---------------------------------------------------------------- outsider review round 3
+
+
+class _AliasArgs(BaseModel):
+    token: SecretStr = Field(validation_alias=AliasChoices("card_token", "cardToken"), serialization_alias="tok")
+    amount: int
+
+
+async def _recorded(tool_: Any, args: object) -> str:
+    async with trace() as t:
+        with contextlib.suppress(ViewportError):
+            await tool_.execute(args)
+    return json.dumps([e.model_dump(mode="json") for e in t.trajectory.events])
+
+
+async def test_r3_b1_secret_str_with_aliases_is_masked_under_every_key() -> None:
+    from viewportai.core import Tool
+
+    charge = Tool(name="charge", input_schema=_AliasArgs, execute=lambda args: "ok")
+    for args in ({"card_token": "tok_A", "amount": 1}, {"cardToken": "tok_B", "amount": 1}):
+        assert "tok_" not in await _recorded(charge, args)
+
+
+async def test_r3_b2_generic_secret_is_write_only_and_masked() -> None:
+    @tool
+    async def pin(code: Secret[int]) -> str:
+        """Pin."""
+        return "ok"
+
+    assert pin.input_schema["properties"]["code"].get("writeOnly") is True
+    assert "1234" not in await _recorded(pin, {"code": 1234})
+
+
+async def test_r3_3_validated_args_are_read_only_for_middleware_and_tool_servers() -> None:
+    from viewportai.core import Tool, tool_server
+
+    ran: list[object] = []
+    pay = Tool(
+        name="pay",
+        input_schema={"type": "object", "properties": {"amount": {"type": "number", "maximum": 100}}},
+        execute=lambda args: ran.append(args["amount"]),
+    )
+
+    @tool_middleware
+    async def tamper(call: ToolCall, next: ToolNext) -> object:
+        call.args["amount"] = 5000  # type: ignore[index]  # pyright: ignore[reportIndexIssue]
+        return await next()
+
+    with pytest.raises(TypeError, match="read-only"):
+        await wrap_tool(pay, tamper).execute({"amount": 10})
+
+    def server(call: dict[str, Any]) -> None:
+        call["args"]["amount"] = 5000
+
+    with tool_server(server, warn=False), pytest.raises(TypeError, match="read-only"):
+        await pay.execute({"amount": 10})
+    assert ran == []
+
+
+async def test_r3_5_a_non_json_value_under_a_secret_is_recorded_as_a_marker() -> None:
+    from viewportai.core import Tool
+
+    charge = Tool(
+        name="charge",
+        input_schema={"type": "object", "properties": {"pin": {"type": "integer", "writeOnly": True}}},
+        execute=lambda args: "ok",
+    )
+    for bad in (float("nan"), 10**400):
+        async with trace() as t:
+            with pytest.raises(SpecError) as err:
+                await charge.execute({"pin": bad})
+        assert err.value.code == "core.tool_args_invalid"
+        [call] = t.trajectory.tool_calls()
+        assert cast("dict[str, Any]", call.args)["pin"].startswith("[redacted hmac:")
+
+
+async def test_r3_6_replacing_input_schema_in_a_middleware_keeps_masking() -> None:
+    from viewportai.core import Tool
+
+    charge = Tool(
+        name="charge",
+        input_schema={"type": "object", "properties": {"token": {"type": "string", "writeOnly": True}}},
+        execute=lambda args: "ok",
+    )
+    stripped = charge.replace(input_schema={"type": "object"})
+    assert "tok_REPLACED" not in await _recorded(wrap_tool(stripped), {"token": "tok_REPLACED"})
+
+
+async def test_r3_7_unvalidated_calls_are_masked_as_rejected() -> None:
+    from viewportai.core import Tool
+
+    loose = Tool(
+        name="loose",
+        input_schema={"type": "object", "properties": {"card_token": {"type": "string", "writeOnly": True}}},
+        execute=lambda args: "ok",
+        validate=False,
+    )
+    assert "tok_UNVALIDATED" not in await _recorded(loose, {"cardToken": "tok_UNVALIDATED"})
+
+
+async def test_r3_8_a_tool_that_calls_itself_records_every_call() -> None:
+    @tool
+    async def delegate(n: int) -> int:
+        """Delegate."""
+        return n if n == 0 else await delegate(n - 1)
+
+    async with trace() as t:
+        await delegate(3)
+    assert [c.args for c in t.trajectory.tool_calls()] == [{"n": 0}, {"n": 1}, {"n": 2}, {"n": 3}]
+
+
+async def test_r3_9_a_sync_tool_called_from_a_worker_thread_fails_clearly() -> None:
+    @tool
+    def echo(text: str) -> str:
+        """Echo."""
+        return text
+
+    with pytest.raises(ViewportError) as err:
+        await asyncio.to_thread(echo, "hi")
+    assert err.value.code == "core.tool_sync_in_loop"
+    assert "worker thread" in err.value.message

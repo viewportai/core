@@ -126,6 +126,8 @@ const MAPS = "properties patternProperties dependentSchemas $defs definitions".s
 // Applied to the same value (no input consumed).
 const IN_PLACE = "allOf anyOf oneOf not if then else".split(" ");
 class Unsure extends Error {}
+/** What a value with no JSON form is masked as. */
+const NON_JSON = "[non-JSON value]";
 const OBJECT_WORDS =
   "properties patternProperties additionalProperties required unevaluatedProperties dependentSchemas propertyNames".split(" ");
 const ARRAY_WORDS = "items prefixItems contains unevaluatedItems".split(" ");
@@ -171,9 +173,18 @@ function countWriteOnly(node: unknown, known: boolean, depth = 0): number {
 export function maskSecrets(schema: unknown, value: unknown, key: Uint8Array | string, options: { rejected?: boolean } = {}): unknown {
   const rejected = options.rejected === true;
   if (!isObject(schema) || !JSON.stringify(schema).includes('"writeOnly":true')) return value;
-  const whole = () => (value === undefined || value === null ? value : redactionMarker(value, key));
+  const whole = () => (value === undefined ? value : marker(value));
   let steps = 0;
-  const marker = (v: unknown) => (v === null ? v : redactionMarker(v, key));
+  // A value with no JSON form (NaN, a bigint, a huge integer) still gets a marker, never an exception: it can come
+  // straight from model output, and a rejected call must still be recorded.
+  const marker = (v: unknown) => {
+    if (v === null) return v;
+    try {
+      return redactionMarker(v, key);
+    } catch {
+      return redactionMarker(NON_JSON, key);
+    }
+  };
   // Every schema that applies to the same value as `nodes`, through $ref and the in-place applicators.
   const expand = (nodes: unknown[]): Schema[] => {
     const out: Schema[] = [];

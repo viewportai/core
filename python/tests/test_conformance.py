@@ -106,6 +106,13 @@ def _json_schema(schema: object, value: object) -> object:
     return [{"path": e.path, "keyword": e.keyword, "message": e.message} for e in c.validate(value)]
 
 
+def _wall_clock(samples: list[list[float]]) -> list[float]:
+    walls = iter(s[0] for s in samples)
+    monos = iter(s[1] for s in samples)
+    clock = _fn("_time", "_SystemClock")(lambda: next(walls), lambda: next(monos))
+    return [clock.now() for _ in samples]
+
+
 def _ulid_sequence(times: list[float], random_hex: str) -> list[str]:
     now = [0.0]
     ulid_ids = _fn("_time", "UlidIds")
@@ -185,6 +192,7 @@ FNS: dict[str, Callable[[list[Any], dict[str, Any]], Any]] = {
     "check_budget": lambda a, _: _fn("_trajectory", "check_budget")(a[0], a[1]),
     "iso_timestamp": lambda a, _: _fn("_time", "iso_timestamp")(a[0]),
     "round_ms": lambda a, _: _fn("_time", "round_ms")(a[0]),
+    "wall_clock": lambda a, _: _wall_clock(a[0]),
     "ulid_sequence": lambda a, _: _ulid_sequence(a[0], a[1]),
     "seeded_ids": lambda a, _: [g.next(p) for g in [_fn("store", "SeededIds")(a[0])] for p in a[1]],
     "json_schema": lambda a, _: _json_schema(a[0], a[1]),

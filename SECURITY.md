@@ -32,3 +32,7 @@ async task or thread reaching another task's sink.
 
 Out of scope by design: what your own judges, sinks and middlewares do with the data core hands them, and
 `json_schema` / `jsonpath` reading a string value as a JSON document (documented in the matcher reference).
+
+Known behavior: the durable store writes a segment's `input` and `output` (what the operator passes to
+`durableTrace` / `durable_trace`) as given, so a pydantic secret there is stored with its real value, while event
+results hold `**********`. Redact those values with the store's `redact` hook before they are written.

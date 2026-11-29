@@ -199,7 +199,8 @@ describe("durableTrace, durableStep and readTrajectory", () => {
       spawnSync(
         process.execPath,
         [
-          "--experimental-transform-types",
+          // Newer Node strips types by default and may no longer accept the flag (exit code 9 is a bad option).
+          ...(process.allowedNodeEnvironmentFlags.has("--experimental-transform-types") ? ["--experimental-transform-types"] : []),
           "--no-warnings",
           "--import",
           pathToFileURL(join(import.meta.dirname, "fixtures", "ts-resolve.mjs")).href,
@@ -214,6 +215,7 @@ describe("durableTrace, durableStep and readTrajectory", () => {
         },
       );
     const crashed = run({ CRASH_AT: "step2" });
+    expect(crashed.stderr).not.toMatch(/bad option/);
     expect(crashed.status, crashed.stderr).toBe(9);
     expect(run({}).status).toBe(0);
     expect(readdirSync(join(dir, `t${hex("acme")}`, hex("trj_booking_1")))).toHaveLength(2);

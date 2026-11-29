@@ -255,7 +255,10 @@ export function typeMatches(t: unknown, v: unknown): boolean {
 
 /** Thrown inside a run when the evaluation budget is spent; never escapes `validate`. */
 class Limit {
-  constructor(readonly message: string) {}
+  readonly message: string;
+  constructor(message: string) {
+    this.message = message;
+  }
 }
 
 /** Every unique item, by canonical text (1 and 1.0 agree); falls back to pairwise deepEqual for non-JSON input. */

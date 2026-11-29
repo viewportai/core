@@ -211,3 +211,20 @@ async def test_fake_clock_sleep_zero_returns_and_cancelled_sleepers_are_dropped(
     assert clock.pending == 0
     with pytest.raises(ValueError, match="non-negative"):
         await clock.sleep(-1)
+
+
+def test_system_clock_keeps_wall_time_across_a_system_sleep() -> None:
+    from viewportai.core._time import _SystemClock  # pyright: ignore[reportPrivateUsage]
+
+    wall = [1_000.0]
+    mono = [0.0]
+    clock = _SystemClock(lambda: wall[0], lambda: mono[0])
+    assert clock.now() == 1_000
+    wall[0] += 3_600_000  # an hour asleep: the wall clock moved, the monotonic counter did not
+    mono[0] += 5
+    assert clock.now() == 3_601_000
+    mono[0] += 10_000  # a monotonic jump alone never runs ahead of the wall by more than 1 ms
+    assert clock.now() == 3_601_001
+    wall[0] -= 60_000  # a wall step back never moves the reading back
+    mono[0] += 7
+    assert clock.now() == 3_601_008
