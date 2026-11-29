@@ -152,6 +152,9 @@ pip install viewport-core           # or: uv add viewport-core
 
 The TypeScript package needs Node 22.3 or later. The Python package needs Python 3.11 or later.
 
+Run a TypeScript file with `npx tsx example.mts` (or `node example.mts` on Node 22.18 or later, which strips types
+itself). Use `.mts`, or set `"type": "module"` in your `package.json`, because the packages are ESM only.
+
 ### From source
 
 To run the examples below or work on core itself, clone the repo. Building from source needs Node 22.18 or later with
@@ -165,6 +168,9 @@ cd core && make setup dist
 ```
 
 pnpm may print "Ignored build scripts: esbuild"; that is expected and needs no action.
+
+The packages under `examples/` depend on `@viewportai/core` with `workspace:*`, which links this checkout. To copy an
+example out of the repo, change that to `^0.1.0`.
 
 ## Getting started in 5 minutes
 
@@ -226,11 +232,6 @@ reads core's durable store.
 [docs.getviewport.com/core](https://docs.getviewport.com/core) covers concepts, guides and the API reference. The same
 pages live in [docs/](docs/index.mdx), and every code sample in them is included from a tested example. The design and
 its decisions are in [DESIGN.md](DESIGN.md).
-
-## Background
-
-I started Viewport in early 2026. These packages are the v0.1 rebuild: small, composable pieces for agents that act,
-shaped by what I learned leading an agent platform in production.
 
 ## Status
 

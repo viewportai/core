@@ -14,7 +14,8 @@ Needs Node 22.3 or later.
 
 ## Example
 
-This program loads a YAML expectation, calls a tool that takes a card token, lets a tool server answer instead of
+Save this as `example.mts` and run it with `npx tsx example.mts` (or `node example.mts` on Node 22.18 or later, which
+strips types itself). It loads a YAML expectation, calls a tool that takes a card token, lets a tool server answer instead of
 running the tool, records the call under a fake clock and checks it:
 
 ```ts
